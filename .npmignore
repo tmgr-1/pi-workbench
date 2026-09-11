@@ -1,0 +1,8 @@
+.git/
+.github/
+.pi-work-test/
+coverage/
+test/
+design/
+*.tgz
+

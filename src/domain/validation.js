@@ -1,0 +1,162 @@
+import { isAbsolute } from "node:path";
+import { PiWorkError, invariant } from "../core/errors.js";
+import {
+  DIRECTION_RESULTS,
+  HANDOFF_OUTCOMES,
+  SUPERVISOR_DECISIONS,
+  WORKER_ROLES,
+} from "./constants.js";
+
+export function object(value, name = "value") {
+  invariant(value !== null && typeof value === "object" && !Array.isArray(value), "VALIDATION_FAILED", `${name} must be an object`);
+  return value;
+}
+
+export function string(value, name, options = {}) {
+  invariant(typeof value === "string", "VALIDATION_FAILED", `${name} must be a string`);
+  const normalized = options.trim === false ? value : value.trim();
+  invariant(options.empty || normalized.length > 0, "VALIDATION_FAILED", `${name} must not be empty`);
+  if (options.max !== undefined) invariant(normalized.length <= options.max, "VALIDATION_FAILED", `${name} is too long`);
+  return normalized;
+}
+
+export function optionalString(value, name, options = {}) {
+  return value === undefined || value === null ? null : string(value, name, options);
+}
+
+export function enumeration(value, allowed, name) {
+  invariant(allowed.includes(value), "VALIDATION_FAILED", `${name} must be one of: ${allowed.join(", ")}`);
+  return value;
+}
+
+export function stringArray(value, name, options = {}) {
+  invariant(Array.isArray(value), "VALIDATION_FAILED", `${name} must be an array`);
+  if (options.nonEmpty) invariant(value.length > 0, "VALIDATION_FAILED", `${name} must not be empty`);
+  return value.map((item, index) => string(item, `${name}[${index}]`, { empty: options.allowEmpty }));
+}
+
+export function integer(value, name, options = {}) {
+  invariant(Number.isInteger(value), "VALIDATION_FAILED", `${name} must be an integer`);
+  if (options.min !== undefined) invariant(value >= options.min, "VALIDATION_FAILED", `${name} must be >= ${options.min}`);
+  if (options.max !== undefined) invariant(value <= options.max, "VALIDATION_FAILED", `${name} must be <= ${options.max}`);
+  return value;
+}
+
+export function validateCreateGoal(input) {
+  object(input, "request");
+  return {
+    title: string(input.title, "title", { max: 200 }),
+    initialPrompt: string(input.initialPrompt, "initialPrompt"),
+    background: optionalString(input.background, "background", { empty: true }) ?? "",
+    workspacePath: string(input.workspacePath, "workspacePath"),
+    priority: input.priority === undefined ? 50 : integer(input.priority, "priority", { min: 0, max: 100 }),
+  };
+}
+
+export function validateCoreGoalRevision(input) {
+  object(input, "request");
+  return {
+    markdown: string(input.markdown, "markdown", { trim: false }),
+    source: enumeration(input.source, ["USER_CREATED", "USER_EDITED", "USER_ACCEPTED_SUPERVISOR_CANDIDATE"], "source"),
+  };
+}
+
+export function validateBrief(input) {
+  object(input, "brief");
+  invariant(input.schemaVersion === 3, "VALIDATION_FAILED", "brief.schemaVersion must be 3");
+  const brief = {
+    schemaVersion: 3,
+    id: string(input.id, "brief.id"),
+    role: enumeration(input.role, WORKER_ROLES, "brief.role"),
+    purpose: string(input.purpose, "brief.purpose"),
+    directionId: string(input.directionId, "brief.directionId"),
+    scope: stringArray(input.scope, "brief.scope", { nonEmpty: true }),
+    exclusions: stringArray(input.exclusions ?? [], "brief.exclusions"),
+    localExitCriteria: stringArray(input.localExitCriteria, "brief.localExitCriteria", { nonEmpty: true }),
+    returnContract: stringArray(input.returnContract, "brief.returnContract", { nonEmpty: true }),
+    contextRefs: stringArray(input.contextRefs ?? [], "brief.contextRefs"),
+    requestedCapabilities: stringArray(input.requestedCapabilities ?? [], "brief.requestedCapabilities"),
+    allowManagedProcessStart: input.allowManagedProcessStart === true,
+    processStartConstraints: input.processStartConstraints ?? null,
+    budgetHint: input.budgetHint ?? {},
+    goalStateRevision: integer(input.goalStateRevision, "brief.goalStateRevision", { min: 1 }),
+  };
+  if (brief.processStartConstraints !== null) object(brief.processStartConstraints, "brief.processStartConstraints");
+  return brief;
+}
+
+export function validateHandoff(input) {
+  object(input, "handoff");
+  const finding = (value, index) => {
+    object(value, `handoff.findings[${index}]`);
+    return {
+      claim: string(value.claim, `handoff.findings[${index}].claim`),
+      status: enumeration(value.status, ["OBSERVED", "INFERRED", "UNVERIFIED", "REFUTED"], `handoff.findings[${index}].status`),
+      confidence: enumeration(value.confidence, ["LOW", "MEDIUM", "HIGH"], `handoff.findings[${index}].confidence`),
+      evidenceRefs: stringArray(value.evidenceRefs ?? [], `handoff.findings[${index}].evidenceRefs`),
+    };
+  };
+  return {
+    id: string(input.id, "handoff.id"),
+    workItemId: string(input.workItemId, "handoff.workItemId"),
+    outcome: enumeration(input.outcome, HANDOFF_OUTCOMES, "handoff.outcome"),
+    progressSummary: string(input.progressSummary, "handoff.progressSummary"),
+    findings: (input.findings ?? []).map(finding),
+    evidenceRefs: stringArray(input.evidenceRefs ?? [], "handoff.evidenceRefs"),
+    failedAttempts: stringArray(input.failedAttempts ?? [], "handoff.failedAttempts"),
+    blockers: stringArray(input.blockers ?? [], "handoff.blockers"),
+    uncertainties: stringArray(input.uncertainties ?? [], "handoff.uncertainties"),
+    pendingApprovalIds: stringArray(input.pendingApprovalIds ?? [], "handoff.pendingApprovalIds"),
+    managedProcessId: optionalString(input.managedProcessId, "handoff.managedProcessId"),
+    artifactRefs: stringArray(input.artifactRefs ?? [], "handoff.artifactRefs"),
+    workspaceBefore: input.workspaceBefore ?? {},
+    workspaceAfter: input.workspaceAfter ?? {},
+    sideEffects: stringArray(input.sideEffects ?? [], "handoff.sideEffects"),
+    resourcesToClean: stringArray(input.resourcesToClean ?? [], "handoff.resourcesToClean"),
+    resourceUsage: object(input.resourceUsage ?? {}, "handoff.resourceUsage"),
+  };
+}
+
+export function validateSupervisorDecision(input) {
+  object(input, "decision");
+  const value = {
+    directionUpdate: input.directionUpdate ?? null,
+    goalStateMarkdown: input.goalStateMarkdown ?? null,
+    decision: enumeration(input.decision, SUPERVISOR_DECISIONS, "decision.decision"),
+    workItemProposal: input.workItemProposal ?? null,
+    humanRequest: input.humanRequest ?? null,
+  };
+  if (value.directionUpdate) {
+    object(value.directionUpdate, "decision.directionUpdate");
+    value.directionUpdate = {
+      directionId: string(value.directionUpdate.directionId, "decision.directionUpdate.directionId"),
+      result: enumeration(value.directionUpdate.result, DIRECTION_RESULTS, "decision.directionUpdate.result"),
+    };
+  }
+  if (value.goalStateMarkdown !== null) value.goalStateMarkdown = string(value.goalStateMarkdown, "decision.goalStateMarkdown", { trim: false });
+  if (value.decision === "CREATE_WORK_ITEM") object(value.workItemProposal, "decision.workItemProposal");
+  if (value.humanRequest !== null) value.humanRequest = string(value.humanRequest, "decision.humanRequest");
+  return value;
+}
+
+export function validateProcessSpec(input, maximumTimeout) {
+  object(input, "process spec");
+  invariant(Array.isArray(input.argv) && input.argv.length > 0, "VALIDATION_FAILED", "process argv must be a non-empty array");
+  const argv = input.argv.map((argument, index) => string(argument, `argv[${index}]`, { trim: false }));
+  const cwd = string(input.cwd, "cwd");
+  invariant(isAbsolute(cwd), "VALIDATION_FAILED", "process cwd must be absolute");
+  return {
+    argv,
+    cwd,
+    purpose: string(input.purpose, "purpose", { max: 500 }),
+    hardTimeoutSeconds: integer(input.hardTimeoutSeconds, "hardTimeoutSeconds", { min: 1, max: maximumTimeout }),
+    environment: object(input.environment ?? {}, "environment"),
+  };
+}
+
+export function rejectUnknownKeys(input, allowed, name = "request") {
+  for (const key of Object.keys(input)) {
+    if (!allowed.includes(key)) throw new PiWorkError("VALIDATION_FAILED", `${name} contains unknown field '${key}'`);
+  }
+}
+

@@ -1,0 +1,192 @@
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { PiWorkError } from "../core/errors.js";
+import { ids } from "../core/ids.js";
+import { sha256 } from "../core/fs.js";
+
+function cycleType(jobType) {
+  return ({ GOAL_DESIGN: "GOAL_DESIGN", SUPERVISOR_PLAN: "PLAN", SUPERVISOR_REVIEW: "REVIEW", RECOVERY_REVIEW: "RECOVERY_REVIEW" })[jobType];
+}
+
+export class Scheduler {
+  constructor(config, services) {
+    this.config = config;
+    this.store = services.store;
+    this.pi = services.pi;
+    this.contextManager = services.contextManager;
+    this.browser = services.browser;
+    this.controllerUrl = null;
+    this.running = false;
+    this.pumping = false;
+    this.timer = null;
+    this.current = null;
+    this.onEvent = (event) => this.handleEvent(event).catch(() => {});
+  }
+
+  start(controllerUrl) {
+    this.controllerUrl = controllerUrl;
+    if (this.running) return;
+    this.running = true;
+    this.store.on("event", this.onEvent);
+    this.timer = setInterval(() => this.pump().catch(() => {}), this.config.scheduler.pollIntervalMs);
+    this.timer.unref();
+    this.pump().catch(() => {});
+  }
+
+  async stop(options = {}) {
+    this.running = false;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.store.off("event", this.onEvent);
+    if (options.abortCurrent && this.current?.client) await this.current.client.abort().catch(() => {});
+    while (this.pumping) await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+  }
+
+  async pump() {
+    if (!this.running || this.pumping || this.current) return;
+    this.pumping = true;
+    try {
+      const job = await this.store.takeNextJob();
+      if (!job) return;
+      try {
+        if (job.type === "WORKER_RUN") await this.runWorker(job);
+        else await this.runSupervisor(job);
+        await this.store.finishJob(job.id, "COMPLETED");
+      } catch (error) {
+        await this.store.finishJob(job.id, "FAILED", { code: error.code ?? "ERROR", message: error.message });
+        await this.recoverJob(job, error);
+      }
+    } finally {
+      this.pumping = false;
+      if (this.running) queueMicrotask(() => this.pump().catch(() => {}));
+    }
+  }
+
+  async withAgentRun(spec, callback) {
+    const token = randomBytes(32).toString("base64url");
+    const runId = ids.run();
+    await this.store.acquireAgentRun({
+      id: runId,
+      role: spec.role,
+      goalId: spec.goalId,
+      workItemId: spec.workItemId,
+      cycleId: spec.cycleId,
+      sessionId: spec.sessionId,
+      pid: process.pid,
+      processStartTime: null,
+      tokenHash: sha256(token),
+      permissionSnapshotId: spec.permissionSnapshotId,
+    });
+    const heartbeat = setInterval(() => this.store.heartbeatAgentRun(runId).catch(() => {}), this.config.scheduler.heartbeatIntervalMs);
+    heartbeat.unref();
+    this.current = { runId, role: spec.role, goalId: spec.goalId, workItemId: spec.workItemId, client: null };
+    try {
+      return await callback({ runId, token, onSpawn: async ({ pid, processStartTime, client }) => {
+        this.current.client = client;
+        await this.store.updateAgentRunProcess(runId, pid, processStartTime);
+      } });
+    } finally {
+      clearInterval(heartbeat);
+      await this.browser.closeRun(runId).catch(() => {});
+      this.contextManager.clearRun(runId);
+      await this.store.releaseAgentRun(runId).catch(() => {});
+      this.current = null;
+    }
+  }
+
+  async runSupervisor(job) {
+    const goal = await this.store.readGoal(job.goalId, { internal: true });
+    if (goal.autoCycleCount >= this.config.supervisor.maxAutoCyclesPerGoal && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerGoal");
+    const type = cycleType(job.type);
+    const triggers = [job.workItemId, job.reason].filter(Boolean);
+    const cycle = await this.store.createCycle(goal.id, type, triggers);
+    const permission = await this.store.createSupervisorPermission(goal.id);
+    const prompt = type === "GOAL_DESIGN"
+      ? `Help the user turn this abstract Goal into a complete Core Goal candidate. The user controls saving and activation. Current abstract Goal:\n\n${goal.initialPrompt}\n\nBackground:\n${goal.background}\n\nAsk only behavior-changing questions when needed; otherwise return a complete candidate using the Core Goal template.`
+      : `Run the ${type} Cycle now. Read Core Goal first, inspect only necessary evidence, optionally stage Goal State and one Direction, then commit exactly one structured decision with a management tool.`;
+    const result = await this.withAgentRun({ role: "SUPERVISOR", goalId: goal.id, workItemId: job.workItemId, cycleId: cycle.id, sessionId: goal.supervisorSessionId, permissionSnapshotId: permission.id }, ({ runId, token, onSpawn }) => this.pi.run({
+      role: "SUPERVISOR",
+      cwd: this.store.goalDir(goal.id),
+      sessionDir: join(this.store.goalDir(goal.id), "supervisor", "session"),
+      sessionId: goal.supervisorSessionId,
+      name: `pi-work supervisor ${goal.id}`,
+      controllerUrl: this.controllerUrl,
+      token,
+      prompt,
+      timeoutMs: this.config.worker.defaultBudget.timeLimitSeconds * 1000,
+      onSpawn,
+    }));
+    if (type === "GOAL_DESIGN") {
+      await this.store.updateCycle(goal.id, cycle.id, (mutable) => {
+        mutable.state = "DECIDED";
+        mutable.decision = { type: "CORE_GOAL_CANDIDATE", markdown: result.assistantText ?? "", createdAt: new Date().toISOString() };
+      });
+      await this.store.appendEvent("supervisor.decision_committed", { cycleId: cycle.id, decision: "CORE_GOAL_CANDIDATE" }, { goalId: goal.id });
+    } else {
+      const finalCycle = await this.store.readCycle(goal.id, cycle.id);
+      if (finalCycle.state !== "DECIDED") throw new PiWorkError("VALIDATION_FAILED", "Supervisor finished without committing a structured decision");
+    }
+    return result;
+  }
+
+  async runWorker(job) {
+    const item = await this.store.readWorkItem(job.workItemId);
+    if (item.state !== "READY") throw new PiWorkError("REVISION_CONFLICT", `Work Item is ${item.state}, not READY`);
+    const permission = await this.store.readPermissionSnapshot(item.goalId, item.permissionSnapshotId);
+    const goal = await this.store.readGoal(item.goalId, { internal: true });
+    return this.withAgentRun({ role: "WORKER", goalId: item.goalId, workItemId: item.id, cycleId: null, sessionId: item.sessionId, permissionSnapshotId: permission.id }, async ({ runId, token, onSpawn }) => {
+      await this.store.updateWorkItem(item.id, (current) => { current.state = "RUNNING"; current.runId = runId; });
+      await this.store.appendEvent("work_item.started", { runId, sessionId: item.sessionId }, { goalId: item.goalId, workItemId: item.id, runId });
+      const result = await this.pi.run({
+        role: "WORKER",
+        cwd: goal.workspace,
+        sessionDir: join(this.store.goalDir(item.goalId), "work-items", item.id, "session"),
+        sessionId: item.sessionId,
+        name: `pi-work worker ${item.id}`,
+        controllerUrl: this.controllerUrl,
+        token,
+        prompt: "Execute the authoritative Work Item Brief now. Continue independent work after any Approval request. Submit exactly one Handoff before normal completion.",
+        timeoutMs: item.budget.timeLimitSeconds * 1000,
+        onSpawn,
+      });
+      const finalItem = await this.store.readWorkItem(item.id);
+      if (finalItem.state !== "HANDOFF_READY") throw new PiWorkError("VALIDATION_FAILED", "Worker finished without atomically publishing a Handoff");
+      return result;
+    });
+  }
+
+  async recoverJob(job, error) {
+    const goal = await this.store.readGoal(job.goalId, { internal: true }).catch(() => null);
+    if (!goal) return;
+    if (job.type === "WORKER_RUN" && job.workItemId) {
+      const item = await this.store.readWorkItem(job.workItemId).catch(() => null);
+      if (item && item.state === "RUNNING") {
+        const ref = await this.store.createContext(goal.id, { workItemId: item.id, sessionId: item.sessionId, kind: "HANDOFF_DETAIL", title: `Recovery report for ${item.id}`, summary: "Worker ended without a complete Handoff", content: JSON.stringify({ code: error.code ?? "ERROR", message: error.message, at: new Date().toISOString() }, null, 2), source: { runId: item.runId } });
+        await this.store.updateWorkItem(item.id, (current) => { current.state = "NEEDS_REVIEW"; current.recoveryContextId = ref.id; });
+        await this.store.appendEvent("worker.recovery_required", { contextId: ref.id, reason: error.message }, { goalId: goal.id, workItemId: item.id, runId: item.runId });
+        await this.store.enqueueJob({ type: "RECOVERY_REVIEW", goalId: goal.id, workItemId: item.id, priority: goal.priority + 30, reason: `recovery:${ref.id}` });
+      }
+    } else if (job.type !== "GOAL_DESIGN") {
+      const cycleId = (await this.store.readEvents({ goalId: goal.id, limit: 20 })).reverse().find((event) => event.type === "supervisor.cycle_started")?.data.cycleId;
+      if (cycleId) await this.store.failCycle(goal.id, cycleId, error.message, { code: error.code ?? "ERROR" }).catch(() => {});
+      await this.store.updateGoal(goal.id, (current) => { if (current.state === "ACTIVE") current.state = "NEEDS_REVIEW"; });
+      await this.store.appendEvent("goal.state_changed", { from: "ACTIVE", to: "NEEDS_REVIEW", reason: error.message }, { goalId: goal.id });
+    }
+  }
+
+  async handleEvent(event) {
+    if (event.type === "message.accepted" && this.current?.role === "WORKER" && this.current.goalId === event.goalId && event.data.type === "STEER_CURRENT") {
+      const message = (await this.store.listMessages(event.goalId)).find((item) => item.id === event.data.messageId);
+      if (message && this.current.client) {
+        await this.current.client.steer(message.content);
+        await this.store.markMessage(event.goalId, message.id, "DELIVERED");
+      }
+    }
+  }
+
+  async abortGoal(goalId) {
+    if (this.current?.goalId !== goalId || !this.current.client) return false;
+    await this.current.client.abort();
+    return true;
+  }
+}

@@ -1,0 +1,1316 @@
+import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  stat,
+} from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ids } from "../core/ids.js";
+import {
+  DirectoryLock,
+  appendJsonLine,
+  atomicJson,
+  atomicWrite,
+  ensureDir,
+  fileExists,
+  readJson,
+  repairJsonLines,
+  sha256,
+} from "../core/fs.js";
+import { PiWorkError, invariant } from "../core/errors.js";
+import {
+  ACTIVE_PROCESS_STATES,
+  APPROVAL_STATES,
+  CYCLE_TYPES,
+  DIRECTION_STATES,
+  GOAL_STATES,
+  GOAL_TRANSITIONS,
+  HANDOFF_OUTCOMES,
+  JOB_TYPES,
+  WORK_ITEM_STATES,
+} from "../domain/constants.js";
+import {
+  enumeration,
+  integer,
+  object,
+  optionalString,
+  string,
+  validateBrief,
+  validateCoreGoalRevision,
+  validateCreateGoal,
+  validateHandoff,
+} from "../domain/validation.js";
+
+const ID_PATTERN = /^[a-z]+_[0-9A-Z]{10,64}$/;
+const SYSTEM_VERSION = "0.3.0";
+
+function now() {
+  return new Date().toISOString();
+}
+
+function assertId(value, name = "id") {
+  invariant(typeof value === "string" && ID_PATTERN.test(value), "VALIDATION_FAILED", `${name} is invalid`);
+  return value;
+}
+
+function isInside(root, candidate) {
+  const path = relative(root, candidate);
+  return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
+}
+
+async function listDirectories(path) {
+  try {
+    return (await readdir(path, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function listJson(path) {
+  try {
+    return (await readdir(path, { withFileTypes: true })).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => entry.name).sort();
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+function publicGoal(goal) {
+  return {
+    id: goal.id,
+    title: goal.title,
+    state: goal.state,
+    activeCoreGoalRevision: goal.coreGoal.activeRevision,
+    activeDirectionId: goal.currentDirectionId,
+    activeWorkItemId: goal.currentWorkItemId,
+    pendingApprovalCount: goal.pendingApprovalCount ?? 0,
+    revision: goal.revision,
+    createdAt: goal.createdAt,
+    updatedAt: goal.updatedAt,
+    initialPrompt: goal.initialPrompt,
+    background: goal.background,
+    workspacePath: goal.workspace,
+    supervisorSessionId: goal.supervisorSessionId,
+    latestGoalStateRevision: goal.goalStateRevision || null,
+    priority: goal.priority,
+  };
+}
+
+function renderDirection(direction) {
+  return `# Direction\n\n## 要做什么\n\n${direction.intent}\n\n## 预计代码修改\n\n${direction.expectedCodeChanges ?? "无"}\n`;
+}
+
+function renderBrief(brief) {
+  const bullets = (values) => values.length ? values.map((value) => `- ${value}`).join("\n") : "- 无";
+  return `# Work Item Brief\n\n> Work Item: \`${brief.id}\`  \n> Direction: \`${brief.directionId}\`  \n> Role: \`${brief.role}\`  \n> Goal State Revision: \`${brief.goalStateRevision}\`\n\n## Purpose\n\n${brief.purpose}\n\n## In scope\n\n${bullets(brief.scope)}\n\n## Exclusions\n\n${bullets(brief.exclusions)}\n\n## Context refs\n\n${bullets(brief.contextRefs)}\n\n## Available capabilities\n\n${bullets(brief.requestedCapabilities)}\n\n## Local exit criteria\n\n${bullets(brief.localExitCriteria)}\n\n## Return contract\n\n${bullets(brief.returnContract)}\n\n## Managed Process\n\nallowManagedProcessStart=${brief.allowManagedProcessStart}\n`;
+}
+
+function renderHandoff(handoff) {
+  const bullets = (values, format = (value) => String(value)) => values.length ? values.map((value) => `- ${format(value)}`).join("\n") : "无。";
+  return `# Worker Handoff\n\n> Handoff: \`${handoff.id}\`  \n> Work Item: \`${handoff.workItemId}\`  \n> Outcome: \`${handoff.outcome}\`\n\n## Progress summary\n\n${handoff.progressSummary}\n\n## Findings\n\n${bullets(handoff.findings, (finding) => `**${finding.status} / ${finding.confidence}** — ${finding.claim}${finding.evidenceRefs.length ? ` (${finding.evidenceRefs.join(", ")})` : ""}`)}\n\n## Failed attempts\n\n${bullets(handoff.failedAttempts)}\n\n## Blockers\n\n${bullets(handoff.blockers)}\n\n## Pending approvals\n\n${bullets(handoff.pendingApprovalIds)}\n\n## Artifacts\n\n${bullets(handoff.artifactRefs)}\n\n## Side effects\n\n${bullets(handoff.sideEffects)}\n`;
+}
+
+export class StateStore extends EventEmitter {
+  constructor(config) {
+    super();
+    this.config = config;
+    this.dataDir = config.paths.dataDir;
+    this.stateDir = config.paths.stateDir;
+    this.paths = {
+      system: join(this.dataDir, "system.json"),
+      events: join(this.dataDir, "events.jsonl"),
+      goals: join(this.dataDir, "goals"),
+      scheduler: join(this.dataDir, "scheduler"),
+      queue: join(this.dataDir, "scheduler", "queue.json"),
+      activeRun: join(this.dataDir, "scheduler", "active-run.json"),
+      process: join(this.dataDir, "process"),
+      processActive: join(this.dataDir, "process", "active.json"),
+      indexes: join(this.dataDir, "indexes"),
+      locks: join(this.stateDir, "locks"),
+      logs: join(this.stateDir, "logs"),
+    };
+  }
+
+  async initialize() {
+    for (const path of [this.dataDir, this.stateDir, this.config.paths.cacheDir, this.config.paths.workspaceRoot, this.paths.goals, this.paths.scheduler, this.paths.process, join(this.paths.process, "jobs"), this.paths.indexes, this.paths.locks, this.paths.logs, dirname(this.config.service.tokenFile)]) {
+      await ensureDir(path);
+    }
+    if (!(await fileExists(this.paths.system))) {
+      await atomicJson(this.paths.system, {
+        schemaVersion: 3,
+        version: SYSTEM_VERSION,
+        revision: 1,
+        eventSequence: 0,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    if (!(await fileExists(this.paths.queue))) await atomicJson(this.paths.queue, { schemaVersion: 1, revision: 1, jobs: [] });
+    if (!(await fileExists(this.paths.activeRun))) await atomicJson(this.paths.activeRun, { schemaVersion: 1, revision: 1, run: null });
+    if (!(await fileExists(this.paths.processActive))) await atomicJson(this.paths.processActive, { schemaVersion: 1, revision: 1, jobId: null, state: null });
+    if (!(await fileExists(this.config.service.tokenFile))) {
+      await atomicWrite(this.config.service.tokenFile, `${randomBytes(32).toString("base64url")}\n`, { mode: 0o600 });
+    }
+    await chmod(this.config.service.tokenFile, 0o600);
+    await this.repair();
+    return this;
+  }
+
+  async repair() {
+    const repairs = [];
+    repairs.push({ path: this.paths.events, ...(await repairJsonLines(this.paths.events)) });
+    for (const goalId of await listDirectories(this.paths.goals)) {
+      const goalDir = this.goalDir(goalId);
+      for (const file of [join(goalDir, "events.jsonl"), join(goalDir, "inbox.jsonl"), join(goalDir, "contexts", "index.jsonl")]) {
+        repairs.push({ path: file, ...(await repairJsonLines(file)) });
+      }
+      for (const workItemId of await listDirectories(join(goalDir, "work-items"))) {
+        repairs.push({ path: join(goalDir, "work-items", workItemId, "events.jsonl"), ...(await repairJsonLines(join(goalDir, "work-items", workItemId, "events.jsonl"))) });
+      }
+    }
+    return repairs.filter((item) => item.repaired);
+  }
+
+  goalDir(goalId) {
+    return join(this.paths.goals, assertId(goalId, "goalId"));
+  }
+
+  async token() {
+    return (await readFile(this.config.service.tokenFile, "utf8")).trim();
+  }
+
+  async appendEvent(type, data = {}, scope = {}) {
+    return DirectoryLock.with(join(this.paths.locks, "events.lock"), async () => {
+      const system = await readJson(this.paths.system);
+      system.eventSequence += 1;
+      system.revision += 1;
+      system.updatedAt = now();
+      const event = {
+        id: String(system.eventSequence).padStart(12, "0"),
+        type,
+        timestamp: now(),
+        goalId: scope.goalId ?? null,
+        workItemId: scope.workItemId ?? null,
+        runId: scope.runId ?? null,
+        data,
+      };
+      await appendJsonLine(this.paths.events, event);
+      if (scope.goalId) await appendJsonLine(join(this.goalDir(scope.goalId), "events.jsonl"), event);
+      if (scope.goalId && scope.workItemId) await appendJsonLine(join(this.goalDir(scope.goalId), "work-items", scope.workItemId, "events.jsonl"), event);
+      await atomicJson(this.paths.system, system);
+      this.emit("event", event);
+      return event;
+    });
+  }
+
+  async readEvents(options = {}) {
+    const path = options.goalId ? join(this.goalDir(options.goalId), "events.jsonl") : this.paths.events;
+    let source = "";
+    try {
+      source = await readFile(path, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    let events = source.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    if (options.workItemId) events = events.filter((event) => event.workItemId === options.workItemId);
+    if (options.afterId) events = events.filter((event) => event.id > options.afterId);
+    return events.slice(-(options.limit ?? 1000));
+  }
+
+  async createGoal(input) {
+    const value = validateCreateGoal(input);
+    invariant(isAbsolute(value.workspacePath), "VALIDATION_FAILED", "workspacePath must be absolute");
+    const workspace = await realpath(value.workspacePath).catch((error) => {
+      throw new PiWorkError("VALIDATION_FAILED", "workspacePath must exist", { cause: error, details: { workspacePath: value.workspacePath } });
+    });
+    const workspaceStat = await stat(workspace);
+    invariant(workspaceStat.isDirectory(), "VALIDATION_FAILED", "workspacePath must be a directory");
+    invariant(workspace !== "/", "VALIDATION_FAILED", "The filesystem root cannot be used as a Goal workspace");
+    const resolvedData = resolve(this.dataDir);
+    invariant(!isInside(workspace, resolvedData) && !isInside(resolvedData, workspace), "VALIDATION_FAILED", "Goal workspace and data directory must not overlap");
+    const id = ids.goal();
+    const createdAt = now();
+    const goal = {
+      schemaVersion: 3,
+      id,
+      title: value.title,
+      initialPrompt: value.initialPrompt,
+      background: value.background,
+      state: "DESIGNING",
+      priority: value.priority,
+      workspace,
+      coreGoal: { activeRevision: null, sha256: null },
+      goalStateRevision: 0,
+      currentDirectionId: null,
+      currentWorkItemId: null,
+      supervisorSessionId: ids.session(),
+      autoCycleCount: 0,
+      budget: { tokensUsed: 0, tokensHardLimit: 1_000_000 },
+      pendingApprovalCount: 0,
+      revision: 1,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    const goalDir = this.goalDir(id);
+    for (const child of ["core-goal/revisions", "directions", "supervisor/session", "supervisor/cycles", "work-items", "approvals", "contexts/objects", "permissions"]) {
+      await ensureDir(join(goalDir, child));
+    }
+    await atomicJson(join(goalDir, "state.json"), goal);
+    await atomicJson(join(goalDir, "workspace.ref.json"), { path: workspace, capturedAt: createdAt });
+    await atomicJson(join(goalDir, "core-goal", "index.json"), { schemaVersion: 1, revisions: [] });
+    await atomicJson(join(goalDir, "core-goal", "active.json"), { revision: null, sha256: null, activatedAt: null, activatedBy: null });
+    await this.appendEvent("goal.created", { title: goal.title, workspace }, { goalId: id });
+    await this.enqueueJob({ type: "GOAL_DESIGN", goalId: id, priority: goal.priority, reason: "goal-created" });
+    return publicGoal(goal);
+  }
+
+  async readGoal(goalId, options = {}) {
+    const goal = await readJson(join(this.goalDir(goalId), "state.json"), null);
+    if (!goal) throw new PiWorkError("NOT_FOUND", "Goal not found", { details: { goalId } });
+    return options.internal ? goal : publicGoal(goal);
+  }
+
+  async listGoals(filter = {}) {
+    const goals = [];
+    for (const id of await listDirectories(this.paths.goals)) {
+      const goal = await this.readGoal(id);
+      if (!filter.state || goal.state === filter.state) goals.push(goal);
+    }
+    return goals.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  async updateGoal(goalId, mutator) {
+    const goalDir = this.goalDir(goalId);
+    return DirectoryLock.with(join(goalDir, ".goal.lock"), async () => {
+      const goal = await this.readGoal(goalId, { internal: true });
+      const before = structuredClone(goal);
+      const result = await mutator(goal, before);
+      goal.revision += 1;
+      goal.updatedAt = now();
+      await atomicJson(join(goalDir, "state.json"), goal);
+      return { goal, before, result };
+    });
+  }
+
+  async createCoreGoalRevision(goalId, input) {
+    const value = validateCoreGoalRevision(input);
+    const goalDir = this.goalDir(goalId);
+    await this.readGoal(goalId);
+    return DirectoryLock.with(join(goalDir, "core-goal", ".lock"), async () => {
+      const indexPath = join(goalDir, "core-goal", "index.json");
+      const index = await readJson(indexPath);
+      const revision = index.revisions.length + 1;
+      const digest = sha256(value.markdown);
+      const createdAt = now();
+      const metadata = { revision, sha256: digest, source: value.source, active: false, createdAt, activatedAt: null };
+      await atomicWrite(join(goalDir, "core-goal", "revisions", `revision-${String(revision).padStart(4, "0")}.md`), value.markdown);
+      await atomicJson(join(goalDir, "core-goal", "revisions", `revision-${String(revision).padStart(4, "0")}.json`), metadata);
+      index.revisions.push(metadata);
+      await atomicJson(indexPath, index);
+      await this.appendEvent("core_goal.revision_saved", metadata, { goalId });
+      return { goalId, ...metadata, markdown: value.markdown };
+    });
+  }
+
+  async listCoreGoalRevisions(goalId) {
+    await this.readGoal(goalId);
+    const index = await readJson(join(this.goalDir(goalId), "core-goal", "index.json"));
+    const active = await readJson(join(this.goalDir(goalId), "core-goal", "active.json"));
+    return { activeRevision: active.revision, items: index.revisions.map((item) => ({ ...item, active: item.revision === active.revision })) };
+  }
+
+  async readCoreGoalRevision(goalId, revision) {
+    integer(revision, "revision", { min: 1 });
+    const base = join(this.goalDir(goalId), "core-goal", "revisions", `revision-${String(revision).padStart(4, "0")}`);
+    const metadata = await readJson(`${base}.json`, null);
+    if (!metadata) throw new PiWorkError("NOT_FOUND", "Core Goal revision not found", { details: { goalId, revision } });
+    return { goalId, ...metadata, active: (await this.readGoal(goalId, { internal: true })).coreGoal.activeRevision === revision, markdown: await readFile(`${base}.md`, "utf8") };
+  }
+
+  async activateCoreGoalRevision(goalId, revision, expectedSha256, expectedGoalRevision) {
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal.lock"), async () => {
+      const goal = await this.readGoal(goalId, { internal: true });
+      if (expectedGoalRevision !== undefined && goal.revision !== expectedGoalRevision) throw new PiWorkError("REVISION_CONFLICT", "Goal revision changed", { retryable: true });
+      invariant(goal.state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal cannot activate a Core Goal");
+      const coreGoal = await this.readCoreGoalRevision(goalId, revision);
+      invariant(coreGoal.sha256 === expectedSha256, "REVISION_CONFLICT", "Core Goal hash does not match expectedSha256");
+      const activatedAt = now();
+      const permissionSnapshotId = ids.permission();
+      await atomicJson(join(this.goalDir(goalId), "core-goal", "active.json"), {
+        revision,
+        sha256: coreGoal.sha256,
+        activatedAt,
+        activatedBy: "USER",
+      });
+      const index = await readJson(join(this.goalDir(goalId), "core-goal", "index.json"));
+      index.revisions = index.revisions.map((item) => item.revision === revision ? { ...item, active: true, activatedAt } : { ...item, active: false });
+      await atomicJson(join(this.goalDir(goalId), "core-goal", "index.json"), index);
+      await atomicJson(join(this.goalDir(goalId), "permissions", `${permissionSnapshotId}.json`), this.buildPermissionSnapshot(goal, permissionSnapshotId));
+      goal.coreGoal = { activeRevision: revision, sha256: coreGoal.sha256 };
+      goal.state = "ACTIVE";
+      goal.goalStateRevision = Math.max(1, goal.goalStateRevision + 1);
+      goal.revision += 1;
+      goal.updatedAt = activatedAt;
+      const goalState = {
+        goalId,
+        revision: goal.goalStateRevision,
+        coreGoalRevision: revision,
+        coreGoalSha256: coreGoal.sha256,
+        markdown: "# Goal State\n\n## 当前状态\n\nCore Goal 已激活，等待首次规划。\n\n## 已确认事实\n\n- 无。\n\n## 仍属推测\n\n- 无。\n\n## 已否定内容\n\n- 无。\n\n## 当前 Direction\n\n- 无。\n\n## 未解决问题\n\n- 等待 Supervisor 首次规划。\n",
+        establishedFacts: [],
+        unresolvedQuestions: [{ text: "等待 Supervisor 首次规划。", evidenceContextIds: [] }],
+        directionIndex: [],
+        recentHandoffIds: [],
+        contextRefs: [],
+        updatedAt: activatedAt,
+      };
+      await atomicJson(join(this.goalDir(goalId), "goal-state.json"), goalState);
+      await atomicWrite(join(this.goalDir(goalId), "goal-state.md"), goalState.markdown);
+      await atomicJson(join(this.goalDir(goalId), "state.json"), goal);
+      await this.appendEvent("permission.snapshot_created", { permissionSnapshotId }, { goalId });
+      await this.appendEvent("core_goal.activated", { revision, sha256: coreGoal.sha256, permissionSnapshotId }, { goalId });
+      await this.enqueueJob({ type: "SUPERVISOR_PLAN", goalId, priority: goal.priority, reason: "core-goal-activated" });
+      return { goalId, revision, sha256: coreGoal.sha256, permissionSnapshotId, activatedAt, supervisorPlanQueued: true };
+    });
+  }
+
+  buildPermissionSnapshot(goal, id = ids.permission(), brief = null, grants = []) {
+    const requestedCapabilities = brief?.requestedCapabilities ?? [];
+    const approvedNetworkDomains = grants
+      .filter((grant) => grant.type === "network" && grant.requestedScope?.domain)
+      .map((grant) => String(grant.requestedScope.domain).toLowerCase());
+    const networkDomains = [...new Set([
+      ...requestedCapabilities.filter((item) => item.startsWith("network:")).map((item) => item.slice("network:".length).toLowerCase()),
+      ...approvedNetworkDomains,
+    ])];
+    return {
+      schemaVersion: 1,
+      id,
+      goalId: goal.id,
+      workspace: goal.workspace,
+      role: brief ? "WORKER" : "SUPERVISOR",
+      readableRoots: brief ? [goal.workspace, "/tmp"] : [],
+      writableRoots: brief?.role === "VERIFIER" ? ["/tmp"] : brief ? [goal.workspace, "/tmp"] : [],
+      allowShell: Boolean(brief),
+      allowBrowser: Boolean(brief && this.config.browser.enabled),
+      allowManagedProcessStart: Boolean(brief?.allowManagedProcessStart),
+      network: {
+        mode: networkDomains.length ? "allowlist" : this.config.sandbox.network.mode,
+        domains: networkDomains,
+      },
+      grants,
+      createdAt: now(),
+    };
+  }
+
+  async approvedGrants(goalId) {
+    const currentTime = Date.now();
+    return (await this.listApprovals({ goalId, state: "APPROVED" }))
+      .filter((approval) => !approval.expiresAt || Date.parse(approval.expiresAt) > currentTime)
+      .map((approval) => ({
+        approvalId: approval.id,
+        type: approval.type,
+        requestedScope: approval.requestedScope,
+        expiresAt: approval.expiresAt,
+      }));
+  }
+
+  async readActiveCoreGoal(goalId) {
+    const goal = await this.readGoal(goalId, { internal: true });
+    if (!goal.coreGoal.activeRevision) throw new PiWorkError("CORE_GOAL_NOT_ACTIVE", "No Core Goal revision is active");
+    const revision = await this.readCoreGoalRevision(goalId, goal.coreGoal.activeRevision);
+    invariant(revision.sha256 === goal.coreGoal.sha256, "INTERNAL_ERROR", "Core Goal active hash is inconsistent");
+    return { goalId, revision: revision.revision, sha256: revision.sha256, content: revision.markdown, activatedAt: revision.activatedAt };
+  }
+
+  async readGoalState(goalId) {
+    await this.readGoal(goalId);
+    const state = await readJson(join(this.goalDir(goalId), "goal-state.json"), null);
+    if (!state) throw new PiWorkError("NOT_FOUND", "Goal State does not exist yet");
+    return state;
+  }
+
+  async writeGoalState(goalId, markdown, expectedRevision) {
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-state.lock"), async () => {
+      const state = await this.readGoalState(goalId);
+      if (expectedRevision !== undefined && state.revision !== expectedRevision) throw new PiWorkError("REVISION_CONFLICT", "Goal State revision changed", { retryable: true });
+      state.revision += 1;
+      state.markdown = string(markdown, "goalStateMarkdown", { trim: false });
+      state.updatedAt = now();
+      await atomicWrite(join(this.goalDir(goalId), "goal-state.md"), state.markdown);
+      await atomicJson(join(this.goalDir(goalId), "goal-state.json"), state);
+      await this.updateGoal(goalId, (goal) => { goal.goalStateRevision = state.revision; });
+      await this.appendEvent("goal_state.updated", { revision: state.revision, sha256: sha256(state.markdown) }, { goalId });
+      return state;
+    });
+  }
+
+  async createMessage(goalId, input) {
+    const goal = await this.readGoal(goalId, { internal: true });
+    object(input, "message");
+    const type = enumeration(input.type, ["STEER_CURRENT", "GOAL_FEEDBACK", "CONTROL"], "message.type");
+    const message = {
+      id: ids.message(),
+      goalId,
+      type,
+      content: string(input.content, "message.content"),
+      targetWorkItemId: optionalString(input.targetWorkItemId, "message.targetWorkItemId"),
+      state: "PENDING",
+      createdAt: now(),
+    };
+    await appendJsonLine(join(this.goalDir(goalId), "inbox.jsonl"), message);
+    await this.appendEvent("message.accepted", { messageId: message.id, type }, { goalId, workItemId: message.targetWorkItemId });
+    if (goal.state === "DESIGNING") await this.enqueueJob({ type: "GOAL_DESIGN", goalId, priority: goal.priority + 10, reason: `message:${message.id}` });
+    else if (!goal.currentWorkItemId || type !== "STEER_CURRENT") await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId, priority: goal.priority + 10, reason: `message:${message.id}` });
+    return message;
+  }
+
+  async listMessages(goalId, state) {
+    await this.readGoal(goalId);
+    let source = "";
+    try { source = await readFile(join(this.goalDir(goalId), "inbox.jsonl"), "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    const latest = new Map();
+    for (const line of source.split("\n").filter(Boolean)) {
+      const message = JSON.parse(line);
+      latest.set(message.id, { ...(latest.get(message.id) ?? {}), ...message });
+    }
+    return [...latest.values()].filter((message) => !state || message.state === state);
+  }
+
+  async markMessage(goalId, messageId, state) {
+    const existing = (await this.listMessages(goalId)).find((message) => message.id === messageId);
+    if (!existing) throw new PiWorkError("NOT_FOUND", "Message not found");
+    const update = { ...existing, state, updatedAt: now() };
+    await appendJsonLine(join(this.goalDir(goalId), "inbox.jsonl"), update);
+    await this.appendEvent("message.delivered", { messageId, state }, { goalId, workItemId: existing.targetWorkItemId });
+    return update;
+  }
+
+  async controlGoal(goalId, action, reason, expectedRevision) {
+    const targetByAction = { pause: "PAUSED", resume: "ACTIVE", abort: "NEEDS_REVIEW", abandon: "ABANDONED", reopen: "ACTIVE" };
+    invariant(action in targetByAction, "VALIDATION_FAILED", "Unknown Goal control action");
+    const target = targetByAction[action];
+    const { goal, before } = await this.updateGoal(goalId, (current) => {
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new PiWorkError("REVISION_CONFLICT", "Goal revision changed", { retryable: true });
+      invariant(current.state !== target, "REVISION_CONFLICT", `Goal is already ${target}`);
+      invariant(GOAL_TRANSITIONS[current.state].has(target), "REVISION_CONFLICT", `Cannot transition Goal from ${current.state} to ${target}`);
+      if (target === "ACTIVE") invariant(current.coreGoal.activeRevision !== null, "CORE_GOAL_NOT_ACTIVE", "Cannot activate a Goal without a Core Goal");
+      current.state = target;
+    });
+    await this.appendEvent("goal.state_changed", { from: before.state, to: target, action, reason: reason ?? "" }, { goalId });
+    if (target === "ACTIVE") await this.enqueueJob({ type: "SUPERVISOR_PLAN", goalId, priority: goal.priority + 10, reason: `goal-${action}` });
+    return publicGoal(goal);
+  }
+
+  async enqueueJob(input) {
+    const type = enumeration(input.type, JOB_TYPES, "job.type");
+    const goalId = assertId(input.goalId, "job.goalId");
+    const workItemId = input.workItemId ? assertId(input.workItemId, "job.workItemId") : null;
+    return DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
+      const queue = await readJson(this.paths.queue);
+      const duplicate = queue.jobs.find((job) => job.type === type && job.goalId === goalId && job.workItemId === workItemId && job.reason === input.reason && job.state === "PENDING");
+      if (duplicate) return duplicate;
+      const job = {
+        id: ids.run(),
+        type,
+        goalId,
+        workItemId,
+        priority: Math.max(0, Math.min(200, input.priority ?? 50)),
+        reason: input.reason ?? "unspecified",
+        state: "PENDING",
+        readySince: now(),
+        attempts: 0,
+      };
+      queue.jobs.push(job);
+      queue.revision += 1;
+      await atomicJson(this.paths.queue, queue);
+      return job;
+    });
+  }
+
+  async readQueue() {
+    return readJson(this.paths.queue);
+  }
+
+  async takeNextJob() {
+    return DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
+      const queue = await readJson(this.paths.queue);
+      const candidates = [];
+      for (const job of queue.jobs.filter((item) => item.state === "PENDING")) {
+        const goal = await this.readGoal(job.goalId, { internal: true }).catch(() => null);
+        if (!goal) continue;
+        const allowed = job.type === "GOAL_DESIGN" ? goal.state === "DESIGNING" : goal.state === "ACTIVE" || job.type === "RECOVERY_REVIEW";
+        if (allowed) candidates.push({ job, goal });
+      }
+      candidates.sort((left, right) => right.job.priority - left.job.priority || left.job.readySince.localeCompare(right.job.readySince) || left.job.id.localeCompare(right.job.id));
+      const selected = candidates[0]?.job ?? null;
+      if (!selected) return null;
+      selected.state = "RUNNING";
+      selected.attempts += 1;
+      selected.startedAt = now();
+      queue.revision += 1;
+      await atomicJson(this.paths.queue, queue);
+      return structuredClone(selected);
+    });
+  }
+
+  async finishJob(jobId, state, details = {}) {
+    return DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
+      const queue = await readJson(this.paths.queue);
+      const job = queue.jobs.find((item) => item.id === jobId);
+      if (!job) throw new PiWorkError("NOT_FOUND", "Scheduler job not found");
+      job.state = state;
+      job.finishedAt = now();
+      job.details = details;
+      queue.jobs = queue.jobs.filter((item) => item.state === "PENDING" || item.state === "RUNNING" || Date.now() - Date.parse(item.finishedAt) < 7 * 86400000);
+      queue.revision += 1;
+      await atomicJson(this.paths.queue, queue);
+      return job;
+    });
+  }
+
+  async createCycle(goalId, type, triggerRefs = []) {
+    enumeration(type, CYCLE_TYPES, "cycle.type");
+    const goal = await this.readGoal(goalId, { internal: true });
+    const id = ids.cycle();
+    const cycle = {
+      id,
+      goalId,
+      type,
+      state: "RUNNING",
+      triggerRefs,
+      coreGoalReadRevision: null,
+      coreGoalReadSha256: null,
+      goalStateRevision: goal.goalStateRevision,
+      draft: { direction: null, goalStateMarkdown: null },
+      decision: null,
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    await atomicJson(join(this.goalDir(goalId), "supervisor", "cycles", `${id}.json`), cycle);
+    await this.appendEvent("supervisor.cycle_started", { cycleId: id, type }, { goalId });
+    return cycle;
+  }
+
+  async readCycle(goalId, cycleId) {
+    assertId(cycleId, "cycleId");
+    const cycle = await readJson(join(this.goalDir(goalId), "supervisor", "cycles", `${cycleId}.json`), null);
+    if (!cycle) throw new PiWorkError("NOT_FOUND", "Supervisor Cycle not found");
+    return cycle;
+  }
+
+  async updateCycle(goalId, cycleId, mutator) {
+    const path = join(this.goalDir(goalId), "supervisor", "cycles", `${assertId(cycleId, "cycleId")}.json`);
+    return DirectoryLock.with(`${path}.lock`, async () => {
+      const cycle = await readJson(path, null);
+      if (!cycle) throw new PiWorkError("NOT_FOUND", "Supervisor Cycle not found");
+      const result = await mutator(cycle);
+      cycle.updatedAt = now();
+      await atomicJson(path, cycle);
+      return result ?? cycle;
+    });
+  }
+
+  async markCoreGoalRead(goalId, cycleId) {
+    const active = await this.readActiveCoreGoal(goalId);
+    const result = await this.updateCycle(goalId, cycleId, (cycle) => {
+      invariant(cycle.state === "RUNNING", "REVISION_CONFLICT", "Supervisor Cycle is not running");
+      cycle.coreGoalReadRevision = active.revision;
+      cycle.coreGoalReadSha256 = active.sha256;
+    });
+    await this.appendEvent("core_goal.read_by_supervisor", { cycleId, revision: active.revision, sha256: active.sha256 }, { goalId });
+    return { ...active, cycle: result.id };
+  }
+
+  async stageDirection(goalId, cycleId, input) {
+    object(input, "direction");
+    return this.updateCycle(goalId, cycleId, (cycle) => {
+      invariant(cycle.state === "RUNNING", "REVISION_CONFLICT", "Supervisor Cycle is not running");
+      invariant(!cycle.draft.direction, "REVISION_CONFLICT", "This Cycle already staged a Direction");
+      const direction = {
+        id: ids.direction(),
+        goalId,
+        intent: string(input.intent, "direction.intent"),
+        expectedCodeChanges: optionalString(input.expectedCodeChanges, "direction.expectedCodeChanges", { empty: true }),
+      };
+      cycle.draft.direction = direction;
+      return direction;
+    });
+  }
+
+  async stageGoalState(goalId, cycleId, markdown) {
+    return this.updateCycle(goalId, cycleId, (cycle) => {
+      invariant(cycle.state === "RUNNING", "REVISION_CONFLICT", "Supervisor Cycle is not running");
+      cycle.draft.goalStateMarkdown = string(markdown, "goalStateMarkdown", { trim: false });
+      return { staged: true, sha256: sha256(cycle.draft.goalStateMarkdown) };
+    });
+  }
+
+  async listDirections(goalId) {
+    await this.readGoal(goalId);
+    const items = [];
+    for (const file of await listJson(join(this.goalDir(goalId), "directions"))) {
+      items.push(await readJson(join(this.goalDir(goalId), "directions", file)));
+    }
+    return items.sort((left, right) => left.sequence - right.sequence);
+  }
+
+  async readDirection(goalId, directionId) {
+    const direction = await readJson(join(this.goalDir(goalId), "directions", `${assertId(directionId, "directionId")}.json`), null);
+    if (!direction) throw new PiWorkError("NOT_FOUND", "Direction not found");
+    return direction;
+  }
+
+  async persistDirection(goalId, draft, cycleId) {
+    const directions = await this.listDirections(goalId);
+    const goal = await this.readGoal(goalId, { internal: true });
+    let baseCommit = null;
+    if (draft.expectedCodeChanges) baseCommit = await this.workspaceGitHead(goal.workspace);
+    const direction = {
+      schemaVersion: 1,
+      ...draft,
+      sequence: directions.length + 1,
+      status: "ACTIVE",
+      failureCount: 0,
+      maxFailures: this.config.direction.maxFailures,
+      baseCommit,
+      createdByCycleId: cycleId,
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    await atomicJson(join(this.goalDir(goalId), "directions", `${direction.id}.json`), direction);
+    await atomicWrite(join(this.goalDir(goalId), "directions", `${direction.id}.md`), renderDirection(direction));
+    await this.appendEvent("direction.created", { directionId: direction.id, sequence: direction.sequence, baseCommit }, { goalId });
+    return direction;
+  }
+
+  async workspaceGitHead(workspace) {
+    const headPath = join(workspace, ".git", "HEAD");
+    try {
+      const head = (await readFile(headPath, "utf8")).trim();
+      if (!head.startsWith("ref: ")) return head;
+      return (await readFile(join(workspace, ".git", head.slice(5)), "utf8")).trim();
+    } catch {
+      return null;
+    }
+  }
+
+  async updateDirection(goalId, directionId, result) {
+    const path = join(this.goalDir(goalId), "directions", `${assertId(directionId, "directionId")}.json`);
+    return DirectoryLock.with(`${path}.lock`, async () => {
+      const direction = await readJson(path, null);
+      if (!direction) throw new PiWorkError("NOT_FOUND", "Direction not found");
+      invariant(direction.status === "ACTIVE" || result === "UNCHANGED", "REVISION_CONFLICT", "Direction is already closed");
+      if (result === "SUCCEEDED") direction.status = "SUCCEEDED";
+      else if (result === "ABANDON") direction.status = "ABANDONED";
+      else if (result === "ATTEMPT_FAILED") {
+        direction.failureCount += 1;
+        if (direction.failureCount >= direction.maxFailures && !direction.baseCommit) direction.status = "ABANDONED";
+      }
+      direction.updatedAt = now();
+      await atomicJson(path, direction);
+      await this.appendEvent("direction.updated", { directionId, result, status: direction.status, failureCount: direction.failureCount }, { goalId });
+      return direction;
+    });
+  }
+
+  async createWorkItem(goalId, cycleId, proposal, direction) {
+    object(proposal, "workItemProposal");
+    const goal = await this.readGoal(goalId, { internal: true });
+    const id = ids.workItem();
+    const briefInput = { ...(proposal.brief ?? proposal), id, directionId: proposal.directionId ?? proposal.brief?.directionId ?? direction.id, goalStateRevision: goal.goalStateRevision };
+    const brief = validateBrief(briefInput);
+    invariant(brief.directionId === direction.id, "VALIDATION_FAILED", "Work Item must belong to the selected Direction");
+    invariant(direction.status === "ACTIVE", "REVISION_CONFLICT", "Cannot create a Work Item for a closed Direction");
+    invariant(direction.failureCount < direction.maxFailures || brief.role === "MAINTAINER", "REVISION_CONFLICT", "Direction reached its failure limit and only a recovery Work Item is allowed");
+    if (brief.allowManagedProcessStart) invariant(brief.processStartConstraints, "VALIDATION_FAILED", "Managed Process authorization requires processStartConstraints");
+    const permissionSnapshotId = ids.permission();
+    const permission = this.buildPermissionSnapshot(goal, permissionSnapshotId, brief, await this.approvedGrants(goalId));
+    const budget = {
+      tokenLimit: Math.min(brief.budgetHint.tokenLimit ?? this.config.worker.defaultBudget.tokenLimit, this.config.worker.defaultBudget.tokenLimit),
+      timeLimitSeconds: Math.min(brief.budgetHint.timeLimitSeconds ?? this.config.worker.defaultBudget.timeLimitSeconds, this.config.worker.defaultBudget.timeLimitSeconds),
+      maxTurns: Math.min(brief.budgetHint.maxTurns ?? this.config.worker.defaultBudget.maxTurns, this.config.worker.defaultBudget.maxTurns),
+      maxToolCalls: Math.min(brief.budgetHint.maxToolCalls ?? this.config.worker.defaultBudget.maxToolCalls, this.config.worker.defaultBudget.maxToolCalls),
+    };
+    const item = {
+      schemaVersion: 3,
+      id,
+      goalId,
+      directionId: direction.id,
+      createdByCycleId: cycleId,
+      role: brief.role,
+      purpose: brief.purpose,
+      state: "READY",
+      goalStateRevision: brief.goalStateRevision,
+      briefSha256: sha256(JSON.stringify(brief)),
+      permissionSnapshotId,
+      allowManagedProcessStart: brief.allowManagedProcessStart,
+      budget,
+      brief,
+      sessionId: ids.session(),
+      runId: null,
+      outcome: null,
+      pendingApprovalCount: 0,
+      revision: 1,
+      createdAt: now(),
+      completedAt: null,
+    };
+    const workDir = join(this.goalDir(goalId), "work-items", id);
+    for (const child of ["session", "contexts", "artifacts", "checkpoints"]) await ensureDir(join(workDir, child));
+    await atomicWrite(join(workDir, "brief.md"), renderBrief(brief));
+    await atomicJson(join(workDir, "state.json"), item);
+    await atomicJson(join(this.goalDir(goalId), "permissions", `${permissionSnapshotId}.json`), permission);
+    await this.writeIndex("work-items", id, { goalId, path: workDir });
+    await this.appendEvent("permission.snapshot_created", { permissionSnapshotId, workItemId: id }, { goalId, workItemId: id });
+    await this.appendEvent("work_item.proposed", { workItemId: id, directionId: direction.id, role: brief.role }, { goalId, workItemId: id });
+    return item;
+  }
+
+  async listWorkItems(goalId) {
+    await this.readGoal(goalId);
+    const items = [];
+    for (const id of await listDirectories(join(this.goalDir(goalId), "work-items"))) {
+      const item = await readJson(join(this.goalDir(goalId), "work-items", id, "state.json"), null);
+      if (item) items.push(item);
+    }
+    return items.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
+  async readWorkItem(workItemId) {
+    const index = await this.readIndex("work-items", workItemId);
+    const item = await readJson(join(index.path, "state.json"), null);
+    if (!item) throw new PiWorkError("NOT_FOUND", "Work Item not found");
+    return item;
+  }
+
+  async updateWorkItem(workItemId, mutator) {
+    const index = await this.readIndex("work-items", workItemId);
+    const path = join(index.path, "state.json");
+    return DirectoryLock.with(`${path}.lock`, async () => {
+      const item = await readJson(path);
+      const result = await mutator(item);
+      item.revision += 1;
+      await atomicJson(path, item);
+      return result ?? item;
+    });
+  }
+
+  async publishHandoff(workItemId, input) {
+    const item = await this.readWorkItem(workItemId);
+    const handoff = validateHandoff({ ...input, id: input.id ?? ids.handoff(), workItemId });
+    invariant(item.state === "RUNNING", "REVISION_CONFLICT", "Work Item is not running");
+    const workDir = join(this.goalDir(item.goalId), "work-items", workItemId);
+    const existing = await readJson(join(workDir, "handoff.json"), null);
+    if (existing) {
+      invariant(sha256(JSON.stringify(existing)) === sha256(JSON.stringify({ ...handoff, publishedAt: existing.publishedAt })), "REVISION_CONFLICT", "A different Handoff is already published");
+      return existing;
+    }
+    for (const approvalId of handoff.pendingApprovalIds) {
+      const approval = await this.readApproval(approvalId);
+      invariant(approval.workItemId === workItemId, "VALIDATION_FAILED", "Handoff references an Approval from another Work Item");
+    }
+    handoff.publishedAt = now();
+    const temporaryMarkdown = join(workDir, `.handoff-${handoff.id}.md.pending`);
+    const temporaryJson = join(workDir, `.handoff-${handoff.id}.json.pending`);
+    await atomicWrite(temporaryMarkdown, renderHandoff(handoff));
+    await atomicJson(temporaryJson, handoff);
+    const markdown = await readFile(temporaryMarkdown);
+    const json = await readJson(temporaryJson);
+    invariant(json.id === handoff.id && markdown.length > 0, "INTERNAL_ERROR", "Handoff staging validation failed");
+    await atomicWrite(join(workDir, "handoff.md"), markdown);
+    await atomicJson(join(workDir, "handoff.json"), json);
+    await this.updateWorkItem(workItemId, (current) => {
+      current.state = "HANDOFF_READY";
+      current.outcome = handoff.outcome;
+      current.pendingApprovalCount = handoff.pendingApprovalIds.length;
+      current.completedAt = handoff.publishedAt;
+    });
+    await this.appendEvent("work_item.handoff_ready", { handoffId: handoff.id, outcome: handoff.outcome }, { goalId: item.goalId, workItemId, runId: item.runId });
+    const goal = await this.readGoal(item.goalId, { internal: true });
+    await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: item.goalId, workItemId, priority: goal.priority + 20, reason: `handoff:${handoff.id}` });
+    return handoff;
+  }
+
+  async readHandoff(workItemId) {
+    const item = await this.readWorkItem(workItemId);
+    const handoff = await readJson(join(this.goalDir(item.goalId), "work-items", workItemId, "handoff.json"), null);
+    if (!handoff) throw new PiWorkError("HANDOFF_NOT_READY", "Handoff has not been atomically published");
+    return handoff;
+  }
+
+  async commitSupervisorDecision(goalId, cycleId, decision) {
+    const goalDir = this.goalDir(goalId);
+    return DirectoryLock.with(join(goalDir, ".supervisor-commit.lock"), async () => {
+      const cycle = await this.readCycle(goalId, cycleId);
+      invariant(cycle.state === "RUNNING", "REVISION_CONFLICT", "Supervisor Cycle is not running");
+      const activeCoreGoal = await this.readActiveCoreGoal(goalId);
+      if (cycle.coreGoalReadRevision === null) throw new PiWorkError("CORE_GOAL_NOT_READ", "Supervisor must call core_goal_read in this Cycle");
+      if (cycle.coreGoalReadRevision !== activeCoreGoal.revision || cycle.coreGoalReadSha256 !== activeCoreGoal.sha256) {
+        await this.appendEvent("supervisor.decision_rejected", { cycleId, code: "CORE_GOAL_REVISION_CHANGED" }, { goalId });
+        throw new PiWorkError("CORE_GOAL_REVISION_CHANGED", "Core Goal changed after it was read", { retryable: true });
+      }
+      const goal = await this.readGoal(goalId, { internal: true });
+      const reviewedWorkItemId = cycle.type === "REVIEW" ? cycle.triggerRefs.find((ref) => ref.startsWith("work_")) ?? goal.currentWorkItemId : null;
+      invariant(goal.state === "ACTIVE", "REVISION_CONFLICT", "Goal is not ACTIVE");
+
+      let direction = null;
+      if (cycle.draft.direction) {
+        direction = await this.persistDirection(goalId, cycle.draft.direction, cycleId);
+        goal.currentDirectionId = direction.id;
+      } else if (goal.currentDirectionId) direction = await this.readDirection(goalId, goal.currentDirectionId);
+
+      if (decision.directionUpdate) {
+        invariant(direction && decision.directionUpdate.directionId === direction.id, "VALIDATION_FAILED", "Direction update does not target the current Direction");
+        direction = await this.updateDirection(goalId, direction.id, decision.directionUpdate.result);
+        if (["SUCCEEDED", "ABANDONED"].includes(direction.status)) goal.currentDirectionId = null;
+      }
+
+      let goalState = await this.readGoalState(goalId);
+      if (cycle.draft.goalStateMarkdown || decision.goalStateMarkdown) {
+        const markdown = cycle.draft.goalStateMarkdown ?? decision.goalStateMarkdown;
+        goalState = {
+          ...goalState,
+          revision: goalState.revision + 1,
+          coreGoalRevision: activeCoreGoal.revision,
+          coreGoalSha256: activeCoreGoal.sha256,
+          markdown,
+          updatedAt: now(),
+        };
+        await atomicWrite(join(goalDir, "goal-state.md"), markdown);
+        await atomicJson(join(goalDir, "goal-state.json"), goalState);
+        goal.goalStateRevision = goalState.revision;
+        await this.appendEvent("goal_state.updated", { revision: goalState.revision, sha256: sha256(markdown) }, { goalId });
+      }
+
+      let workItem = null;
+      let nextGoalState = goal.state;
+      switch (decision.decision) {
+        case "CREATE_WORK_ITEM": {
+          invariant(direction, "VALIDATION_FAILED", "CREATE_WORK_ITEM requires an active or newly staged Direction");
+          if (direction.status !== "ACTIVE") throw new PiWorkError("REVISION_CONFLICT", "CREATE_WORK_ITEM cannot use a closed Direction");
+          workItem = await this.createWorkItem(goalId, cycleId, decision.workItemProposal, direction);
+          goal.currentDirectionId = direction.id;
+          goal.currentWorkItemId = workItem.id;
+          await this.enqueueJob({ type: "WORKER_RUN", goalId, workItemId: workItem.id, priority: goal.priority, reason: `cycle:${cycleId}` });
+          break;
+        }
+        case "ASK_HUMAN": nextGoalState = "WAITING_HUMAN"; break;
+        case "DORMANT_GOAL": nextGoalState = "DORMANT"; break;
+        case "PROPOSE_SATISFIED": nextGoalState = this.config.supervisor.requireUserConfirmationForSatisfied ? "WAITING_HUMAN" : "SATISFIED"; break;
+        case "PROPOSE_ABANDON": nextGoalState = "WAITING_HUMAN"; break;
+        case "REQUIRE_MANUAL_REVIEW": nextGoalState = "NEEDS_REVIEW"; break;
+        case "NO_ACTION": break;
+        default: throw new PiWorkError("VALIDATION_FAILED", "Unknown Supervisor decision");
+      }
+
+      const previousGoalState = goal.state;
+      goal.state = nextGoalState;
+      goal.autoCycleCount += 1;
+      goal.revision += 1;
+      goal.updatedAt = now();
+      await atomicJson(join(goalDir, "state.json"), goal);
+
+      if (cycle.type === "REVIEW" && reviewedWorkItemId) {
+        const reviewedId = reviewedWorkItemId;
+        if (reviewedId) {
+          await this.updateWorkItem(reviewedId, (item) => { if (["HANDOFF_READY", "NEEDS_REVIEW"].includes(item.state)) item.state = "REVIEWED"; });
+          await this.appendEvent("work_item.reviewed", { cycleId }, { goalId, workItemId: reviewedId });
+          if (!workItem && goal.currentWorkItemId === reviewedId) {
+            goal.currentWorkItemId = workItem?.id ?? null;
+            goal.revision += 1;
+            goal.updatedAt = now();
+            await atomicJson(join(goalDir, "state.json"), goal);
+          }
+        }
+      }
+
+      const committed = {
+        ...decision,
+        workItemId: workItem?.id ?? null,
+        directionId: direction?.id ?? null,
+        coreGoalRevision: activeCoreGoal.revision,
+        committedAt: now(),
+      };
+      await this.updateCycle(goalId, cycleId, (mutable) => {
+        mutable.state = "DECIDED";
+        mutable.decision = committed;
+      });
+      if (previousGoalState !== nextGoalState) {
+        await this.appendEvent("goal.state_changed", { from: previousGoalState, to: nextGoalState, reason: `supervisor:${decision.decision}` }, { goalId });
+      }
+      await this.appendEvent("supervisor.decision_committed", { cycleId, decision: decision.decision, workItemId: workItem?.id ?? null, directionId: direction?.id ?? null }, { goalId, workItemId: workItem?.id });
+      return committed;
+    });
+  }
+
+  async failCycle(goalId, cycleId, reason, details = {}) {
+    await this.updateCycle(goalId, cycleId, (cycle) => {
+      if (cycle.state === "DECIDED") return;
+      cycle.state = "FAILED_REVIEW";
+      cycle.failure = { reason, details, at: now() };
+    });
+    await this.appendEvent("supervisor.decision_rejected", { cycleId, reason, details }, { goalId });
+  }
+
+  async readPermissionSnapshot(goalId, permissionSnapshotId) {
+    assertId(permissionSnapshotId, "permissionSnapshotId");
+    const snapshot = await readJson(join(this.goalDir(goalId), "permissions", `${permissionSnapshotId}.json`), null);
+    if (!snapshot) throw new PiWorkError("NOT_FOUND", "Permission snapshot not found");
+    return snapshot;
+  }
+
+  async acquireAgentRun(input) {
+    object(input, "run");
+    return DirectoryLock.with(join(this.paths.locks, "agent-slot.lock"), async () => {
+      const slot = await readJson(this.paths.activeRun);
+      if (slot.run) {
+        let alive = false;
+        try {
+          process.kill(slot.run.pid, 0);
+          alive = true;
+        } catch (error) {
+          alive = error.code === "EPERM";
+        }
+        if (alive) throw new PiWorkError("AGENT_SLOT_OCCUPIED", "Another Agent Run owns the global slot", { retryable: true, details: { runId: slot.run.id } });
+        throw new PiWorkError("AGENT_SLOT_OCCUPIED", "Stale Agent Run requires recovery before the slot can be reused", { retryable: false, details: { runId: slot.run.id, stale: true } });
+      }
+      const acquiredAt = now();
+      const run = {
+        id: input.id ?? ids.run(),
+        role: enumeration(input.role, ["SUPERVISOR", "WORKER"], "run.role"),
+        goalId: assertId(input.goalId, "run.goalId"),
+        workItemId: input.workItemId ? assertId(input.workItemId, "run.workItemId") : null,
+        cycleId: input.cycleId ? assertId(input.cycleId, "run.cycleId") : null,
+        sessionId: assertId(input.sessionId, "run.sessionId"),
+        pid: integer(input.pid, "run.pid", { min: 1 }),
+        processStartTime: input.processStartTime ?? null,
+        tokenHash: string(input.tokenHash, "run.tokenHash"),
+        permissionSnapshotId: assertId(input.permissionSnapshotId, "run.permissionSnapshotId"),
+        acquiredAt,
+        heartbeatAt: acquiredAt,
+      };
+      slot.run = run;
+      slot.revision += 1;
+      await atomicJson(this.paths.activeRun, slot);
+      return run;
+    });
+  }
+
+  async updateAgentRunProcess(runId, pid, processStartTime) {
+    return DirectoryLock.with(join(this.paths.locks, "agent-slot.lock"), async () => {
+      const slot = await readJson(this.paths.activeRun);
+      invariant(slot.run?.id === runId, "REVISION_CONFLICT", "Agent Run no longer owns the global slot");
+      slot.run.pid = integer(pid, "run.pid", { min: 1 });
+      slot.run.processStartTime = processStartTime ?? null;
+      slot.run.heartbeatAt = now();
+      slot.revision += 1;
+      await atomicJson(this.paths.activeRun, slot);
+      return slot.run;
+    });
+  }
+
+  async activeAgentRun() {
+    return (await readJson(this.paths.activeRun)).run;
+  }
+
+  async createSupervisorPermission(goalId) {
+    const goal = await this.readGoal(goalId, { internal: true });
+    const id = ids.permission();
+    const snapshot = this.buildPermissionSnapshot(goal, id);
+    await atomicJson(join(this.goalDir(goalId), "permissions", `${id}.json`), snapshot);
+    await this.appendEvent("permission.snapshot_created", { permissionSnapshotId: id, role: "SUPERVISOR" }, { goalId });
+    return snapshot;
+  }
+
+  async heartbeatAgentRun(runId) {
+    return DirectoryLock.with(join(this.paths.locks, "agent-slot.lock"), async () => {
+      const slot = await readJson(this.paths.activeRun);
+      invariant(slot.run?.id === runId, "REVISION_CONFLICT", "Agent Run no longer owns the global slot");
+      slot.run.heartbeatAt = now();
+      slot.revision += 1;
+      await atomicJson(this.paths.activeRun, slot);
+      return slot.run;
+    });
+  }
+
+  async releaseAgentRun(runId) {
+    return DirectoryLock.with(join(this.paths.locks, "agent-slot.lock"), async () => {
+      const slot = await readJson(this.paths.activeRun);
+      if (!slot.run) return false;
+      invariant(slot.run.id === runId, "REVISION_CONFLICT", "Cannot release an Agent Run owned by another process");
+      slot.run = null;
+      slot.revision += 1;
+      await atomicJson(this.paths.activeRun, slot);
+      return true;
+    });
+  }
+
+  async forceRecoverAgentSlot() {
+    return DirectoryLock.with(join(this.paths.locks, "agent-slot.lock"), async () => {
+      const slot = await readJson(this.paths.activeRun);
+      if (!slot.run) return null;
+      let alive = false;
+      try { process.kill(slot.run.pid, 0); alive = true; } catch (error) { alive = error.code === "EPERM"; }
+      if (alive) return slot.run;
+      const stale = slot.run;
+      slot.run = null;
+      slot.revision += 1;
+      await atomicJson(this.paths.activeRun, slot);
+      await this.appendEvent("system.recovered", { kind: "agent-slot", staleRunId: stale.id }, { goalId: stale.goalId, workItemId: stale.workItemId, runId: stale.id });
+      return null;
+    });
+  }
+
+  async createContext(goalId, input) {
+    await this.readGoal(goalId);
+    object(input, "context");
+    const content = typeof input.content === "string" ? input.content : Buffer.from(input.content ?? "");
+    const bytes = Buffer.byteLength(content);
+    const id = ids.context();
+    const objectDir = join(this.goalDir(goalId), "contexts", "objects", id);
+    await ensureDir(objectDir);
+    await atomicWrite(join(objectDir, "content.bin"), content);
+    const metadata = {
+      id,
+      goalId,
+      workItemId: input.workItemId ?? null,
+      sessionId: input.sessionId ?? null,
+      kind: input.kind ?? "OTHER",
+      title: input.title ?? "Untitled context",
+      summary: input.summary ?? `Stored ${bytes} bytes`,
+      mediaType: input.mediaType ?? "text/plain",
+      byteLength: bytes,
+      estimatedTokens: Math.ceil(bytes / 4),
+      sha256: sha256(content),
+      source: input.source ?? {},
+      trustLevel: input.trustLevel ?? "local-tool-output",
+      workspaceRevision: input.workspaceRevision ?? null,
+      createdAt: now(),
+    };
+    await atomicJson(join(objectDir, "metadata.json"), metadata);
+    await appendJsonLine(join(this.goalDir(goalId), "contexts", "index.jsonl"), metadata);
+    await this.writeIndex("contexts", id, { goalId, path: objectDir });
+    await this.appendEvent("context.object_created", { contextId: id, kind: metadata.kind, byteLength: bytes }, { goalId, workItemId: input.workItemId });
+    return metadata;
+  }
+
+  async listContexts(goalId, filter = {}) {
+    await this.readGoal(goalId);
+    let source = "";
+    try { source = await readFile(join(this.goalDir(goalId), "contexts", "index.jsonl"), "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    return source.split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((item) => !filter.kind || item.kind === filter.kind);
+  }
+
+  async readContext(contextId) {
+    const index = await this.readIndex("contexts", contextId);
+    const metadata = await readJson(join(index.path, "metadata.json"), null);
+    if (!metadata) throw new PiWorkError("NOT_FOUND", "Context Ref not found");
+    return metadata;
+  }
+
+  async readContextContent(contextId, offset = 0, maxBytes = 65536, callerGoalId = null) {
+    const metadata = await this.readContext(contextId);
+    if (callerGoalId) invariant(metadata.goalId === callerGoalId, "PERMISSION_DENIED", "Context Ref belongs to another Goal");
+    integer(offset, "offset", { min: 0 });
+    integer(maxBytes, "maxBytes", { min: 1, max: this.config.context.contextOpenMaxBytes });
+    const index = await this.readIndex("contexts", contextId);
+    const handle = await import("node:fs/promises").then((module) => module.open(join(index.path, "content.bin"), "r"));
+    try {
+      const size = Math.max(0, Math.min(maxBytes, metadata.byteLength - offset));
+      const buffer = Buffer.alloc(size);
+      const { bytesRead } = await handle.read(buffer, 0, size, offset);
+      const nextOffset = offset + bytesRead < metadata.byteLength ? offset + bytesRead : null;
+      await this.appendEvent("context.opened", { contextId, offset, returnedBytes: bytesRead }, { goalId: metadata.goalId, workItemId: metadata.workItemId });
+      return {
+        contextId,
+        offset,
+        returnedBytes: bytesRead,
+        totalBytes: metadata.byteLength,
+        truncated: nextOffset !== null,
+        nextOffset,
+        content: buffer.subarray(0, bytesRead).toString("utf8"),
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async searchContexts(goalId, query, options = {}) {
+    const needle = string(query, "query").toLowerCase();
+    const matches = [];
+    for (const metadata of await this.listContexts(goalId, options)) {
+      let score = 0;
+      if (metadata.title.toLowerCase().includes(needle)) score += 4;
+      if (metadata.summary.toLowerCase().includes(needle)) score += 2;
+      if (score || options.includeContent) {
+        if (!score && options.includeContent && metadata.byteLength <= 1_000_000) {
+          const content = await this.readContextContent(metadata.id, 0, metadata.byteLength, goalId);
+          if (content.content.toLowerCase().includes(needle)) score = 1;
+        }
+        if (score) matches.push({ ...metadata, score });
+      }
+    }
+    return matches.sort((left, right) => right.score - left.score || right.createdAt.localeCompare(left.createdAt)).slice(0, options.limit ?? 50);
+  }
+
+  async requestApproval(input) {
+    object(input, "approval");
+    const item = await this.readWorkItem(input.workItemId);
+    invariant(item.goalId === input.goalId, "VALIDATION_FAILED", "Approval Goal and Work Item do not match");
+    const fingerprint = sha256(JSON.stringify({ type: input.type, requestedScope: input.requestedScope }));
+    if (this.config.permissions.approvals.deduplicateEquivalentRequests) {
+      const existing = (await this.listApprovals({ goalId: input.goalId, state: "PENDING" })).find((approval) => approval.fingerprint === fingerprint);
+      if (existing) return existing;
+    }
+    const createdAt = now();
+    const ttl = this.config.permissions.approvals.defaultTtlMinutes * 60000;
+    const approval = {
+      id: ids.approval(),
+      goalId: input.goalId,
+      workItemId: input.workItemId,
+      runId: input.runId,
+      type: string(input.type, "approval.type"),
+      reason: string(input.reason, "approval.reason"),
+      requestedScope: object(input.requestedScope, "approval.requestedScope"),
+      risk: input.risk ?? "medium",
+      proposedAction: input.proposedAction ?? "",
+      expiresAt: new Date(Date.now() + ttl).toISOString(),
+      status: "PENDING",
+      permissionSnapshotId: item.permissionSnapshotId,
+      fingerprint,
+      revision: 1,
+      createdAt,
+      decidedAt: null,
+      decisionComment: null,
+    };
+    await atomicJson(join(this.goalDir(input.goalId), "approvals", `${approval.id}.json`), approval);
+    await this.writeIndex("approvals", approval.id, { goalId: input.goalId, path: join(this.goalDir(input.goalId), "approvals", `${approval.id}.json`) });
+    await this.updateGoal(input.goalId, (goal) => { goal.pendingApprovalCount += 1; });
+    await this.appendEvent("approval.requested", { approvalId: approval.id, type: approval.type, requestedScope: approval.requestedScope }, { goalId: input.goalId, workItemId: input.workItemId, runId: input.runId });
+    return approval;
+  }
+
+  async readApproval(approvalId) {
+    const index = await this.readIndex("approvals", approvalId);
+    const approval = await readJson(index.path, null);
+    if (!approval) throw new PiWorkError("NOT_FOUND", "Approval not found");
+    return approval;
+  }
+
+  async listApprovals(filter = {}) {
+    const items = [];
+    const goalIds = filter.goalId ? [assertId(filter.goalId, "goalId")] : await listDirectories(this.paths.goals);
+    for (const goalId of goalIds) {
+      for (const file of await listJson(join(this.goalDir(goalId), "approvals"))) {
+        const approval = await readJson(join(this.goalDir(goalId), "approvals", file));
+        if (!filter.state || approval.status === filter.state) items.push(approval);
+      }
+    }
+    return items.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  }
+
+  async decideApproval(approvalId, input, expectedRevision) {
+    object(input, "decision");
+    const decision = enumeration(input.decision, ["approve", "deny"], "decision");
+    const index = await this.readIndex("approvals", approvalId);
+    return DirectoryLock.with(`${index.path}.lock`, async () => {
+      const approval = await this.readApproval(approvalId);
+      if (expectedRevision !== undefined && approval.revision !== expectedRevision) throw new PiWorkError("REVISION_CONFLICT", "Approval revision changed", { retryable: true });
+      invariant(approval.status === "PENDING", "REVISION_CONFLICT", "Approval has already been decided");
+      if (Date.parse(approval.expiresAt) <= Date.now()) {
+        approval.status = "EXPIRED";
+        throw new PiWorkError("REVISION_CONFLICT", "Approval has expired");
+      }
+      approval.status = decision === "approve" ? "APPROVED" : "DENIED";
+      approval.decisionComment = input.comment ?? null;
+      approval.decidedAt = now();
+      approval.revision += 1;
+      if (approval.status === "APPROVED") {
+        const item = await this.readWorkItem(approval.workItemId);
+        const goal = await this.readGoal(approval.goalId, { internal: true });
+        const previous = await this.readPermissionSnapshot(approval.goalId, item.permissionSnapshotId);
+        const permissionSnapshotId = ids.permission();
+        const grants = [...previous.grants.filter((grant) => grant.approvalId !== approval.id), {
+          approvalId: approval.id,
+          type: approval.type,
+          requestedScope: approval.requestedScope,
+          expiresAt: approval.expiresAt,
+        }];
+        const snapshot = this.buildPermissionSnapshot(goal, permissionSnapshotId, item.brief, grants);
+        await atomicJson(join(this.goalDir(approval.goalId), "permissions", `${permissionSnapshotId}.json`), snapshot);
+        approval.resultPermissionSnapshotId = permissionSnapshotId;
+        await this.appendEvent("permission.snapshot_created", { permissionSnapshotId, approvalId: approval.id, appliesToFutureRunsOnly: true }, { goalId: approval.goalId, workItemId: approval.workItemId });
+      }
+      await atomicJson(index.path, approval);
+      await this.updateGoal(approval.goalId, (goal) => { goal.pendingApprovalCount = Math.max(0, goal.pendingApprovalCount - 1); });
+      await this.appendEvent("approval.decided", { approvalId, decision, comment: approval.decisionComment }, { goalId: approval.goalId, workItemId: approval.workItemId, runId: approval.runId });
+      const goal = await this.readGoal(approval.goalId, { internal: true });
+      await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: approval.goalId, workItemId: approval.workItemId, priority: goal.priority + 20, reason: `approval:${approvalId}` });
+      return approval;
+    });
+  }
+
+  async writeIndex(kind, id, value) {
+    assertId(id, `${kind} id`);
+    const path = join(this.paths.indexes, kind);
+    await ensureDir(path);
+    await atomicJson(join(path, `${id}.json`), value);
+  }
+
+  async readIndex(kind, id) {
+    assertId(id, `${kind} id`);
+    const value = await readJson(join(this.paths.indexes, kind, `${id}.json`), null);
+    if (!value) throw new PiWorkError("NOT_FOUND", `${kind} index entry not found`);
+    return value;
+  }
+
+  async processSlot() {
+    const slot = await readJson(this.paths.processActive);
+    if (!slot.jobId) return { occupied: false, revision: slot.revision, job: null };
+    const job = await this.readProcess(slot.jobId);
+    return { occupied: ACTIVE_PROCESS_STATES.includes(job.state), revision: slot.revision, job: this.processSummary(job) };
+  }
+
+  processSummary(job) {
+    return {
+      id: job.id,
+      goalId: job.goalId,
+      createdByWorkItemId: job.createdByWorkItemId,
+      purpose: job.purpose,
+      state: job.state,
+      startedAt: job.startedAt,
+      runtimeSeconds: Math.max(0, Math.floor(((job.endedAt ? Date.parse(job.endedAt) : Date.now()) - Date.parse(job.startedAt)) / 1000)),
+      hardTimeoutAt: job.hardTimeoutAt,
+    };
+  }
+
+  async readProcess(processId) {
+    assertId(processId, "processId");
+    const job = await readJson(join(this.paths.process, "jobs", processId, "state.json"), null);
+    if (!job) throw new PiWorkError("NOT_FOUND", "Managed Process not found");
+    return job;
+  }
+
+  async systemStatus() {
+    const [queue, activeRun, processSlot, goals] = await Promise.all([
+      this.readQueue(),
+      readJson(this.paths.activeRun),
+      this.processSlot(),
+      this.listGoals(),
+    ]);
+    return {
+      scheduler: { running: true, queuedGoalCount: new Set(queue.jobs.filter((job) => job.state === "PENDING").map((job) => job.goalId)).size },
+      agentSlot: activeRun.run ? { occupied: true, role: activeRun.run.role, runId: activeRun.run.id, goalId: activeRun.run.goalId } : { occupied: false, role: null, runId: null, goalId: null },
+      processSlot,
+      goals: { total: goals.length, active: goals.filter((goal) => goal.state === "ACTIVE").length },
+      now: now(),
+    };
+  }
+}
+
+export { assertId, publicGoal, renderBrief, renderDirection, renderHandoff };

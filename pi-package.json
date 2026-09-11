@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "name": "pi-workbench",
+  "version": "0.3.0",
+  "piPackageManifest": "package.json#pi",
+  "testedPi": {
+    "package": "@earendil-works/pi-coding-agent",
+    "version": "0.85.1"
+  }
+}
+

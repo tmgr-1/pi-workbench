@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { RpcClient } from "../../src/pi/rpc-client.js";
+
+test("RPC client honors strict JSONL framing, correlates responses, and emits events", async (t) => {
+  const client = new RpcClient("mock", []);
+  client.child = new EventEmitter();
+  client.child.stdin = {
+    write(line, callback) {
+      const command = JSON.parse(line);
+      if (command.type === "hang") { callback?.(); return; }
+      if (command.type === "event") client.consume(`${JSON.stringify({ type: "agent_settled", reason: "mock" })}\n`);
+      if (command.type === "invalid") client.consume("not-json\n");
+      const data = command.type === "event" ? { accepted: true } : command.type === "invalid" ? { recovered: true } : { echoed: command.type };
+      const response = `${JSON.stringify({ type: "response", id: command.id, command: command.type, success: true, data })}\n`;
+      const middle = Math.floor(response.length / 2);
+      client.consume(response.slice(0, middle));
+      queueMicrotask(() => client.consume(response.slice(middle)));
+      callback?.();
+    },
+  };
+  assert.deepEqual(await client.command("get_state"), { echoed: "get_state" });
+  const event = client.waitForEvent("agent_settled", 500);
+  assert.deepEqual(await client.command("event"), { accepted: true });
+  assert.equal((await event).reason, "mock");
+  const protocolError = new Promise((resolvePromise) => client.once("protocol_error", resolvePromise));
+  assert.deepEqual(await client.command("invalid"), { recovered: true });
+  assert.equal((await protocolError).code, "INTERNAL_ERROR");
+  await assert.rejects(client.command("hang", {}, 20), /timed out/);
+});

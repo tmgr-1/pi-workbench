@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Pi Workbench</title>
+  <link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#goals" aria-label="Pi Workbench home">
+      <span class="brand-mark">π</span>
+      <span><strong>Pi Workbench</strong><small>single-agent control plane</small></span>
+    </a>
+    <div class="top-actions">
+      <span id="connection" class="status-pill offline">未连接</span>
+      <button id="token-button" class="quiet">设置 API Token</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="sidebar" aria-label="Main navigation">
+      <button data-view="goals" class="nav-item active"><span>01</span> Goals</button>
+      <button data-view="approvals" class="nav-item"><span>02</span> Approvals <b id="approval-count">0</b></button>
+      <button data-view="process" class="nav-item"><span>03</span> Process</button>
+      <button data-view="system" class="nav-item"><span>04</span> System</button>
+      <a class="nav-item nav-link" href="/api/v1/openapi.yaml" target="_blank"><span>↗</span> OpenAPI</a>
+    </nav>
+
+    <main>
+      <section id="view-goals" class="view active">
+        <div class="section-heading">
+          <div><p class="eyebrow">Mission control</p><h1>Goals</h1><p>Core Goal 由你激活；Supervisor 与 Worker 始终串行运行。</p></div>
+          <button id="new-goal-button" class="primary">新建 Goal</button>
+        </div>
+        <div class="goal-layout">
+          <div id="goal-list" class="card-list empty-card">尚无数据</div>
+          <article id="goal-detail" class="detail-panel">
+            <div class="empty-state"><span>π</span><h2>选择一个 Goal</h2><p>这里会显示状态、Core Goal revisions、Directions 与 Work Items。</p></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="view-approvals" class="view">
+        <div class="section-heading"><div><p class="eyebrow">Human boundary</p><h1>Approvals</h1><p>批准只进入后续权限快照，绝不会补执行原调用。</p></div><button id="refresh-approvals" class="quiet">刷新</button></div>
+        <div id="approval-list" class="stack"></div>
+      </section>
+
+      <section id="view-process" class="view">
+        <div class="section-heading"><div><p class="eyebrow">Exactly one slot</p><h1>Managed Process</h1><p>长期进程与 Agent Run 分离，并受 PID/PGID 身份校验和硬超时保护。</p></div><button id="refresh-process" class="quiet">刷新</button></div>
+        <article id="process-card" class="detail-panel"></article>
+      </section>
+
+      <section id="view-system" class="view">
+        <div class="section-heading"><div><p class="eyebrow">Local control plane</p><h1>System</h1><p>仅绑定 loopback；所有非健康接口要求 bearer token。</p></div><button id="refresh-system" class="quiet">刷新</button></div>
+        <div id="system-grid" class="metric-grid"></div>
+        <article class="detail-panel"><h2>最近事件</h2><div id="event-list" class="event-list"></div></article>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="token-dialog">
+    <form id="token-form" method="dialog">
+      <p class="eyebrow">Local authentication</p><h2>连接控制服务</h2>
+      <label>API Token<input id="token-input" type="password" autocomplete="off" required></label>
+      <p class="hint">Token 仅保存在当前浏览器标签的 sessionStorage 中。</p>
+      <div class="dialog-actions"><button value="cancel" class="quiet">取消</button><button value="default" class="primary">连接</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="goal-dialog">
+    <form id="goal-form">
+      <p class="eyebrow">New mission</p><h2>创建 Goal</h2>
+      <label>标题<input name="title" maxlength="200" required></label>
+      <label>初始目标<textarea name="initialPrompt" rows="5" required></textarea></label>
+      <label>背景<textarea name="background" rows="3"></textarea></label>
+      <label>绝对工作区路径<input name="workspacePath" placeholder="/home/me/project" required></label>
+      <label>优先级（0–100）<input name="priority" type="number" min="0" max="100" value="50" required></label>
+      <div class="dialog-actions"><button type="button" data-close="goal-dialog" class="quiet">取消</button><button class="primary">创建</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="core-dialog">
+    <form id="core-form">
+      <p class="eyebrow">User-controlled charter</p><h2>保存 Core Goal revision</h2>
+      <input name="goalId" type="hidden">
+      <label>来源<select name="source"><option>USER_EDITED</option><option>USER_CREATED</option><option>USER_ACCEPTED_SUPERVISOR_CANDIDATE</option></select></label>
+      <label>Markdown<textarea name="markdown" rows="18" required></textarea></label>
+      <div class="dialog-actions"><button type="button" data-close="core-dialog" class="quiet">取消</button><button class="primary">保存 immutable revision</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>
+

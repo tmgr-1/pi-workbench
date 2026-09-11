@@ -1,0 +1,350 @@
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { timingSafeEqual } from "node:crypto";
+import { ids } from "../core/ids.js";
+import { PiWorkError, toErrorResponse } from "../core/errors.js";
+import { sha256 } from "../core/fs.js";
+import { IdempotencyStore } from "../store/idempotency.js";
+
+const MEDIA_TYPES = Object.freeze({
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".yaml": "application/yaml; charset=utf-8",
+});
+
+function route(pattern, pathname) {
+  const keys = [];
+  const expression = new RegExp(`^${pattern.replace(/:[A-Za-z]+/g, (part) => { keys.push(part.slice(1)); return "([^/]+)"; })}$`);
+  const match = pathname.match(expression);
+  if (!match) return null;
+  return Object.fromEntries(keys.map((key, index) => [key, decodeURIComponent(match[index + 1])]));
+}
+
+function parseIfMatch(request) {
+  const raw = request.headers["if-match"];
+  if (!raw) return undefined;
+  const value = Number(String(raw).replace(/^W\//, "").replaceAll('"', ""));
+  if (!Number.isInteger(value) || value < 1) throw new PiWorkError("VALIDATION_FAILED", "If-Match must contain a positive integer revision");
+  return value;
+}
+
+function sendJson(response, status, value, headers = {}) {
+  const body = `${JSON.stringify(value)}\n`;
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(body), "cache-control": "no-store", ...headers });
+  response.end(body);
+}
+
+async function bodyJson(request, maximum) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > maximum) throw new PiWorkError("VALIDATION_FAILED", "Request body exceeds configured limit", { status: 413 });
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch (error) {
+    throw new PiWorkError("VALIDATION_FAILED", "Request body is not valid JSON", { cause: error });
+  }
+}
+
+function tokenMatches(expected, candidate) {
+  if (!candidate) return false;
+  const left = Buffer.from(sha256(expected));
+  const right = Buffer.from(sha256(candidate));
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+export class HttpController {
+  constructor(config, services) {
+    this.config = config;
+    this.store = services.store;
+    this.scheduler = services.scheduler;
+    this.processManager = services.processManager;
+    this.agentTools = services.agentTools;
+    this.contextManager = services.contextManager;
+    this.idempotency = new IdempotencyStore(config.paths.stateDir);
+    this.server = null;
+    this.sse = new Map();
+    this.boundEvent = (event) => this.broadcast(event);
+  }
+
+  async start() {
+    if (this.server) return this.address();
+    await this.store.initialize();
+    await this.processManager.initialize();
+    this.server = createServer((request, response) => this.handle(request, response).catch((error) => this.handleError(error, response)));
+    this.server.requestTimeout = 0;
+    this.server.headersTimeout = 30_000;
+    await new Promise((resolvePromise, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(this.config.service.port, this.config.service.host, () => {
+        this.server.off("error", reject);
+        resolvePromise();
+      });
+    });
+    this.store.on("event", this.boundEvent);
+    return this.address();
+  }
+
+  address() {
+    const address = this.server?.address();
+    const port = typeof address === "object" && address ? address.port : this.config.service.port;
+    return { host: this.config.service.host, port, url: `http://${this.config.service.host === "::1" ? "[::1]" : this.config.service.host}:${port}` };
+  }
+
+  async close(options = {}) {
+    this.store.off("event", this.boundEvent);
+    for (const client of this.sse.keys()) client.end();
+    this.sse.clear();
+    await this.scheduler?.stop({ abortCurrent: options.abortCurrent ?? false });
+    await this.processManager.close({ stopActive: options.stopManagedProcess ?? false });
+    if (!this.server) return;
+    await new Promise((resolvePromise) => this.server.close(resolvePromise));
+    this.server = null;
+  }
+
+  async authenticatePublic(request) {
+    const header = request.headers.authorization ?? "";
+    const candidate = header.startsWith("Bearer ") ? header.slice(7) : "";
+    const expected = await this.store.token();
+    if (!tokenMatches(expected, candidate)) throw new PiWorkError("AUTH_REQUIRED", "A valid local bearer token is required");
+  }
+
+  async runContext(request) {
+    const header = request.headers.authorization ?? "";
+    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    const run = await this.store.activeAgentRun();
+    if (!run || !tokenMatches(run.tokenHash, sha256(token))) throw new PiWorkError("AUTH_REQUIRED", "A valid active Agent Run token is required");
+    const permission = await this.store.readPermissionSnapshot(run.goalId, run.permissionSnapshotId);
+    return {
+      role: run.role,
+      goalId: run.goalId,
+      workItemId: run.workItemId,
+      cycleId: run.cycleId,
+      runId: run.id,
+      sessionId: run.sessionId,
+      permission,
+    };
+  }
+
+  cors(request, response) {
+    const origin = request.headers.origin;
+    if (!origin) return;
+    const allowed = new Set([`http://127.0.0.1:${this.address().port}`, `http://localhost:${this.address().port}`]);
+    if (allowed.has(origin)) {
+      response.setHeader("access-control-allow-origin", origin);
+      response.setHeader("vary", "Origin");
+      response.setHeader("access-control-allow-headers", "authorization,content-type,idempotency-key,if-match,last-event-id");
+      response.setHeader("access-control-allow-methods", "GET,POST,OPTIONS");
+    }
+  }
+
+  async handle(request, response) {
+    const requestId = ids.request();
+    response.setHeader("x-request-id", requestId);
+    response.setHeader("x-content-type-options", "nosniff");
+    response.setHeader("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    this.cors(request, response);
+    if (request.method === "OPTIONS") { response.writeHead(204); response.end(); return; }
+    const url = new URL(request.url, this.address().url);
+    if (url.pathname.startsWith("/internal/v1/")) return this.internal(request, response, url, requestId);
+    if (url.pathname === "/" || url.pathname.startsWith("/ui/")) return this.staticAsset(response, url.pathname);
+    if (request.method === "GET" && url.pathname === "/api/v1/health") return sendJson(response, 200, { status: "ok", version: "0.3.0" });
+    if (request.method === "GET" && url.pathname === "/api/v1/openapi.yaml") return this.openApi(response);
+    await this.authenticatePublic(request);
+    return this.publicApi(request, response, url, requestId);
+  }
+
+  async staticAsset(response, pathname) {
+    const relative = pathname === "/" ? "index.html" : pathname.slice("/ui/".length);
+    if (!/^[A-Za-z0-9._/-]+$/.test(relative) || relative.includes("..")) throw new PiWorkError("NOT_FOUND", "Asset not found");
+    const candidates = [join(this.config.meta.projectRoot, "dist", "web", relative), join(this.config.meta.projectRoot, "src", "web", relative)];
+    for (const path of candidates) {
+      try {
+        const body = await readFile(path);
+        response.writeHead(200, { "content-type": MEDIA_TYPES[extname(path)] ?? "application/octet-stream", "content-length": body.length, "cache-control": "no-cache" });
+        response.end(body);
+        return;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    throw new PiWorkError("NOT_FOUND", "Asset not found");
+  }
+
+  async openApi(response) {
+    const candidates = [join(this.config.meta.projectRoot, "dist", "openapi", "openapi.yaml"), join(this.config.meta.projectRoot, "design", "openapi", "openapi.yaml")];
+    for (const path of candidates) {
+      try {
+        const body = await readFile(path);
+        response.writeHead(200, { "content-type": "application/yaml; charset=utf-8", "content-length": body.length });
+        response.end(body);
+        return;
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    throw new PiWorkError("NOT_FOUND", "OpenAPI document is not installed");
+  }
+
+  async mutate(request, body, operation) {
+    const key = request.headers["idempotency-key"];
+    if (!key) throw new PiWorkError("VALIDATION_FAILED", "Idempotency-Key is required for this operation");
+    return this.idempotency.withResult ? this.idempotency.withResult(key, { method: request.method, url: request.url, body }, operation) : this.idempotency.execute(key, { method: request.method, url: request.url, body }, operation);
+  }
+
+  async publicApi(request, response, url) {
+    const method = request.method;
+    let params;
+    if (method === "GET" && url.pathname === "/api/v1/status") return sendJson(response, 200, await this.store.systemStatus());
+    if (method === "GET" && url.pathname === "/api/v1/events") return this.eventStream(request, response, {});
+    if (url.pathname === "/api/v1/goals" && method === "GET") return sendJson(response, 200, { items: await this.store.listGoals({ state: url.searchParams.get("state") ?? undefined }) });
+    if (url.pathname === "/api/v1/goals" && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      const goal = await this.mutate(request, body, () => this.store.createGoal(body));
+      return sendJson(response, 201, goal, { etag: `"${goal.revision}"` });
+    }
+    if ((params = route("/api/v1/goals/:goalId", url.pathname)) && method === "GET") {
+      const goal = await this.store.readGoal(params.goalId);
+      return sendJson(response, 200, goal, { etag: `"${goal.revision}"` });
+    }
+    if ((params = route("/api/v1/goals/:goalId/messages", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      return sendJson(response, 202, await this.mutate(request, body, () => this.store.createMessage(params.goalId, body)));
+    }
+    if ((params = route("/api/v1/goals/:goalId/control", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      const goal = await this.mutate(request, body, async () => {
+        const result = await this.store.controlGoal(params.goalId, body.action, body.reason, parseIfMatch(request));
+        if (["pause", "abort", "abandon"].includes(body.action)) await this.scheduler?.abortGoal(params.goalId).catch(() => false);
+        return result;
+      });
+      return sendJson(response, 200, goal, { etag: `"${goal.revision}"` });
+    }
+    if ((params = route("/api/v1/goals/:goalId/core-goal/revisions", url.pathname))) {
+      if (method === "GET") return sendJson(response, 200, await this.store.listCoreGoalRevisions(params.goalId));
+      if (method === "POST") {
+        const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+        return sendJson(response, 201, await this.mutate(request, body, () => this.store.createCoreGoalRevision(params.goalId, body)));
+      }
+    }
+    if ((params = route("/api/v1/goals/:goalId/core-goal/revisions/:revision/activate", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      const result = await this.mutate(request, body, () => this.store.activateCoreGoalRevision(params.goalId, Number(params.revision), body.expectedSha256, parseIfMatch(request)));
+      return sendJson(response, 200, result);
+    }
+    if ((params = route("/api/v1/goals/:goalId/core-goal/revisions/:revision", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readCoreGoalRevision(params.goalId, Number(params.revision)));
+    if ((params = route("/api/v1/goals/:goalId/goal-state", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readGoalState(params.goalId));
+    if ((params = route("/api/v1/goals/:goalId/directions", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listDirections(params.goalId) });
+    if ((params = route("/api/v1/goals/:goalId/work-items", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listWorkItems(params.goalId) });
+    if ((params = route("/api/v1/goals/:goalId/events", url.pathname)) && method === "GET") return this.eventStream(request, response, { goalId: params.goalId });
+    if ((params = route("/api/v1/work-items/:workItemId", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readWorkItem(params.workItemId));
+    if ((params = route("/api/v1/work-items/:workItemId/handoff", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readHandoff(params.workItemId));
+    if ((params = route("/api/v1/work-items/:workItemId/events", url.pathname)) && method === "GET") {
+      const item = await this.store.readWorkItem(params.workItemId);
+      return this.eventStream(request, response, { goalId: item.goalId, workItemId: item.id });
+    }
+    if ((params = route("/api/v1/goals/:goalId/contexts", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listContexts(params.goalId, { kind: url.searchParams.get("kind") ?? undefined }) });
+    if ((params = route("/api/v1/contexts/:contextId/content", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readContextContent(params.contextId, Number(url.searchParams.get("offset") ?? 0), Number(url.searchParams.get("maxBytes") ?? 65536)));
+    if ((params = route("/api/v1/contexts/:contextId", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readContext(params.contextId));
+    if (url.pathname === "/api/v1/approvals" && method === "GET") return sendJson(response, 200, { items: await this.store.listApprovals({ state: url.searchParams.get("state") ?? undefined, goalId: url.searchParams.get("goalId") ?? undefined }) });
+    if ((params = route("/api/v1/approvals/:approvalId/decision", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      return sendJson(response, 200, await this.mutate(request, body, () => this.store.decideApproval(params.approvalId, body, parseIfMatch(request))));
+    }
+    if ((params = route("/api/v1/approvals/:approvalId", url.pathname)) && method === "GET") {
+      const approval = await this.store.readApproval(params.approvalId);
+      return sendJson(response, 200, approval, { etag: `"${approval.revision}"` });
+    }
+    if (url.pathname === "/api/v1/process" && method === "GET") {
+      const slot = await this.store.processSlot();
+      return sendJson(response, 200, slot, { etag: `"${slot.revision}"` });
+    }
+    if (url.pathname === "/api/v1/process/start" && method === "POST") {
+      if (!this.config.service.userProcessStartEnabled) throw new PiWorkError("PERMISSION_DENIED", "User Process start endpoint is disabled");
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      const result = await this.mutate(request, body, async () => {
+        const goal = await this.store.readGoal(body.goalId, { internal: true });
+        const permission = this.store.buildPermissionSnapshot(goal, ids.permission());
+        permission.role = "USER";
+        permission.allowManagedProcessStart = true;
+        permission.readableRoots = [goal.workspace];
+        return this.processManager.start(body, { role: "USER", goalId: goal.id, workItemId: null, runId: null, permission });
+      });
+      return sendJson(response, 201, result);
+    }
+    if (url.pathname === "/api/v1/process/log" && method === "GET") return sendJson(response, 200, await this.processManager.log(Object.fromEntries(url.searchParams)));
+    if (url.pathname === "/api/v1/process/stop" && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      return sendJson(response, 200, await this.mutate(request, body, () => this.processManager.stop(body.reason, { actor: "USER" })));
+    }
+    if ((params = route("/api/v1/process/jobs/:processId", url.pathname)) && method === "GET") return sendJson(response, 200, await this.processManager.get(params.processId));
+    throw new PiWorkError("NOT_FOUND", "API route not found");
+  }
+
+  async internal(request, response, url) {
+    if (request.method !== "POST") throw new PiWorkError("NOT_FOUND", "Internal route not found");
+    const context = await this.runContext(request);
+    const body = await bodyJson(request, Math.max(this.config.service.requestBodyMaxBytes, this.config.context.objectizeToolOutputAfterBytes * 4));
+    let params;
+    if ((params = route("/internal/v1/tools/:toolName", url.pathname))) {
+      const abort = new AbortController();
+      const onAborted = () => abort.abort();
+      request.once("aborted", onAborted);
+      let result;
+      try {
+        result = await this.agentTools.execute(params.toolName, body.input ?? {}, { ...context, toolCallId: body.toolCallId, signal: abort.signal });
+      } finally {
+        request.off("aborted", onAborted);
+      }
+      return sendJson(response, 200, result);
+    }
+    if (url.pathname === "/internal/v1/system-prompt") return sendJson(response, 200, { systemPrompt: await this.contextManager.systemPrompt(context) });
+    if (url.pathname === "/internal/v1/context") return sendJson(response, 200, { messages: await this.contextManager.project(body.messages, context) });
+    if (url.pathname === "/internal/v1/lifecycle") {
+      await this.store.appendEvent("agent.lifecycle", { event: body.event }, context);
+      return sendJson(response, 200, { accepted: true });
+    }
+    throw new PiWorkError("NOT_FOUND", "Internal route not found");
+  }
+
+  async eventStream(request, response, filter) {
+    const afterId = request.headers["last-event-id"] ?? "";
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
+    response.write(": pi-work events\n\n");
+    for (const event of await this.store.readEvents({ ...filter, afterId })) this.writeEvent(response, event);
+    const client = { response, filter };
+    this.sse.set(response, filter);
+    const keepAlive = setInterval(() => response.write(": keep-alive\n\n"), 15000);
+    keepAlive.unref();
+    request.on("close", () => { clearInterval(keepAlive); this.sse.delete(response); });
+    return client;
+  }
+
+  writeEvent(response, event) {
+    response.write(`event: ${event.type}\nid: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+  }
+
+  broadcast(event) {
+    for (const [response, filter] of this.sse) {
+      if (response.destroyed) { this.sse.delete(response); continue; }
+      if (filter.goalId && event.goalId !== filter.goalId) continue;
+      if (filter.workItemId && event.workItemId !== filter.workItemId) continue;
+      this.writeEvent(response, event);
+    }
+  }
+
+  handleError(error, response) {
+    if (response.headersSent) { response.end(); return; }
+    const requestId = response.getHeader("x-request-id") ?? ids.request();
+    const { status, body } = toErrorResponse(error, requestId);
+    sendJson(response, status, body);
+  }
+}
+
+export { bodyJson, parseIfMatch, route, sendJson, tokenMatches };

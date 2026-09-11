@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { StateStore } from "../../src/store/state-store.js";
+import { ContextManager, groupTurns } from "../../src/context/context-manager.js";
+import { fixture, CORE_GOAL, brief } from "../helpers.js";
+
+test("turn grouping never splits a user-led protocol turn", () => {
+  const messages = [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "toolResult", content: "c" }, { role: "user", content: "d" }];
+  assert.deepEqual(groupTurns(messages).map((group) => group.length), [3, 1]);
+});
+
+test("Worker resident context excludes Core Goal body and objectizes large tool output", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  fx.config.context.objectizeToolOutputAfterBytes = 64;
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Context", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 50 });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: `${CORE_GOAL}\nSECRET_CORE_MARKER\n`, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  const cycle = await store.createCycle(goal.id, "PLAN", []); await store.markCoreGoalRead(goal.id, cycle.id);
+  const direction = await store.stageDirection(goal.id, cycle.id, { intent: "context" });
+  const decision = await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  const item = await store.readWorkItem(decision.workItemId);
+  const permission = await store.readPermissionSnapshot(goal.id, item.permissionSnapshotId);
+  const manager = new ContextManager(fx.config, store);
+  const context = { role: "WORKER", goalId: goal.id, workItemId: item.id, sessionId: item.sessionId, runId: "run_00000000000000ABCD", permission };
+  const resident = await manager.residentContext(context);
+  assert.equal(resident.includes("SECRET_CORE_MARKER"), false);
+  const projected = await manager.project([{ role: "toolResult", toolName: "bash", content: [{ type: "text", text: "x".repeat(200) }] }], context);
+  assert.match(JSON.stringify(projected), /上下文已卸载 ctx_/);
+  assert.equal((await store.listContexts(goal.id)).length, 1);
+});
+
