@@ -1,0 +1,1313 @@
+openapi: 3.1.0
+info:
+  title: Pi Workbench Local Control API
+  version: 0.3.0-design
+  description: |
+    单用户、Linux、本地优先的 Pi Workbench 控制面契约。
+
+    API 管理 Goal、不可变 Core Goal 版本、Direction、Work Item、Handoff、
+    Approval、Context Ref 与唯一的 Managed Process Slot。Agent 使用受角色
+    限制的内部工具；本 API 主要服务于本地 Web UI、CLI 和 Swagger UI。
+servers:
+  - url: http://127.0.0.1:43117
+    description: Local control service
+security:
+  - BearerAuth: []
+tags:
+  - name: System
+  - name: Goals
+  - name: Core Goal
+  - name: Work Items
+  - name: Contexts
+  - name: Approvals
+  - name: Managed Process
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Read process health
+      security: []
+      responses:
+        '200':
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+  /api/v1/status:
+    get:
+      tags: [System]
+      operationId: getSystemStatus
+      summary: Read scheduler, Agent slot, and Process slot status
+      responses:
+        '200':
+          description: Current system status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemStatus'
+        '401':
+          $ref: '#/components/responses/AuthRequired'
+
+  /api/v1/openapi.yaml:
+    get:
+      tags: [System]
+      operationId: getOpenApiDocument
+      summary: Download this OpenAPI document
+      security: []
+      responses:
+        '200':
+          description: OpenAPI YAML
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /api/v1/events:
+    get:
+      tags: [System]
+      operationId: streamGlobalEvents
+      summary: Stream global events; resume with Last-Event-ID
+      parameters:
+        - $ref: '#/components/parameters/LastEventId'
+      responses:
+        '200':
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/v1/goals:
+    get:
+      tags: [Goals]
+      operationId: listGoals
+      summary: List Goal containers
+      parameters:
+        - name: state
+          in: query
+          schema:
+            $ref: '#/components/schemas/GoalLifecycleState'
+      responses:
+        '200':
+          description: Goal list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GoalSummary'
+    post:
+      tags: [Goals]
+      operationId: createGoal
+      summary: Create an empty Goal container in DESIGNING state
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGoalRequest'
+      responses:
+        '201':
+          description: Goal created; no Worker has started
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Goal'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/goals/{goalId}:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Goals]
+      operationId: getGoal
+      summary: Read Goal details and current pointers
+      responses:
+        '200':
+          description: Goal details
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Goal'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/goals/{goalId}/messages:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    post:
+      tags: [Goals]
+      operationId: createGoalMessage
+      summary: Persist feedback, a current-run steer, or a control note
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMessageRequest'
+      responses:
+        '202':
+          description: Message accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMessage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/goals/{goalId}/control:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    post:
+      tags: [Goals]
+      operationId: controlGoal
+      summary: Pause, resume, abort, abandon, or reopen a Goal
+      description: Goal control never implicitly stops the Managed Process.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoalControlRequest'
+      responses:
+        '200':
+          description: Updated Goal
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Goal'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/goals/{goalId}/core-goal/revisions:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Core Goal]
+      operationId: listCoreGoalRevisions
+      summary: List immutable Core Goal revisions
+      responses:
+        '200':
+          description: Revision list and active pointer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  activeRevision:
+                    type: [integer, 'null']
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CoreGoalRevisionSummary'
+    post:
+      tags: [Core Goal]
+      operationId: createCoreGoalRevision
+      summary: Save a user-controlled immutable Core Goal candidate
+      description: This user operation is not exposed as a Supervisor Agent tool.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCoreGoalRevisionRequest'
+      responses:
+        '201':
+          description: Revision saved but not necessarily activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoreGoalRevision'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/goals/{goalId}/core-goal/revisions/{revision}:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+      - $ref: '#/components/parameters/CoreGoalRevisionNumber'
+    get:
+      tags: [Core Goal]
+      operationId: getCoreGoalRevision
+      summary: Read one immutable Core Goal revision
+      responses:
+        '200':
+          description: Full Core Goal Markdown and metadata
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoreGoalRevision'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/goals/{goalId}/core-goal/revisions/{revision}/activate:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+      - $ref: '#/components/parameters/CoreGoalRevisionNumber'
+    post:
+      tags: [Core Goal]
+      operationId: activateCoreGoalRevision
+      summary: Activate an exact user-selected Core Goal revision
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateCoreGoalRevisionRequest'
+      responses:
+        '200':
+          description: Revision activated and Supervisor Plan queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoreGoalActivation'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/goals/{goalId}/goal-state:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Goals]
+      operationId: getGoalState
+      summary: Read the latest Supervisor-maintained Goal State projection
+      responses:
+        '200':
+          description: Current Goal State
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoalState'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/goals/{goalId}/directions:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Goals]
+      operationId: listDirections
+      summary: List current and historical Directions
+      responses:
+        '200':
+          description: Direction history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Direction'
+
+  /api/v1/goals/{goalId}/work-items:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Work Items]
+      operationId: listGoalWorkItems
+      summary: List Work Items for a Goal
+      responses:
+        '200':
+          description: Work Item history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkItemSummary'
+
+  /api/v1/goals/{goalId}/events:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Goals]
+      operationId: streamGoalEvents
+      summary: Stream events for one Goal
+      parameters:
+        - $ref: '#/components/parameters/LastEventId'
+      responses:
+        '200':
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/v1/work-items/{workItemId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkItemId'
+    get:
+      tags: [Work Items]
+      operationId: getWorkItem
+      summary: Read the immutable Brief and current Work Item status
+      responses:
+        '200':
+          description: Work Item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkItem'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/work-items/{workItemId}/handoff:
+    parameters:
+      - $ref: '#/components/parameters/WorkItemId'
+    get:
+      tags: [Work Items]
+      operationId: getWorkItemHandoff
+      summary: Read the atomically published Handoff
+      responses:
+        '200':
+          description: Final Handoff for this Work Item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Handoff'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/HandoffNotReady'
+
+  /api/v1/work-items/{workItemId}/events:
+    parameters:
+      - $ref: '#/components/parameters/WorkItemId'
+    get:
+      tags: [Work Items]
+      operationId: streamWorkItemEvents
+      summary: Stream events for one Work Item
+      parameters:
+        - $ref: '#/components/parameters/LastEventId'
+      responses:
+        '200':
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/v1/goals/{goalId}/contexts:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Contexts]
+      operationId: listGoalContexts
+      summary: List Context Ref metadata for a Goal
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Context Ref catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ContextRef'
+
+  /api/v1/contexts/{contextId}:
+    parameters:
+      - $ref: '#/components/parameters/ContextId'
+    get:
+      tags: [Contexts]
+      operationId: getContextMetadata
+      summary: Read Context Ref metadata without expanding its content
+      responses:
+        '200':
+          description: Context metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContextRef'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/contexts/{contextId}/content:
+    parameters:
+      - $ref: '#/components/parameters/ContextId'
+    get:
+      tags: [Contexts]
+      operationId: readContextContent
+      summary: Read a bounded chunk of Context content
+      parameters:
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: maxBytes
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 262144
+            default: 65536
+      responses:
+        '200':
+          description: Bounded content chunk
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContextContent'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/approvals:
+    get:
+      tags: [Approvals]
+      operationId: listApprovals
+      summary: List Approvals across all Goals for unified presentation
+      parameters:
+        - name: state
+          in: query
+          schema:
+            $ref: '#/components/schemas/ApprovalState'
+        - name: goalId
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Approval inbox; each decision remains individually scoped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Approval'
+
+  /api/v1/approvals/{approvalId}:
+    parameters:
+      - $ref: '#/components/parameters/ApprovalId'
+    get:
+      tags: [Approvals]
+      operationId: getApproval
+      summary: Read one Approval
+      responses:
+        '200':
+          description: Approval details
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/approvals/{approvalId}/decision:
+    parameters:
+      - $ref: '#/components/parameters/ApprovalId'
+    post:
+      tags: [Approvals]
+      operationId: decideApproval
+      summary: Decide exactly one Approval
+      description: A decision never resumes an old Worker; it queues a new Supervisor Cycle.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '200':
+          description: Approval decided
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/process:
+    get:
+      tags: [Managed Process]
+      operationId: getManagedProcessSlot
+      summary: Read the single global Managed Process Slot
+      responses:
+        '200':
+          description: Slot state
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessSlot'
+
+  /api/v1/process/start:
+    post:
+      tags: [Managed Process]
+      operationId: startManagedProcessAsUser
+      summary: Optional user entry to start the Managed Process
+      description: Deployments may disable this endpoint. Worker starts use a role-gated internal tool.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserProcessStartRequest'
+      responses:
+        '201':
+          description: Process started in an independent sandbox and process group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedProcess'
+        '409':
+          $ref: '#/components/responses/ProcessConflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/process/log:
+    get:
+      tags: [Managed Process]
+      operationId: readManagedProcessLog
+      summary: Read a bounded tail from the active Process log
+      parameters:
+        - name: stream
+          in: query
+          schema:
+            type: string
+            enum: [stdout, stderr]
+            default: stdout
+        - name: tailLines
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5000
+            default: 200
+        - name: maxBytes
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 262144
+            default: 65536
+      responses:
+        '200':
+          description: Log tail; arbitrary file paths are not accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessLogChunk'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/process/stop:
+    post:
+      tags: [Managed Process]
+      operationId: stopManagedProcessAsUser
+      summary: Stop the current Managed Process as the user
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessStopRequest'
+      responses:
+        '200':
+          description: Process group stopped and result persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedProcess'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ProcessConflict'
+
+  /api/v1/process/jobs/{processId}:
+    parameters:
+      - $ref: '#/components/parameters/ProcessId'
+    get:
+      tags: [Managed Process]
+      operationId: getManagedProcessJob
+      summary: Read historical Process spec, state, and result
+      responses:
+        '200':
+          description: Managed Process history record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedProcess'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-local-token
+  parameters:
+    GoalId:
+      name: goalId
+      in: path
+      required: true
+      schema: {type: string, pattern: '^goal_[A-Za-z0-9]+$'}
+    WorkItemId:
+      name: workItemId
+      in: path
+      required: true
+      schema: {type: string, pattern: '^work_[A-Za-z0-9]+$'}
+    ContextId:
+      name: contextId
+      in: path
+      required: true
+      schema: {type: string, pattern: '^ctx_[A-Za-z0-9]+$'}
+    ApprovalId:
+      name: approvalId
+      in: path
+      required: true
+      schema: {type: string, pattern: '^approval_[A-Za-z0-9]+$'}
+    ProcessId:
+      name: processId
+      in: path
+      required: true
+      schema: {type: string, pattern: '^process_[A-Za-z0-9]+$'}
+    CoreGoalRevisionNumber:
+      name: revision
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, minLength: 8, maxLength: 128}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      schema: {type: string}
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      schema: {type: string}
+  headers:
+    ETag:
+      description: Quoted resource revision for optimistic concurrency
+      schema: {type: string}
+  responses:
+    AuthRequired:
+      description: Missing or invalid local bearer token
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    NotFound:
+      description: Requested resource does not exist
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    Conflict:
+      description: Revision, idempotency, lifecycle, Core Goal, or Agent slot conflict
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    ProcessConflict:
+      description: Process slot occupied, identity requires review, or revision changed
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    ValidationFailed:
+      description: Request violates schema or a hard product invariant
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    HandoffNotReady:
+      description: Handoff has not been atomically published
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+
+  schemas:
+    Timestamp: {type: string, format: date-time}
+    Sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    Revision: {type: integer, minimum: 1}
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status: {type: string, const: ok}
+        version: {type: string, example: 0.3.0}
+    SystemStatus:
+      type: object
+      required: [scheduler, agentSlot, processSlot, now]
+      properties:
+        scheduler:
+          type: object
+          required: [running, queuedGoalCount]
+          properties:
+            running: {type: boolean}
+            queuedGoalCount: {type: integer, minimum: 0}
+        agentSlot:
+          type: object
+          required: [occupied]
+          properties:
+            occupied: {type: boolean}
+            role: {type: [string, 'null'], enum: [SUPERVISOR, WORKER, null]}
+            runId: {type: [string, 'null']}
+            goalId: {type: [string, 'null']}
+        processSlot: {$ref: '#/components/schemas/ProcessSlot'}
+        now: {$ref: '#/components/schemas/Timestamp'}
+    GoalLifecycleState:
+      type: string
+      enum: [DESIGNING, ACTIVE, WAITING_HUMAN, PAUSED, DORMANT, SATISFIED, ABANDONED, NEEDS_REVIEW]
+    GoalSummary:
+      type: object
+      required: [id, title, state, revision, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        state: {$ref: '#/components/schemas/GoalLifecycleState'}
+        activeCoreGoalRevision: {type: [integer, 'null']}
+        activeDirectionId: {type: [string, 'null']}
+        activeWorkItemId: {type: [string, 'null']}
+        pendingApprovalCount: {type: integer, minimum: 0}
+        revision: {$ref: '#/components/schemas/Revision'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        updatedAt: {$ref: '#/components/schemas/Timestamp'}
+    Goal:
+      allOf:
+        - $ref: '#/components/schemas/GoalSummary'
+        - type: object
+          required: [initialPrompt, workspacePath]
+          properties:
+            initialPrompt: {type: string}
+            background: {type: string}
+            workspacePath: {type: string}
+            supervisorSessionId:
+              type: [string, 'null']
+              description: Audit and TUI history; never injected wholesale by default.
+            latestGoalStateRevision: {type: [integer, 'null']}
+    CreateGoalRequest:
+      type: object
+      additionalProperties: false
+      required: [title, initialPrompt, workspacePath]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        initialPrompt: {type: string, minLength: 1}
+        background: {type: string}
+        workspacePath: {type: string, minLength: 1}
+
+    CoreGoalSource:
+      type: string
+      enum: [USER_CREATED, USER_EDITED, USER_ACCEPTED_SUPERVISOR_CANDIDATE]
+    CoreGoalRevisionSummary:
+      type: object
+      required: [revision, sha256, source, active, createdAt]
+      properties:
+        revision: {$ref: '#/components/schemas/Revision'}
+        sha256: {$ref: '#/components/schemas/Sha256'}
+        source: {$ref: '#/components/schemas/CoreGoalSource'}
+        active: {type: boolean}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        activatedAt: {type: [string, 'null'], format: date-time}
+    CoreGoalRevision:
+      allOf:
+        - $ref: '#/components/schemas/CoreGoalRevisionSummary'
+        - type: object
+          required: [goalId, markdown]
+          properties:
+            goalId: {type: string}
+            markdown:
+              type: string
+              description: User-controlled Core Goal body.
+    CreateCoreGoalRevisionRequest:
+      type: object
+      additionalProperties: false
+      required: [markdown, source]
+      properties:
+        markdown: {type: string, minLength: 1}
+        source: {$ref: '#/components/schemas/CoreGoalSource'}
+    ActivateCoreGoalRevisionRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedSha256]
+      properties:
+        expectedSha256: {$ref: '#/components/schemas/Sha256'}
+    CoreGoalActivation:
+      type: object
+      required: [goalId, revision, sha256, activatedAt, supervisorPlanQueued]
+      properties:
+        goalId: {type: string}
+        revision: {$ref: '#/components/schemas/Revision'}
+        sha256: {$ref: '#/components/schemas/Sha256'}
+        permissionSnapshotId: {type: string}
+        activatedAt: {$ref: '#/components/schemas/Timestamp'}
+        supervisorPlanQueued: {type: boolean}
+
+    MessageType:
+      type: string
+      enum: [STEER_CURRENT, GOAL_FEEDBACK, CONTROL]
+    CreateMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [type, content]
+      properties:
+        type: {$ref: '#/components/schemas/MessageType'}
+        content: {type: string, minLength: 1}
+        targetWorkItemId: {type: [string, 'null']}
+    UserMessage:
+      type: object
+      required: [id, goalId, type, content, state, createdAt]
+      properties:
+        id: {type: string}
+        goalId: {type: string}
+        type: {$ref: '#/components/schemas/MessageType'}
+        content: {type: string}
+        targetWorkItemId: {type: [string, 'null']}
+        state: {type: string, enum: [PENDING, DELIVERED, PROCESSED]}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+    GoalControlRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: {type: string, enum: [pause, resume, abort, abandon, reopen]}
+        reason: {type: string}
+
+    StateStatement:
+      type: object
+      required: [text]
+      properties:
+        text: {type: string}
+        evidenceContextIds:
+          type: array
+          items: {type: string}
+    GoalState:
+      type: object
+      required: [goalId, revision, coreGoalRevision, coreGoalSha256, establishedFacts, unresolvedQuestions, directionIndex, updatedAt]
+      properties:
+        goalId: {type: string}
+        revision: {$ref: '#/components/schemas/Revision'}
+        coreGoalRevision: {$ref: '#/components/schemas/Revision'}
+        coreGoalSha256: {$ref: '#/components/schemas/Sha256'}
+        establishedFacts:
+          type: array
+          items: {$ref: '#/components/schemas/StateStatement'}
+        unresolvedQuestions:
+          type: array
+          items: {$ref: '#/components/schemas/StateStatement'}
+        directionIndex:
+          type: array
+          items:
+            type: object
+            required: [directionId, status, intent]
+            properties:
+              directionId: {type: string}
+              status: {$ref: '#/components/schemas/DirectionStatus'}
+              intent: {type: string}
+        recentHandoffIds:
+          type: array
+          items: {type: string}
+        contextRefs:
+          type: array
+          items: {type: string}
+        updatedAt: {$ref: '#/components/schemas/Timestamp'}
+
+    DirectionStatus:
+      type: string
+      enum: [ACTIVE, SUCCEEDED, ABANDONED]
+    Direction:
+      type: object
+      required: [id, goalId, sequence, status, intent, expectedCodeChanges, failureCount, maxFailures, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        goalId: {type: string}
+        sequence: {type: integer, minimum: 1}
+        status: {$ref: '#/components/schemas/DirectionStatus'}
+        intent:
+          type: string
+          description: What the Supervisor intends to do.
+        expectedCodeChanges:
+          type: [string, 'null']
+          description: Concise expected code changes, or null for non-code work.
+        baseCommit:
+          type: [string, 'null']
+          description: Git commit captured when a code-changing Direction begins.
+        failureCount: {type: integer, minimum: 0}
+        maxFailures:
+          type: integer
+          minimum: 1
+          readOnly: true
+          description: Copied from direction.maxFailures configuration.
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        updatedAt: {$ref: '#/components/schemas/Timestamp'}
+
+    WorkItemStatus:
+      type: string
+      enum: [PROPOSED, READY, REJECTED, RUNNING, HANDOFF_READY, RECOVERING, PAUSED, CANCELED, NEEDS_REVIEW, REVIEWED]
+    WorkItemSummary:
+      type: object
+      required: [id, goalId, directionId, state, createdAt]
+      properties:
+        id: {type: string}
+        goalId: {type: string}
+        directionId: {type: string}
+        state: {$ref: '#/components/schemas/WorkItemStatus'}
+        outcome:
+          oneOf:
+            - $ref: '#/components/schemas/HandoffOutcome'
+            - type: 'null'
+        pendingApprovalCount: {type: integer, minimum: 0}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        completedAt: {type: [string, 'null'], format: date-time}
+    WorkItem:
+      allOf:
+        - $ref: '#/components/schemas/WorkItemSummary'
+        - type: object
+          required: [brief, permissionSnapshotId]
+          properties:
+            brief: {$ref: '#/components/schemas/WorkItemBrief'}
+            permissionSnapshotId: {type: string}
+            workerSessionId: {type: [string, 'null']}
+            runId: {type: [string, 'null']}
+    WorkerRole:
+      type: string
+      enum: [RESEARCHER, IMPLEMENTER, VERIFIER, INTEGRATOR, MAINTAINER]
+    WorkItemBrief:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, id, role, purpose, directionId, scope, exclusions, localExitCriteria, returnContract, contextRefs, requestedCapabilities, allowManagedProcessStart, goalStateRevision]
+      properties:
+        schemaVersion: {type: integer, const: 3}
+        id: {type: string}
+        role: {$ref: '#/components/schemas/WorkerRole'}
+        purpose: {type: string}
+        directionId: {type: string}
+        scope:
+          type: array
+          items: {type: string}
+        exclusions:
+          type: array
+          items: {type: string}
+        localExitCriteria:
+          type: array
+          items: {type: string}
+        returnContract:
+          type: array
+          items: {type: string}
+        contextRefs:
+          type: array
+          items: {type: string}
+        requestedCapabilities:
+          type: array
+          items: {type: string}
+        allowManagedProcessStart: {type: boolean, default: false}
+        processStartConstraints:
+          oneOf:
+            - $ref: '#/components/schemas/ProcessStartConstraints'
+            - type: 'null'
+        budgetHint:
+          type: object
+          additionalProperties: true
+        goalStateRevision: {type: integer, minimum: 1}
+    HandoffOutcome:
+      type: string
+      enum: [LOCAL_OBJECTIVE_REACHED, EVIDENCE_SUFFICIENT_FOR_REVIEW, APPROACH_EXHAUSTED, BLOCKED_PERMISSION, BLOCKED_HUMAN_INPUT, MANAGED_PROCESS_STARTED, BUDGET_EXHAUSTED, NO_PROGRESS, USER_STEERED, USER_PAUSED, ABORTED, ERROR_RECOVERABLE, ERROR_UNCERTAIN_SIDE_EFFECT]
+    Finding:
+      type: object
+      required: [claim, status, confidence, evidenceRefs]
+      properties:
+        claim: {type: string}
+        status: {type: string, enum: [OBSERVED, INFERRED, UNVERIFIED, REFUTED]}
+        confidence: {type: string, enum: [LOW, MEDIUM, HIGH]}
+        evidenceRefs:
+          type: array
+          items: {type: string}
+    WorkspaceSnapshot:
+      type: object
+      properties:
+        gitHead: {type: [string, 'null']}
+        clean: {type: [boolean, 'null']}
+        changedPaths:
+          type: array
+          items: {type: string}
+    Handoff:
+      type: object
+      required: [id, workItemId, outcome, progressSummary, findings, evidenceRefs, failedAttempts, blockers, pendingApprovalIds, artifactRefs, sideEffects, resourceUsage, publishedAt]
+      properties:
+        id: {type: string}
+        workItemId: {type: string}
+        outcome: {$ref: '#/components/schemas/HandoffOutcome'}
+        progressSummary: {type: string}
+        findings:
+          type: array
+          items: {$ref: '#/components/schemas/Finding'}
+        evidenceRefs:
+          type: array
+          items: {type: string}
+        failedAttempts:
+          type: array
+          items: {type: string}
+        blockers:
+          type: array
+          items: {type: string}
+        uncertainties:
+          type: array
+          items: {type: string}
+        pendingApprovalIds:
+          type: array
+          items: {type: string}
+        managedProcessId: {type: [string, 'null']}
+        artifactRefs:
+          type: array
+          items: {type: string}
+        workspaceBefore: {$ref: '#/components/schemas/WorkspaceSnapshot'}
+        workspaceAfter: {$ref: '#/components/schemas/WorkspaceSnapshot'}
+        sideEffects:
+          type: array
+          items: {type: string}
+        resourcesToClean:
+          type: array
+          items: {type: string}
+        resourceUsage:
+          type: object
+          additionalProperties: true
+        publishedAt: {$ref: '#/components/schemas/Timestamp'}
+
+    ApprovalState:
+      type: string
+      enum: [PENDING, APPROVED, DENIED, EXPIRED, CANCELLED]
+    Approval:
+      type: object
+      required: [id, goalId, workItemId, runId, type, reason, requestedScope, status, revision, createdAt]
+      properties:
+        id: {type: string}
+        goalId: {type: string}
+        workItemId: {type: string}
+        runId: {type: string}
+        type: {type: string, enum: [filesystem.read, filesystem.write, network, credential, process.start]}
+        reason: {type: string}
+        requestedScope: {type: object, additionalProperties: true}
+        status: {$ref: '#/components/schemas/ApprovalState'}
+        decisionComment: {type: [string, 'null']}
+        expiresAt: {type: [string, 'null'], format: date-time}
+        revision: {$ref: '#/components/schemas/Revision'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        decidedAt: {type: [string, 'null'], format: date-time}
+    ApprovalDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [approve, deny]}
+        comment: {type: string}
+
+    ContextRef:
+      type: object
+      required: [id, goalId, kind, summary, mediaType, byteLength, sha256, createdAt]
+      properties:
+        id: {type: string}
+        goalId: {type: string}
+        workItemId: {type: [string, 'null']}
+        kind: {type: string, enum: [SESSION, LOG, COMMAND_OUTPUT, RESEARCH, CODE, HANDOFF_DETAIL, PROCESS_LOG, OTHER]}
+        summary: {type: string}
+        mediaType: {type: string}
+        byteLength: {type: integer, minimum: 0}
+        sha256: {$ref: '#/components/schemas/Sha256'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+    ContextContent:
+      type: object
+      required: [contextId, offset, returnedBytes, totalBytes, truncated, content]
+      properties:
+        contextId: {type: string}
+        offset: {type: integer}
+        returnedBytes: {type: integer}
+        totalBytes: {type: integer}
+        truncated: {type: boolean}
+        nextOffset: {type: [integer, 'null']}
+        content: {type: string}
+
+    ProcessState:
+      type: string
+      enum: [STARTING, RUNNING, STOPPING, EXITED, FAILED, STOPPED, TIMED_OUT, NEEDS_REVIEW]
+    ProcessSlot:
+      type: object
+      required: [occupied, revision]
+      properties:
+        occupied: {type: boolean}
+        revision: {$ref: '#/components/schemas/Revision'}
+        job:
+          oneOf:
+            - $ref: '#/components/schemas/ManagedProcessSummary'
+            - type: 'null'
+    ManagedProcessSummary:
+      type: object
+      required: [id, goalId, purpose, state, startedAt, runtimeSeconds, hardTimeoutAt]
+      properties:
+        id: {type: string}
+        goalId: {type: string}
+        createdByWorkItemId: {type: [string, 'null']}
+        purpose: {type: string}
+        state: {$ref: '#/components/schemas/ProcessState'}
+        startedAt: {$ref: '#/components/schemas/Timestamp'}
+        runtimeSeconds: {type: integer, minimum: 0}
+        hardTimeoutAt: {$ref: '#/components/schemas/Timestamp'}
+    ProcessSpec:
+      type: object
+      required: [argv, cwd, purpose, hardTimeoutSeconds]
+      properties:
+        argv:
+          type: array
+          minItems: 1
+          items: {type: string}
+        cwd: {type: string}
+        purpose: {type: string}
+        hardTimeoutSeconds: {type: integer, minimum: 1}
+        environment:
+          type: object
+          additionalProperties: {type: string}
+    ProcessStartConstraints:
+      type: object
+      additionalProperties: false
+      properties:
+        maxHardTimeoutSeconds: {type: integer, minimum: 1}
+        allowedExecutables:
+          type: array
+          items: {type: string}
+        networkMode: {type: string, enum: [none, approved-domains]}
+    UserProcessStartRequest:
+      allOf:
+        - $ref: '#/components/schemas/ProcessSpec'
+        - type: object
+          required: [goalId]
+          properties:
+            goalId: {type: string}
+    ProcessStopRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1}
+    ProcessResult:
+      type: object
+      required: [finalState, endedAt, runtimeSeconds, reason]
+      properties:
+        finalState: {type: string, enum: [EXITED, FAILED, STOPPED, TIMED_OUT]}
+        exitCode: {type: [integer, 'null']}
+        endedAt: {$ref: '#/components/schemas/Timestamp'}
+        runtimeSeconds: {type: integer, minimum: 0}
+        reason: {type: string}
+        artifactContextIds:
+          type: array
+          items: {type: string}
+    ManagedProcess:
+      allOf:
+        - $ref: '#/components/schemas/ManagedProcessSummary'
+        - type: object
+          required: [spec, outputDir]
+          properties:
+            spec: {$ref: '#/components/schemas/ProcessSpec'}
+            outputDir: {type: string}
+            pid: {type: [integer, 'null']}
+            processGroupId: {type: [integer, 'null']}
+            processStartTime: {type: [string, 'null']}
+            lastHeartbeatAt: {type: [string, 'null'], format: date-time}
+            logBytes:
+              type: object
+              properties:
+                stdout: {type: integer, minimum: 0}
+                stderr: {type: integer, minimum: 0}
+            result:
+              oneOf:
+                - $ref: '#/components/schemas/ProcessResult'
+                - type: 'null'
+    ProcessLogChunk:
+      type: object
+      required: [processId, stream, content, truncated, returnedBytes]
+      properties:
+        processId: {type: string}
+        stream: {type: string, enum: [stdout, stderr]}
+        content: {type: string}
+        truncated: {type: boolean}
+        returnedBytes: {type: integer, minimum: 0}
+        contextRefId: {type: [string, 'null']}
+
+    ErrorCode:
+      type: string
+      enum: [AUTH_REQUIRED, NOT_FOUND, VALIDATION_FAILED, IDEMPOTENCY_CONFLICT, REVISION_CONFLICT, CORE_GOAL_NOT_ACTIVE, CORE_GOAL_NOT_READ, CORE_GOAL_REVISION_CHANGED, AGENT_SLOT_OCCUPIED, PROCESS_SLOT_OCCUPIED, PROCESS_SLOT_NEEDS_REVIEW, APPROVAL_REQUIRED, PERMISSION_DENIED, BUDGET_EXHAUSTED, SANDBOX_UNAVAILABLE, HANDOFF_NOT_READY]
+    ErrorResponse:
+      type: object
+      required: [error, requestId]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code: {$ref: '#/components/schemas/ErrorCode'}
+            message: {type: string}
+            retryable: {type: boolean}
+            details: {type: object, additionalProperties: true}
+        requestId: {type: string}
