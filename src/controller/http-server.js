@@ -6,6 +6,7 @@ import { ids } from "../core/ids.js";
 import { PiWorkError, toErrorResponse } from "../core/errors.js";
 import { sha256 } from "../core/fs.js";
 import { IdempotencyStore } from "../store/idempotency.js";
+import { rejectUnknownKeys, string } from "../domain/validation.js";
 
 const MEDIA_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -180,7 +181,11 @@ export class HttpController {
   }
 
   async openApi(response) {
-    const candidates = [join(this.config.meta.projectRoot, "dist", "openapi", "openapi.yaml"), join(this.config.meta.projectRoot, "design", "openapi", "openapi.yaml")];
+    const candidates = [
+      join(this.config.meta.projectRoot, "dist", "openapi", "openapi.yaml"),
+      join(this.config.meta.projectRoot, "openapi", "openapi.yaml"),
+      join(this.config.meta.projectRoot, "design", "openapi", "openapi.yaml"),
+    ];
     for (const path of candidates) {
       try {
         const body = await readFile(path);
@@ -221,6 +226,7 @@ export class HttpController {
     if ((params = route("/api/v1/goals/:goalId/cycles", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listCycles(params.goalId, { type: url.searchParams.get("type") ?? undefined }) });
     if ((params = route("/api/v1/goals/:goalId/control", url.pathname)) && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      rejectUnknownKeys(body, ["action", "reason"], "Goal control request");
       const goal = await this.mutate(request, body, async () => {
         const result = await this.store.controlGoal(params.goalId, body.action, body.reason, parseIfMatch(request));
         if (["pause", "abort", "abandon"].includes(body.action)) await this.scheduler?.abortGoal(params.goalId).catch(() => false);
@@ -237,6 +243,7 @@ export class HttpController {
     }
     if ((params = route("/api/v1/goals/:goalId/core-goal/revisions/:revision/activate", url.pathname)) && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      rejectUnknownKeys(body, ["expectedSha256"], "Core Goal activation request");
       const result = await this.mutate(request, body, () => this.store.activateCoreGoalRevision(params.goalId, Number(params.revision), body.expectedSha256, parseIfMatch(request)));
       return sendJson(response, 200, result);
     }
@@ -281,9 +288,12 @@ export class HttpController {
       return sendJson(response, 201, result);
     }
     if (url.pathname === "/api/v1/process/log" && method === "GET") return sendJson(response, 200, await this.processManager.log(Object.fromEntries(url.searchParams)));
+    if (url.pathname === "/api/v1/process/jobs" && method === "GET") return sendJson(response, 200, await this.processManager.list());
     if (url.pathname === "/api/v1/process/stop" && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
-      return sendJson(response, 200, await this.mutate(request, body, () => this.processManager.stop(body.reason, { actor: "USER" })));
+      rejectUnknownKeys(body, ["reason"], "Process stop request");
+      const reason = string(body.reason, "reason", { max: 2000 });
+      return sendJson(response, 200, await this.mutate(request, body, () => this.processManager.stop(reason, { actor: "USER", expectedRevision: parseIfMatch(request) })));
     }
     if ((params = route("/api/v1/process/jobs/:processId", url.pathname)) && method === "GET") return sendJson(response, 200, await this.processManager.get(params.processId));
     throw new PiWorkError("NOT_FOUND", "API route not found");

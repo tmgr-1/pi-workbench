@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { StateStore } from "../../src/store/state-store.js";
 import { sha256 } from "../../src/core/fs.js";
 import { fixture, CORE_GOAL, brief, handoff } from "../helpers.js";
+
+const execFileAsync = promisify(execFile);
 
 async function activeGoal(fx) {
   const store = await new StateStore(fx.config).initialize();
@@ -82,4 +87,41 @@ test("scheduler queue prevents one Goal from monopolizing consecutive non-review
   await store.enqueueJob({ type: "GOAL_DESIGN", goalId: high.id, priority: 100, reason: "again" });
   const second = await store.takeNextJob();
   assert.equal(second.goalId, low.id);
+});
+
+test("an exhausted code Direction permits exactly one MAINTAINER recovery and then closes", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  fx.config.direction.maxFailures = 1;
+  await execFileAsync("git", ["init", fx.workspace]);
+  await writeFile(`${fx.workspace}/baseline.txt`, "baseline\n");
+  await execFileAsync("git", ["-C", fx.workspace, "add", "baseline.txt"]);
+  await execFileAsync("git", ["-C", fx.workspace, "-c", "user.name=Pi Workbench Test", "-c", "user.email=test@example.invalid", "commit", "-m", "baseline"]);
+  const { store, goal } = await activeGoal(fx);
+  const plan = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, plan.id);
+  const direction = await store.stageDirection(goal.id, plan.id, { intent: "Try a code change", expectedCodeChanges: "baseline.txt" });
+  const first = await store.commitSupervisorDecision(goal.id, plan.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  await store.updateWorkItem(first.workItemId, (item) => { item.state = "RUNNING"; item.runId = "run_00000000000000FAIL"; });
+  await store.publishHandoff(first.workItemId, handoff({ outcome: "APPROACH_EXHAUSTED" }));
+
+  const failedReview = await store.createCycle(goal.id, "REVIEW", [first.workItemId]);
+  await store.markCoreGoalRead(goal.id, failedReview.id);
+  const recoveryBrief = brief(direction.id, { role: "MAINTAINER", purpose: "Restore the recorded Git baseline" });
+  const recoveryDecision = await store.commitSupervisorDecision(goal.id, failedReview.id, { decision: "CREATE_WORK_ITEM", directionUpdate: { directionId: direction.id, result: "ATTEMPT_FAILED" }, goalStateMarkdown: null, workItemProposal: recoveryBrief, humanRequest: null });
+  const exhausted = await store.readDirection(goal.id, direction.id);
+  assert.equal(exhausted.recoveryRequired, true);
+  assert.equal(exhausted.recoveryWorkItemId, recoveryDecision.workItemId);
+
+  const duplicate = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, duplicate.id);
+  await assert.rejects(store.commitSupervisorDecision(goal.id, duplicate.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: recoveryBrief, humanRequest: null }), /one recovery Work Item/);
+
+  await store.updateWorkItem(recoveryDecision.workItemId, (item) => { item.state = "RUNNING"; item.runId = "run_00000000000RECOVER"; });
+  await store.publishHandoff(recoveryDecision.workItemId, handoff({ outcome: "LOCAL_OBJECTIVE_REACHED" }));
+  const recoveryReview = await store.createCycle(goal.id, "REVIEW", [recoveryDecision.workItemId]);
+  await store.markCoreGoalRead(goal.id, recoveryReview.id);
+  await store.commitSupervisorDecision(goal.id, recoveryReview.id, { decision: "NO_ACTION", directionUpdate: { directionId: direction.id, result: "ABANDON" }, goalStateMarkdown: null, workItemProposal: null, humanRequest: null });
+  const closed = await store.readDirection(goal.id, direction.id);
+  assert.equal(closed.status, "ABANDONED");
+  assert.equal(closed.recoveryCompleted, true);
 });

@@ -106,6 +106,9 @@ export class Scheduler {
     const type = cycleType(job.type);
     const triggers = [job.workItemId, job.reason].filter(Boolean);
     const cycle = await this.store.createCycle(goal.id, type, triggers);
+    // Capture message ids before the Run. Messages arriving during the Run stay
+    // pending for the next safe Supervisor Cycle.
+    const userMessages = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED");
     const permission = await this.store.createSupervisorPermission(goal.id);
     const prompt = type === "GOAL_DESIGN"
       ? `Help the user turn this abstract Goal into a complete Core Goal candidate. The user controls saving and activation. Current abstract Goal:\n\n${goal.initialPrompt}\n\nBackground:\n${goal.background}\n\nAsk only behavior-changing questions when needed; otherwise return a complete candidate using the Core Goal template.`
@@ -132,6 +135,7 @@ export class Scheduler {
       const finalCycle = await this.store.readCycle(goal.id, cycle.id);
       if (finalCycle.state !== "DECIDED") throw new PiWorkError("VALIDATION_FAILED", "Supervisor finished without committing a structured decision");
     }
+    for (const message of userMessages) await this.store.markMessage(goal.id, message.id, "PROCESSED");
     return result;
   }
 

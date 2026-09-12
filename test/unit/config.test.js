@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseSafeYaml, deepMerge, redactConfig, validateConfig } from "../../src/core/config.js";
+import { join } from "node:path";
+import { DEFAULT_PATH, parseSafeYaml, deepMerge, loadConfig, redactConfig, validateConfig } from "../../src/core/config.js";
 import { fixture } from "../helpers.js";
 
 test("safe YAML parser handles the supported deterministic subset", () => {
@@ -20,6 +21,17 @@ test("deepMerge retains defaults and config redaction hides token path", () => {
   assert.equal(redactConfig({ service: { tokenFile: "/secret" } }).service.tokenFile, "<redacted-path>");
 });
 
+test("PI_WORK_DATA_DIR relocates the isolated browser profile in an installed default config", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const dataDir = join(fx.root, "relocated-data");
+  const config = await loadConfig({
+    path: DEFAULT_PATH,
+    environment: { HOME: fx.root, PI_WORK_DATA_DIR: dataDir },
+  });
+  assert.equal(config.paths.dataDir, dataDir);
+  assert.equal(config.browser.profileRoot, join(dataDir, "browser-profiles"));
+});
+
 test("effective configuration rejects unsafe roots, overlaps, and weakened browser approvals", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const unsafe = structuredClone(fx.config);
@@ -31,4 +43,7 @@ test("effective configuration rejects unsafe roots, overlaps, and weakened brows
   const invalidBudget = structuredClone(fx.config);
   invalidBudget.worker.defaultBudget.maxToolCalls = 0;
   assert.throws(() => validateConfig(invalidBudget), { code: "VALIDATION_FAILED" });
+  const misspelled = structuredClone(fx.config);
+  misspelled.sandbox.failOpne = true;
+  assert.throws(() => validateConfig(misspelled), /Unknown configuration key: config\.sandbox\.failOpne/);
 });

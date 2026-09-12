@@ -46,6 +46,7 @@ button:hover { border-color: #59605a; }
 button.primary { color: #111; border-color: var(--lime); background: var(--lime); font-weight: 700; }
 button.danger { color: var(--red); border-color: #663b39; }
 button.quiet { background: transparent; }
+button.compact { padding: 6px 8px; font-size: 11px; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 .goal-layout { display: grid; grid-template-columns: minmax(260px,340px) minmax(0,1fr); gap: 18px; align-items: start; }
 .card-list, .stack { display: flex; flex-direction: column; gap: 9px; }
@@ -74,6 +75,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .records th, .records td { border-bottom: 1px solid var(--line); text-align: left; padding: 11px 8px; vertical-align: top; }
 .records th { color: var(--muted); font-weight: 500; }
 .records code, code { color: #d2d7d3; font: 11px/1.5 ui-monospace,monospace; overflow-wrap: anywhere; }
+.table-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .markdown-preview { white-space: pre-wrap; max-height: 310px; overflow: auto; padding: 16px; border-radius: 10px; background: #0c0e0d; color: #c7ccc8; font: 12px/1.65 ui-monospace,monospace; }
 .approval-card { cursor: default; }
 .approval-card p { margin: 9px 0; }
@@ -82,12 +84,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .metric { border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius); padding: 18px; }
 .metric small { color: var(--muted); display: block; margin-bottom: 9px; }
 .metric strong { font-size: 24px; }
+.history-panel { margin-top: 18px; }
 .event-list { display: grid; gap: 0; }
 .event { display: grid; grid-template-columns: 130px 200px 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font: 11px/1.5 ui-monospace,monospace; }
 .event time, .event .scope { color: var(--muted); }
 dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; width: min(720px,calc(100vw - 30px)); padding: 28px; box-shadow: 0 30px 100px #000b; }
 dialog::backdrop { background: #000a; backdrop-filter: blur(3px); }
 dialog form { display: grid; gap: 15px; }
+.wide-dialog { width: min(980px,calc(100vw - 30px)); }
+.detail-content { max-height: min(70vh,760px); margin: 18px 0 0; }
 label { display: grid; gap: 7px; color: #c8cbc8; font-size: 12px; }
 input, textarea, select { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; color: var(--ink); background: #0e100f; resize: vertical; }
 input:focus, textarea:focus, select:focus { outline: 2px solid #6e8939; border-color: var(--lime); }

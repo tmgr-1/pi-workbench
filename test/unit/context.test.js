@@ -46,3 +46,16 @@ test("pinned Context Refs are projected with provenance and can be released", as
   manager.release(context.runId, ref.id);
   assert.doesNotMatch(JSON.stringify(await manager.project([], context)), /PINNED_MARKER/);
 });
+
+test("Supervisor resident context retains a delivered message until Review processes it", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Steer", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 50 });
+  const message = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Keep this visible in review" });
+  await store.markMessage(goal.id, message.id, "DELIVERED");
+  const cycle = await store.createCycle(goal.id, "GOAL_DESIGN", [message.id]);
+  const permission = await store.createSupervisorPermission(goal.id);
+  const manager = new ContextManager(fx.config, store);
+  const context = { role: "SUPERVISOR", goalId: goal.id, workItemId: null, cycleId: cycle.id, sessionId: null, runId: "run_00000000000000ABCD", permission };
+  assert.match(await manager.residentContext(context), /GOAL_FEEDBACK\/DELIVERED.*Keep this visible in review/);
+});

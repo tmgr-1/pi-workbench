@@ -1,0 +1,132 @@
+# 运维与恢复
+
+## 日常检查
+
+```bash
+pi-work status --json
+pi-work doctor
+pi-work logs --limit 200
+```
+
+`doctor` 的 `PASS/WARN/FAIL` 检查包括 Node、npm、lockfile、Pi 精确版本、Pi RPC/Extension 能力、`prlimit`、bubblewrap、实际挂载隔离、Chrome、token 权限、状态修复、单 Agent 策略、Core Goal 门禁与磁盘空间。`--quick` 跳过真实 RPC 和沙箱探针，只适合快速诊断。
+
+机器可读报告：
+
+```bash
+pi-work doctor --json
+```
+
+## 状态与日志位置
+
+默认：
+
+- 数据与实体：`~/.local/share/pi-work/`
+- 服务锁、临时目录和日志：`~/.local/state/pi-work/`
+- 可重建缓存：`~/.cache/pi-work/`
+- Controller PID/启动身份：`~/.local/state/pi-work/service.json`
+- 全局事件：`~/.local/share/pi-work/events.jsonl`
+
+Goal、Work Item、Context 和 Process 使用独立目录；JSON 状态以临时文件、fsync 与 rename 原子替换，事件为 JSONL 追加。目录中的 `.lock` 是有 owner/heartbeat 的锁目录，不应手工删除。
+
+## 安全停止
+
+没有 Managed Process：
+
+```bash
+pi-work stop --keep-process
+```
+
+有 Managed Process 时必须明确选择：
+
+```bash
+pi-work stop --keep-process
+# 或
+pi-work stop --stop-process
+```
+
+`--keep-process` 会停止 Controller/Agent Run，而独立 Managed Process 继续运行。重启 Controller 后会通过 PID、Linux `/proc` 启动时间和 PGID 恢复监控。身份不一致时进入 `NEEDS_REVIEW`，不会向可能被 PID 复用的进程发送信号。
+
+## 崩溃恢复
+
+重新启动：
+
+```bash
+pi-work serve
+```
+
+启动时会：
+
+1. 修复 JSONL 尾部的半条记录；
+2. 只在原 PID 已失效时回收 Agent lease；
+3. 核验 Managed Process 身份并恢复 heartbeat/硬超时监控；
+4. 对 Worker 未发布 Handoff 的异常退出创建恢复 Context Ref，并排队 Recovery Review；
+5. 不自动重放网络、Approval 或其他可能非幂等的工具操作。
+
+可单独运行非破坏性修复：
+
+```bash
+pi-work repair --json
+```
+
+## 卡住的 Agent Run
+
+先看状态和事件：
+
+```bash
+pi-work status --json
+pi-work logs --goal <goal-id> --limit 300
+```
+
+然后使用 Goal 控制：
+
+```bash
+pi-work goal abort <goal-id> --reason "stalled run"
+```
+
+abort 通过 Pi RPC 终止 Run，并在关闭阶段清理进程组和每 Run 私有 `/tmp`。不要手工修改 `active-run.json`，否则会破坏 lease 的身份核验。
+
+## Managed Process `NEEDS_REVIEW`
+
+该状态表示记录的 PID、启动时间或 PGID 与系统观察不一致。为了避免杀错进程，自动停止失败关闭。
+
+1. 查看 `pi-work process status` 和 `/proc/<pid>/stat`；
+2. 查看对应 Process 目录的 `spec.json`、`state.json`、日志和产物；
+3. 确认进程真实身份；
+4. 保存需要的产物；
+5. 若确实是遗留进程，由操作员在 Workbench 外精确处理该 PGID；
+6. 不要盲目删除槽文件，先保留诊断副本。
+
+当前 0.3 没有“人工认领/强制释放”CLI；见已知限制。
+
+## 备份
+
+先暂停所有 Goal，确保 Agent slot 为空，并决定停止或等待 Managed Process。然后一致性备份：
+
+- 配置文件；
+- 完整 dataDir；
+- 完整 stateDir；
+- 安装版本与 `pi-work config effective --redact` 输出。
+
+不要只复制正在追加的单个 JSONL 文件，也不要备份正在使用的 Browser profile。恢复到相同 Pi Workbench/Pi 精确版本和相同绝对工作区路径，再运行 `pi-work repair` 与 `pi-work doctor`。
+
+## 磁盘与保留
+
+Context、Session、Process 日志和浏览器截图会增长。当前实现限制单次读取、单工具输出、单进程日志与产物大小，但没有自动历史清理器。定期在 Goal 暂停且无活跃 Run 时备份和归档已完成 Goal。
+
+## Token 轮换
+
+停止服务，备份后删除精确的 token 文件，再执行：
+
+```bash
+pi-work init
+```
+
+StateStore 会生成新的随机 token 并设置 `0600`。所有打开的 UI 标签需要重新输入 token。不要把 token 放进仓库、命令行历史或诊断附件。
+
+## 事件与敏感信息
+
+工具事件只记录摘要、hash 或有界元数据；认证 token 不进入事件。尽管如此，Goal prompt、Brief、Handoff 和 Context 可能包含项目敏感信息，备份与支持包应按源代码同等级保护。
+
+## 更新
+
+0.3 没有就地 `upgrade` 命令。受支持方法是：暂停 Goal、停止 Controller 与 Managed Process、备份、使用默认卸载保留数据、安装已验证的新版本、运行迁移说明和 doctor。不要跨 schema 版本直接覆盖安装。

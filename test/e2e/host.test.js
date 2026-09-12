@@ -163,6 +163,12 @@ test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slo
     service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     const baseUrl = `http://127.0.0.1:${port}`;
     await waitUntil(async () => (await fetch(`${baseUrl}/api/v1/health`)).ok, { message: `service did not start: ${serviceOutput}` });
+    const openApiResponse = await fetch(`${baseUrl}/api/v1/openapi.yaml`);
+    assert.equal(openApiResponse.status, 200);
+    assert.match(await openApiResponse.text(), /version: 0\.3\.0/);
+    const uiResponse = await fetch(`${baseUrl}/`);
+    assert.equal(uiResponse.status, 200);
+    assert.match(await uiResponse.text(), /id="process-history"/);
     const token = (await readFile(tokenFile, "utf8")).trim();
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const api = async (method, path, body) => {
@@ -219,6 +225,8 @@ test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slo
     assert.equal(secondResponse.status, 409);
     await waitUntil(async () => !(await api("GET", "/api/v1/process")).occupied, { timeoutMs: 10000 });
     assert.match((await api("GET", `/api/v1/process/log?processId=${processJob.id}`)).content, /managed-ok/);
+    const processHistory = await api("GET", "/api/v1/process/jobs");
+    assert.ok(processHistory.items.some((job) => job.id === processJob.id && job.state === "EXITED"));
 
     // Real isolated Chrome/CDP and side-effect Approval boundary.
     let blockedOriginHits = 0;

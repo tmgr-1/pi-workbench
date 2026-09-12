@@ -45,6 +45,7 @@ export function integer(value, name, options = {}) {
 
 export function validateCreateGoal(input) {
   object(input, "request");
+  rejectUnknownKeys(input, ["title", "initialPrompt", "background", "workspacePath", "priority"]);
   return {
     title: string(input.title, "title", { max: 200 }),
     initialPrompt: string(input.initialPrompt, "initialPrompt"),
@@ -56,6 +57,7 @@ export function validateCreateGoal(input) {
 
 export function validateCoreGoalRevision(input) {
   object(input, "request");
+  rejectUnknownKeys(input, ["markdown", "source"]);
   return {
     markdown: string(input.markdown, "markdown", { trim: false }),
     source: enumeration(input.source, ["USER_CREATED", "USER_EDITED", "USER_ACCEPTED_SUPERVISOR_CANDIDATE"], "source"),
@@ -64,7 +66,11 @@ export function validateCoreGoalRevision(input) {
 
 export function validateBrief(input) {
   object(input, "brief");
+  rejectUnknownKeys(input, ["schemaVersion", "id", "role", "purpose", "directionId", "scope", "exclusions", "localExitCriteria", "returnContract", "contextRefs", "requestedCapabilities", "allowManagedProcessStart", "processStartConstraints", "budgetHint", "goalStateRevision"], "brief");
   invariant(input.schemaVersion === 3, "VALIDATION_FAILED", "brief.schemaVersion must be 3");
+  const budgetHintInput = object(input.budgetHint ?? {}, "brief.budgetHint");
+  rejectUnknownKeys(budgetHintInput, ["tokenLimit", "timeLimitSeconds", "maxTurns", "maxToolCalls"], "brief.budgetHint");
+  const budgetHint = Object.fromEntries(Object.entries(budgetHintInput).map(([name, value]) => [name, integer(value, `brief.budgetHint.${name}`, { min: 1 })]));
   const brief = {
     schemaVersion: 3,
     id: string(input.id, "brief.id"),
@@ -79,7 +85,7 @@ export function validateBrief(input) {
     requestedCapabilities: stringArray(input.requestedCapabilities ?? [], "brief.requestedCapabilities"),
     allowManagedProcessStart: input.allowManagedProcessStart === true,
     processStartConstraints: input.processStartConstraints === undefined || input.processStartConstraints === null ? null : validateProcessStartConstraints(input.processStartConstraints),
-    budgetHint: input.budgetHint ?? {},
+    budgetHint,
     goalStateRevision: integer(input.goalStateRevision, "brief.goalStateRevision", { min: 1 }),
   };
   return brief;
@@ -99,8 +105,10 @@ export function validateProcessStartConstraints(input) {
 
 export function validateHandoff(input) {
   object(input, "handoff");
+  rejectUnknownKeys(input, ["id", "workItemId", "outcome", "progressSummary", "findings", "evidenceRefs", "failedAttempts", "blockers", "uncertainties", "pendingApprovalIds", "managedProcessId", "artifactRefs", "workspaceBefore", "workspaceAfter", "sideEffects", "resourcesToClean", "resourceUsage"], "handoff");
   const finding = (value, index) => {
     object(value, `handoff.findings[${index}]`);
+    rejectUnknownKeys(value, ["claim", "status", "confidence", "evidenceRefs"], `handoff.findings[${index}]`);
     return {
       claim: string(value.claim, `handoff.findings[${index}].claim`),
       status: enumeration(value.status, ["OBSERVED", "INFERRED", "UNVERIFIED", "REFUTED"], `handoff.findings[${index}].status`),
@@ -131,6 +139,7 @@ export function validateHandoff(input) {
 
 export function validateSupervisorDecision(input) {
   object(input, "decision");
+  rejectUnknownKeys(input, ["directionUpdate", "goalStateMarkdown", "decision", "workItemProposal", "humanRequest"], "decision");
   const value = {
     directionUpdate: input.directionUpdate ?? null,
     goalStateMarkdown: input.goalStateMarkdown ?? null,
@@ -140,6 +149,7 @@ export function validateSupervisorDecision(input) {
   };
   if (value.directionUpdate) {
     object(value.directionUpdate, "decision.directionUpdate");
+    rejectUnknownKeys(value.directionUpdate, ["directionId", "result"], "decision.directionUpdate");
     value.directionUpdate = {
       directionId: string(value.directionUpdate.directionId, "decision.directionUpdate.directionId"),
       result: enumeration(value.directionUpdate.result, DIRECTION_RESULTS, "decision.directionUpdate.result"),
@@ -153,6 +163,7 @@ export function validateSupervisorDecision(input) {
 
 export function validateProcessSpec(input, maximumTimeout) {
   object(input, "process spec");
+  rejectUnknownKeys(input, ["goalId", "argv", "cwd", "purpose", "hardTimeoutSeconds", "environment"], "process spec");
   invariant(Array.isArray(input.argv) && input.argv.length > 0, "VALIDATION_FAILED", "process argv must be a non-empty array");
   const argv = input.argv.map((argument, index) => string(argument, `argv[${index}]`, { trim: false }));
   const cwd = string(input.cwd, "cwd");
@@ -171,6 +182,7 @@ export function validateProcessSpec(input, maximumTimeout) {
 
 export function validateApprovalRequest(input) {
   object(input, "approval");
+  rejectUnknownKeys(input, ["goalId", "workItemId", "runId", "type", "reason", "requestedScope", "risk", "proposedAction"], "approval");
   const type = enumeration(input.type, ["filesystem.read", "filesystem.write", "network", "credential", "process.start"], "approval.type");
   const requestedScope = object(input.requestedScope, "approval.requestedScope");
   const value = {

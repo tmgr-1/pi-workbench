@@ -60,3 +60,21 @@ test("Scheduler runs Plan, Worker, and paired Review through the one Agent slot"
   assert.equal(await store.activeAgentRun(), null);
   assert.equal(aborts, 0);
 });
+
+test("a successful Supervisor Cycle marks only its captured user messages processed", async (t) => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Design", initialPrompt: "shape goal", background: "", workspacePath: fx.workspace, priority: 50 });
+  const message = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Acceptance must be deterministic" });
+  const fakePi = {
+    async run(run) {
+      await run.onSpawn({ pid: process.pid, processStartTime: null, client: fakePi });
+      return { assistantText: "# Core Goal candidate", stats: {}, state: {} };
+    },
+    async abort() {},
+  };
+  const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
+  await scheduler.runSupervisor({ type: "GOAL_DESIGN", goalId: goal.id, workItemId: null, reason: `message:${message.id}` });
+  assert.equal((await store.listMessages(goal.id))[0].state, "PROCESSED");
+});

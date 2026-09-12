@@ -61,9 +61,7 @@ export class ProcessManager {
       if (constraints.maxHardTimeoutSeconds !== null) invariant(specInput.hardTimeoutSeconds <= constraints.maxHardTimeoutSeconds, "PERMISSION_DENIED", "Managed Process timeout exceeds the Brief constraint");
       if (constraints.allowedExecutables.length) invariant(constraints.allowedExecutables.includes(specInput.argv[0]), "PERMISSION_DENIED", "Managed Process executable is outside the Brief constraint");
     }
-    const cwd = context.role === "WORKER"
-      ? await this.permissions.requirePath(context, specInput.cwd, "read", "Start a Managed Process from this directory")
-      : specInput.cwd;
+    const cwd = await this.permissions.requirePath(context, specInput.cwd, "read", "Start a Managed Process from this directory");
     const commandDecision = this.permissions.decideCommand(specInput.argv.join(" "));
     invariant(commandDecision.decision === "ALLOW", "PERMISSION_DENIED", "Managed Process command is hard-denied");
     return DirectoryLock.with(this.lockPath(), async () => {
@@ -302,6 +300,9 @@ export class ProcessManager {
     return DirectoryLock.with(this.lockPath(), async () => {
       const slot = await readJson(this.store.paths.processActive);
       if (!slot.jobId) throw new PiWorkError("NOT_FOUND", "The Managed Process Slot is empty");
+      if (context.expectedRevision !== undefined && slot.revision !== context.expectedRevision) {
+        throw new PiWorkError("REVISION_CONFLICT", "Managed Process Slot revision changed", { retryable: true });
+      }
       if (context.expectedProcessId && slot.jobId !== context.expectedProcessId) return null;
       const state = await this.store.readProcess(slot.jobId);
       invariant(!TERMINAL.has(state.state), "REVISION_CONFLICT", "Managed Process is already finished");
@@ -390,6 +391,10 @@ export class ProcessManager {
     const state = await this.store.readProcess(processId);
     const spec = await readJson(join(this.jobDir(processId), "spec.json"));
     return this.withSpec(state, spec, join(this.jobDir(processId), "artifacts"));
+  }
+
+  async list() {
+    return { items: await this.store.listProcesses() };
   }
 
   async log(input = {}, context = {}) {

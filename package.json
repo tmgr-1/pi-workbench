@@ -32,6 +32,7 @@
     "src",
     "README.md",
     "SECURITY.md",
+    "THIRD_PARTY_NOTICES.md",
     "pi-package.json",
     "npm-shrinkwrap.json"
   ],

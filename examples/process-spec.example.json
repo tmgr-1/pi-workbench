@@ -1,0 +1,13 @@
+{
+  "goalId": "goal_REPLACE_ME",
+  "argv": [
+    "/usr/bin/node",
+    "script.mjs"
+  ],
+  "cwd": "/absolute/path/beneath/workspace-root",
+  "purpose": "Run a bounded long-lived verification job",
+  "hardTimeoutSeconds": 3600,
+  "environment": {
+    "LANG": "C.UTF-8"
+  }
+}

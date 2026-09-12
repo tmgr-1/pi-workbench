@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "workbenchVersion": "0.3.0",
+  "testedAt": "2026-09-12T19:03:43+08:00",
+  "host": {
+    "platform": "linux",
+    "architecture": "x86_64"
+  },
+  "node": {
+    "version": "24.19.0",
+    "supportedRange": ">=24.0.0 <25"
+  },
+  "npm": {
+    "version": "11.17.0"
+  },
+  "pi": {
+    "package": "@earendil-works/pi-coding-agent",
+    "version": "0.85.1",
+    "executableTested": "/home/hyh214/.nvm/versions/node/v24.19.0/bin/pi",
+    "capabilities": {
+      "packageInstallRemove": true,
+      "rpcJsonl": true,
+      "contextHook": true,
+      "disableAutomaticCompaction": true,
+      "steer": true,
+      "followUp": true,
+      "abort": true,
+      "sessionResume": true,
+      "toolOverride": true,
+      "roleToolProfiles": true,
+      "ordinarySessionUnaffectedWithoutRunEnvironment": true
+    }
+  },
+  "sandbox": {
+    "backend": "bubblewrap",
+    "version": "0.11.1",
+    "available": true,
+    "writableWorkspace": true,
+    "privateHome": true,
+    "privateTmp": true,
+    "networkNamespace": true,
+    "processGroupCleanup": true,
+    "prlimit": "/usr/bin/prlimit"
+  },
+  "browser": {
+    "product": "Google Chrome",
+    "version": "152.0.7977.64",
+    "available": true,
+    "cdp": true,
+    "isolatedProfile": true,
+    "forcedEgressProxy": true,
+    "privateAddressBlocking": true,
+    "highRiskActionApproval": true
+  },
+  "acceptance": {
+    "command": "npm run test:e2e",
+    "status": "passed",
+    "durationMilliseconds": 25128.822744,
+    "isolatedPiProfileRestoredByteForByte": true,
+    "providedPiProfileDigestUnchanged": true
+  },
+  "verifiedFlows": [
+    "install and official Pi package registration",
+    "ordinary Pi invocation remains unchanged",
+    "installed runtime OpenAPI, control UI and process history",
+    "Goal Design -> Core Goal activation -> Plan -> Worker -> Handoff -> Review",
+    "single Agent Run lease",
+    "bubblewrap filesystem and process cleanup",
+    "single Managed Process slot, logs, stop and recovery identity",
+    "DNS-pinned scoped HTTP fetch",
+    "Chrome navigation, structure, screenshot and blocked subresource egress",
+    "Approval persistence without replay",
+    "uninstall and byte-for-byte isolated Pi profile restoration"
+  ],
+  "notes": [
+    "The absolute Pi executable records the acceptance host and is not a portable default.",
+    "Run pi-work doctor on every target host before unattended use."
+  ]
+}

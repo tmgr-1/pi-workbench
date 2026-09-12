@@ -41,6 +41,7 @@ import {
   integer,
   object,
   optionalString,
+  rejectUnknownKeys,
   string,
   validateBrief,
   validateCoreGoalRevision,
@@ -487,13 +488,24 @@ export class StateStore extends EventEmitter {
   async createMessage(goalId, input) {
     const goal = await this.readGoal(goalId, { internal: true });
     object(input, "message");
+    rejectUnknownKeys(input, ["type", "content", "targetWorkItemId"], "message");
     const type = enumeration(input.type, ["STEER_CURRENT", "GOAL_FEEDBACK", "CONTROL"], "message.type");
+    let targetWorkItemId = optionalString(input.targetWorkItemId, "message.targetWorkItemId");
+    if (type === "STEER_CURRENT") {
+      targetWorkItemId ??= goal.currentWorkItemId;
+      invariant(targetWorkItemId, "REVISION_CONFLICT", "STEER_CURRENT requires a current Work Item");
+    }
+    if (targetWorkItemId) {
+      const item = await this.readWorkItem(targetWorkItemId);
+      invariant(item.goalId === goalId, "VALIDATION_FAILED", "Message target Work Item belongs to another Goal");
+      if (type === "STEER_CURRENT") invariant(goal.currentWorkItemId === item.id, "REVISION_CONFLICT", "STEER_CURRENT target is not the current Work Item");
+    }
     const message = {
       id: ids.message(),
       goalId,
       type,
       content: string(input.content, "message.content"),
-      targetWorkItemId: optionalString(input.targetWorkItemId, "message.targetWorkItemId"),
+      targetWorkItemId,
       state: "PENDING",
       createdAt: now(),
     };
@@ -678,6 +690,7 @@ export class StateStore extends EventEmitter {
 
   async stageDirection(goalId, cycleId, input) {
     object(input, "direction");
+    rejectUnknownKeys(input, ["intent", "expectedCodeChanges"], "direction");
     return this.updateCycle(goalId, cycleId, (cycle) => {
       invariant(cycle.state === "RUNNING", "REVISION_CONFLICT", "Supervisor Cycle is not running");
       invariant(!cycle.draft.direction, "REVISION_CONFLICT", "This Cycle already staged a Direction");
@@ -727,6 +740,9 @@ export class StateStore extends EventEmitter {
       status: "ACTIVE",
       failureCount: 0,
       maxFailures: this.config.direction.maxFailures,
+      recoveryRequired: false,
+      recoveryWorkItemId: null,
+      recoveryCompleted: false,
       baseCommit,
       createdByCycleId: cycleId,
       createdAt: now(),
@@ -757,11 +773,19 @@ export class StateStore extends EventEmitter {
       const direction = await readJson(path, null);
       if (!direction) throw new PiWorkError("NOT_FOUND", "Direction not found");
       invariant(direction.status === "ACTIVE" || result === "UNCHANGED", "REVISION_CONFLICT", "Direction is already closed");
+      if (direction.recoveryRequired) invariant(["UNCHANGED", "ABANDON"].includes(result), "REVISION_CONFLICT", "A Direction awaiting baseline recovery must be abandoned after the recovery review");
       if (result === "SUCCEEDED") direction.status = "SUCCEEDED";
-      else if (result === "ABANDON") direction.status = "ABANDONED";
+      else if (result === "ABANDON") {
+        direction.status = "ABANDONED";
+        direction.recoveryRequired = false;
+        direction.recoveryCompleted = Boolean(direction.recoveryWorkItemId);
+      }
       else if (result === "ATTEMPT_FAILED") {
         direction.failureCount += 1;
-        if (direction.failureCount >= direction.maxFailures && !direction.baseCommit) direction.status = "ABANDONED";
+        if (direction.failureCount >= direction.maxFailures) {
+          if (direction.baseCommit) direction.recoveryRequired = true;
+          else direction.status = "ABANDONED";
+        }
       }
       direction.updatedAt = now();
       await atomicJson(path, direction);
@@ -778,7 +802,12 @@ export class StateStore extends EventEmitter {
     const brief = validateBrief(briefInput);
     invariant(brief.directionId === direction.id, "VALIDATION_FAILED", "Work Item must belong to the selected Direction");
     invariant(direction.status === "ACTIVE", "REVISION_CONFLICT", "Cannot create a Work Item for a closed Direction");
-    invariant(direction.failureCount < direction.maxFailures || brief.role === "MAINTAINER", "REVISION_CONFLICT", "Direction reached its failure limit and only a recovery Work Item is allowed");
+    const recovery = direction.failureCount >= direction.maxFailures;
+    if (recovery) {
+      invariant(direction.baseCommit && direction.recoveryRequired, "REVISION_CONFLICT", "Direction reached its failure limit and has no automatic baseline recovery path");
+      invariant(brief.role === "MAINTAINER", "REVISION_CONFLICT", "Direction reached its failure limit and only one MAINTAINER recovery Work Item is allowed");
+      invariant(!direction.recoveryWorkItemId, "REVISION_CONFLICT", "Direction already has its one recovery Work Item");
+    }
     if (brief.allowManagedProcessStart) invariant(brief.processStartConstraints, "VALIDATION_FAILED", "Managed Process authorization requires processStartConstraints");
     const permissionSnapshotId = ids.permission();
     const permission = this.buildPermissionSnapshot(goal, permissionSnapshotId, brief, await this.approvedGrants(goalId));
@@ -815,6 +844,11 @@ export class StateStore extends EventEmitter {
     for (const child of ["session", "contexts", "artifacts", "checkpoints"]) await ensureDir(join(workDir, child));
     await atomicWrite(join(workDir, "brief.md"), renderBrief(brief));
     await atomicJson(join(workDir, "state.json"), item);
+    if (recovery) {
+      direction.recoveryWorkItemId = id;
+      direction.updatedAt = now();
+      await atomicJson(join(this.goalDir(goalId), "directions", `${direction.id}.json`), direction);
+    }
     await atomicJson(join(this.goalDir(goalId), "permissions", `${permissionSnapshotId}.json`), permission);
     await this.writeIndex("work-items", id, { goalId, path: workDir });
     await this.appendEvent("permission.snapshot_created", { permissionSnapshotId, workItemId: id }, { goalId, workItemId: id });
@@ -917,7 +951,7 @@ export class StateStore extends EventEmitter {
         throw new PiWorkError("CORE_GOAL_REVISION_CHANGED", "Core Goal changed after it was read", { retryable: true });
       }
       const goal = await this.readGoal(goalId, { internal: true });
-      const reviewedWorkItemId = cycle.type === "REVIEW" ? cycle.triggerRefs.find((ref) => ref.startsWith("work_")) ?? goal.currentWorkItemId : null;
+      const reviewedWorkItemId = ["REVIEW", "RECOVERY_REVIEW"].includes(cycle.type) ? cycle.triggerRefs.find((ref) => ref.startsWith("work_")) ?? goal.currentWorkItemId : null;
       invariant(goal.state === "ACTIVE", "REVISION_CONFLICT", "Goal is not ACTIVE");
 
       let direction = null;
@@ -928,6 +962,9 @@ export class StateStore extends EventEmitter {
 
       if (decision.directionUpdate) {
         invariant(direction && decision.directionUpdate.directionId === direction.id, "VALIDATION_FAILED", "Direction update does not target the current Direction");
+        if (reviewedWorkItemId && direction.recoveryWorkItemId === reviewedWorkItemId) {
+          invariant(decision.directionUpdate.result === "ABANDON", "REVISION_CONFLICT", "The baseline recovery Review must close the exhausted Direction as ABANDONED");
+        }
         direction = await this.updateDirection(goalId, direction.id, decision.directionUpdate.result);
         if (["SUCCEEDED", "ABANDONED"].includes(direction.status)) goal.currentDirectionId = null;
       }
@@ -980,7 +1017,7 @@ export class StateStore extends EventEmitter {
       goal.updatedAt = now();
       await atomicJson(join(goalDir, "state.json"), goal);
 
-      if (cycle.type === "REVIEW" && reviewedWorkItemId) {
+      if (["REVIEW", "RECOVERY_REVIEW"].includes(cycle.type) && reviewedWorkItemId) {
         const reviewedId = reviewedWorkItemId;
         if (reviewedId) {
           await this.updateWorkItem(reviewedId, (item) => { if (["HANDOFF_READY", "NEEDS_REVIEW"].includes(item.state)) item.state = "REVIEWED"; });
@@ -1295,6 +1332,7 @@ export class StateStore extends EventEmitter {
 
   async decideApproval(approvalId, input, expectedRevision) {
     object(input, "decision");
+    rejectUnknownKeys(input, ["decision", "comment"], "decision");
     const decision = enumeration(input.decision, ["approve", "deny"], "decision");
     const index = await this.readIndex("approvals", approvalId);
     return DirectoryLock.with(`${index.path}.lock`, async () => {
@@ -1311,7 +1349,7 @@ export class StateStore extends EventEmitter {
         throw new PiWorkError("REVISION_CONFLICT", "Approval has expired");
       }
       approval.status = decision === "approve" ? "APPROVED" : "DENIED";
-      approval.decisionComment = input.comment ?? null;
+      approval.decisionComment = optionalString(input.comment, "decision.comment", { empty: true, max: 2000 });
       approval.decidedAt = now();
       approval.revision += 1;
       if (approval.status === "APPROVED") {
@@ -1380,6 +1418,11 @@ export class StateStore extends EventEmitter {
     return job;
   }
 
+  async listProcesses() {
+    const jobs = await Promise.all((await listDirectories(join(this.paths.process, "jobs"))).map((processId) => this.readProcess(processId)));
+    return jobs.sort((left, right) => String(right.startedAt).localeCompare(String(left.startedAt))).map((job) => this.processSummary(job));
+  }
+
   async systemStatus() {
     const [queue, activeRun, processSlot, goals] = await Promise.all([
       this.readQueue(),
@@ -1392,6 +1435,13 @@ export class StateStore extends EventEmitter {
       agentSlot: activeRun.run ? { occupied: true, role: activeRun.run.role, runId: activeRun.run.id, goalId: activeRun.run.goalId } : { occupied: false, role: null, runId: null, goalId: null },
       processSlot,
       goals: { total: goals.length, active: goals.filter((goal) => goal.state === "ACTIVE").length },
+      runtime: {
+        version: SYSTEM_VERSION,
+        node: process.version,
+        piRequiredVersion: this.config.pi.requiredVersion,
+        sandboxBackend: this.config.sandbox.linuxBackend,
+        browserEnabled: this.config.browser.enabled,
+      },
       now: now(),
     };
   }

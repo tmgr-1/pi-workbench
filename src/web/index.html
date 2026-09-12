@@ -50,6 +50,7 @@
       <section id="view-process" class="view">
         <div class="section-heading"><div><p class="eyebrow">Exactly one slot</p><h1>Managed Process</h1><p>长期进程与 Agent Run 分离，并受 PID/PGID 身份校验和硬超时保护。</p></div><button id="refresh-process" class="quiet">刷新</button></div>
         <article id="process-card" class="detail-panel"></article>
+        <article class="detail-panel history-panel"><h2>进程历史</h2><div id="process-history"></div></article>
       </section>
 
       <section id="view-system" class="view">
@@ -91,8 +92,12 @@
     </form>
   </dialog>
 
+  <dialog id="detail-dialog" class="wide-dialog">
+    <div class="detail-header"><div><p class="eyebrow">Authoritative record</p><h2 id="detail-title">Details</h2></div><button type="button" data-close="detail-dialog" class="quiet">关闭</button></div>
+    <pre id="detail-content" class="markdown-preview detail-content"></pre>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/ui/app.js"></script>
 </body>
 </html>
-

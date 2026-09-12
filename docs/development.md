@@ -1,0 +1,107 @@
+# 开发与测试
+
+## 支持工具链
+
+开发与发布基线记录在 `docs/pi-capabilities.json`：Node 24、npm lockfile、Pi `0.85.1`、bubblewrap、`prlimit` 与可选 Chrome。运行时没有 npm dependencies；Pi 与 TypeBox 是可选 peer dependencies，由目标 Pi 环境提供。
+
+## 初始化
+
+```bash
+npm ci --ignore-scripts --no-audit --no-fund
+```
+
+不要在开发中把真实 HOME、Pi profile 或生产工作区放进测试配置。fixture 和 E2E 都应使用临时绝对路径。
+
+## 检查命令
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run package:check
+npm run sbom
+```
+
+完整本地门禁：
+
+```bash
+npm run check
+```
+
+测试使用 Node 内置 test runner。若在另一个强沙箱中运行、Node 无法为每个 test file 再派生 runner，可仅用于诊断地执行：
+
+```bash
+node --test --test-isolation=none test/unit/*.test.js
+node --test --test-isolation=none test/integration/*.test.js
+```
+
+发布判定仍以正常 `npm run check` 和真实主机 E2E 为准。
+
+## 真实 E2E
+
+```bash
+npm run test:e2e
+```
+
+测试锁定当前探针发现的 Pi executable，并创建隔离的：
+
+- `HOME`；
+- `PI_CODING_AGENT_DIR`；
+- npm prefix；
+- config/data/state/cache/workspace；
+- Controller port 与 Chrome profile。
+
+覆盖安装器、普通 Pi 不受影响、真实 Pi RPC/Extension、Goal Design → Plan → Worker → Handoff → Review、唯一 Agent slot、真实 bubblewrap 挂载与子进程清理、Managed Process 日志/停止、DNS 固定 web fetch、Chrome/CDP/egress proxy、Approval、卸载和逐字节 profile 复原。测试开始与结束都核验实际 `~/.pi/agent` hash，且 `finally` 中执行清理。
+
+E2E 会派生真实进程、打开 loopback 端口并启动 Chrome，应在受控开发主机运行。不要设置测试路径为真实配置目录。
+
+## 构建和包内容
+
+`npm run build` 清空并重建 `dist/`，复制 Web UI 与运行时 OpenAPI，并写入 `dist/build-info.json`。`npm pack --dry-run` 用于审查发布文件；测试、临时目录、浏览器 profile、Session 和凭据不在 package `files` 中。
+
+`design/` 是输入基线，不是运行时契约。修改设计文档后必须重新生成并核验 `design/MANIFEST.sha256`；实现变化应更新根目录 `openapi/`、`docs/`、示例和测试。
+
+## 架构入口
+
+| 模块 | 责任 |
+|---|---|
+| `src/app.js` | 组件装配、服务锁与生命周期 |
+| `src/store/state-store.js` | 实体、原子状态、事件、revision 与恢复 |
+| `src/scheduler/scheduler.js` | 唯一 Agent Run 与 Supervisor/Worker 串行闭环 |
+| `src/pi/` | 精确 Pi RPC/Session adapter |
+| `extensions/index.ts` | 角色工具、system prompt 与 context hook |
+| `src/context/` | 常驻投影、对象化、分块和 pin |
+| `src/permissions/` | 路径、命令、网络与 Approval 决策 |
+| `src/sandbox/` | bubblewrap、resource limit 与进程组 |
+| `src/browser/` | Chrome CDP、隔离 profile 和 egress proxy |
+| `src/process/` | 唯一长期 Process Slot |
+| `src/controller/` | loopback HTTP、SSE、认证与静态 UI |
+| `src/tools/` | 受控文件/Shell/Web/Browser/Process 工具 |
+
+## 设计不变量
+
+代码变更不得放宽以下常量：
+
+- `maxActiveAgentRuns = 1`、`maxActiveWorkers = 1`；
+- Supervisor 每 Cycle 最多一个 Work Item；
+- Worker 不得派生 agent；
+- Core Goal 只由用户保存/激活；
+- `sandbox.failOpen = false`；
+- 原始 Shell/Managed Process 不获得不受控网络；
+- Approval 不重放原操作；
+- Managed Process Slot 只有一个；
+- purge 只针对有 ownership marker 的精确非广泛路径。
+
+任何涉及权限、安装、卸载、PID、路径或网络的改动，都应补充负向测试和真实 E2E 证据。
+
+## Git 工作流
+
+使用小而可复核的提交：设计基线、功能、加固、文档/发布分别提交。不要提交 `dist/`、测试临时状态、真实 token 或用户 profile。提交前：
+
+```bash
+git status --short
+npm run check
+npm run package:check
+git diff --check
+```

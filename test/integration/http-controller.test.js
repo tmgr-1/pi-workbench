@@ -32,7 +32,7 @@ test("HTTP API authenticates, applies idempotency, ETags, controls, and static C
   const store = await new StateStore(fx.config).initialize();
   const scheduler = { async stop() {}, async abortGoal() { return true; } };
   const processManager = {
-    async initialize() {}, async close() {}, async log() { return {}; }, async start() { return {}; }, async stop() { return {}; }, async get() { return {}; },
+    async initialize() {}, async close() {}, async log() { return {}; }, async start() { return {}; }, async stop() { return {}; }, async get() { return {}; }, async list() { return { items: [] }; },
   };
   const controller = new HttpController(fx.config, { store, scheduler, processManager, agentTools: { async execute() { return {}; } }, contextManager: {} });
   const token = await store.token();
@@ -55,6 +55,12 @@ test("HTTP API authenticates, applies idempotency, ETags, controls, and static C
   const getGoal = await invoke(controller, "GET", `/api/v1/goals/${goal.id}`, { headers });
   assert.match(getGoal.getHeader("etag"), /^"\d+"$/);
   assert.equal(getGoal.json().state, "ACTIVE");
+  assert.deepEqual((await invoke(controller, "GET", `/api/v1/goals/${goal.id}/messages`, { headers })).json(), { items: [] });
+  assert.ok(Array.isArray((await invoke(controller, "GET", `/api/v1/goals/${goal.id}/cycles`, { headers })).json().items));
+  assert.deepEqual((await invoke(controller, "GET", "/api/v1/process/jobs", { headers })).json(), { items: [] });
+  const openapi = await invoke(controller, "GET", "/api/v1/openapi.yaml");
+  assert.equal(openapi.statusCode, 200);
+  assert.match(Buffer.concat(openapi.chunks).toString("utf8"), /version: 0\.3\.0/);
   const ui = await invoke(controller, "GET", "/");
   assert.equal(ui.statusCode, 200);
   assert.match(ui.getHeader("content-security-policy"), /script-src 'self'/);

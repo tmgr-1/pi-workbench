@@ -32,9 +32,12 @@ test("Managed Process enforces one slot, captures logs, and terminates its PGID"
   const context = { role: "WORKER", goalId: goal.id, workItemId: null, runId: "run_00000000000000ABCD", permission };
   const first = await manager.start({ argv: ["/bin/sh", "-c", "printf ready; sleep 5"], cwd: fx.workspace, purpose: "hold slot", hardTimeoutSeconds: 10, environment: {} }, context);
   assert.equal(first.state, "RUNNING");
+  const runningSlot = await store.processSlot();
+  await assert.rejects(manager.stop("stale UI request", { actor: "USER", expectedRevision: runningSlot.revision - 1 }), { code: "REVISION_CONFLICT" });
   await assert.rejects(manager.start({ argv: ["/bin/true"], cwd: fx.workspace, purpose: "second", hardTimeoutSeconds: 2, environment: {} }, context), { code: "PROCESS_SLOT_OCCUPIED" });
+  assert.equal((await manager.list()).items[0].id, first.id);
   await waitUntil(async () => (await manager.log({ processId: first.id })).content.includes("ready"));
-  const stopped = await manager.stop("test cleanup", { actor: "SUPERVISOR", goalId: goal.id });
+  const stopped = await manager.stop("test cleanup", { actor: "SUPERVISOR", goalId: goal.id, expectedRevision: runningSlot.revision });
   assert.equal(stopped.state, "STOPPED");
   assert.equal((await store.processSlot()).occupied, false);
 });

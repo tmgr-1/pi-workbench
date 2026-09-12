@@ -67,8 +67,8 @@ async function connect() {
   }
 }
 
-async function mutate(path, body) {
-  const value = await api(path, { method: "POST", body });
+async function mutate(path, body, headers = {}) {
+  const value = await api(path, { method: "POST", body, headers });
   toast("操作已持久化");
   return value;
 }
@@ -117,14 +117,59 @@ function recordTable(headers, rows) {
   return table;
 }
 
+function showDetails(title, content) {
+  $("#detail-title").textContent = title;
+  $("#detail-content").textContent = content;
+  $("#detail-dialog").showModal();
+}
+
+async function showCoreRevision(goalId, revision, editable = false) {
+  const value = await api(`/api/v1/goals/${goalId}/core-goal/revisions/${revision}`);
+  if (editable) {
+    const form = $("#core-form");
+    form.elements.goalId.value = goalId;
+    form.elements.markdown.value = value.markdown;
+    form.elements.source.value = "USER_EDITED";
+    $("#core-dialog").showModal();
+  } else showDetails(`Core Goal revision ${revision}`, value.markdown);
+}
+
+async function showWorkItem(workItemId) {
+  const item = await api(`/api/v1/work-items/${workItemId}`);
+  const [handoff, contexts] = await Promise.all([
+    api(`/api/v1/work-items/${workItemId}/handoff`).catch((error) => error.code === "HANDOFF_NOT_READY" ? null : Promise.reject(error)),
+    api(`/api/v1/goals/${item.goalId}/contexts`),
+  ]);
+  const related = contexts.items.filter((context) => context.workItemId === workItemId);
+  const lines = [
+    `ID: ${item.id}`,
+    `Role: ${item.role}`,
+    `State: ${item.state}`,
+    `Session: ${item.sessionId}`,
+    `Permission snapshot: ${item.permissionSnapshotId}`,
+    `Budget: ${JSON.stringify(item.budget)}`,
+    "",
+    "BRIEF",
+    JSON.stringify(item.brief, null, 2),
+    "",
+    "HANDOFF",
+    handoff ? JSON.stringify(handoff, null, 2) : "尚未发布。",
+    "",
+    "CONTEXT REFS",
+    related.length ? related.map((context) => `${context.id} [${context.kind}] ${context.title}\n${context.summary}\nsha256=${context.sha256}`).join("\n\n") : "无。",
+  ];
+  showDetails(`Work Item ${workItemId}`, lines.join("\n"));
+}
+
 async function renderGoal(goalId) {
-  const [goal, revisions, directions, workItems, cycles, messages] = await Promise.all([
+  const [goal, revisions, directions, workItems, cycles, messages, contexts] = await Promise.all([
     api(`/api/v1/goals/${goalId}`),
     api(`/api/v1/goals/${goalId}/core-goal/revisions`),
     api(`/api/v1/goals/${goalId}/directions`),
     api(`/api/v1/goals/${goalId}/work-items`),
     api(`/api/v1/goals/${goalId}/cycles?type=GOAL_DESIGN`),
     api(`/api/v1/goals/${goalId}/messages`),
+    api(`/api/v1/goals/${goalId}/contexts`),
   ]);
   const panel = $("#goal-detail");
   panel.replaceChildren();
@@ -144,14 +189,32 @@ async function renderGoal(goalId) {
   const coreButton = element("button", { text: "保存 Core Goal" });
   coreButton.addEventListener("click", () => openCoreEditor());
   buttons.append(coreButton);
-  const actions = goal.state === "PAUSED" ? ["resume"] : goal.state === "ABANDONED" ? [] : ["pause", "abort", "abandon"];
+  const actionsByState = {
+    DESIGNING: ["abandon"],
+    ACTIVE: ["pause", "abort", "abandon"],
+    WAITING_HUMAN: ["resume", "pause", "abort", "abandon"],
+    PAUSED: ["resume", "abort", "abandon"],
+    DORMANT: ["reopen", "abandon"],
+    SATISFIED: ["reopen", "abandon"],
+    NEEDS_REVIEW: ["reopen", "pause", "abandon"],
+    ABANDONED: [],
+  };
+  const actions = actionsByState[goal.state] ?? [];
   for (const action of actions) {
     const button = element("button", { text: action, class: action === "abandon" ? "danger" : "quiet" });
-    button.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/control`, { action, reason: "Web UI control" }); await loadGoals(); });
+    button.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/control`, { action, reason: "Web UI control" }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); });
     buttons.append(button);
   }
   panel.append(buttons);
   panel.append(element("div", { class: "markdown-preview", text: `Initial prompt\n\n${goal.initialPrompt}\n\nBackground\n\n${goal.background || "—"}\n\nWorkspace\n\n${goal.workspacePath}` }));
+
+  if (goal.latestGoalStateRevision) {
+    const goalState = await api(`/api/v1/goals/${goal.id}/goal-state`);
+    const stateSection = element("section", { class: "subsection" });
+    stateSection.append(element("div", { class: "subhead" }, [element("h2", { text: "Goal State" }), element("span", { text: `revision ${goalState.revision}` })]));
+    stateSection.append(element("pre", { class: "markdown-preview", text: goalState.markdown }));
+    panel.append(stateSection);
+  }
 
   if (goal.state === "DESIGNING") {
     const design = element("section", { class: "subsection design-box" });
@@ -179,12 +242,39 @@ async function renderGoal(goalId) {
     panel.append(design);
   }
 
+  if (goal.state !== "DESIGNING" && !["SATISFIED", "ABANDONED"].includes(goal.state)) {
+    const steer = element("section", { class: "subsection design-box" });
+    steer.append(element("h2", { text: goal.activeWorkItemId ? "Steer 当前 Worker" : "给 Supervisor 留言" }));
+    const form = element("form", { class: "inline-form" });
+    const input = element("textarea", { rows: 3, placeholder: "说明行为变更、约束或需要复核的事项", required: true });
+    const button = element("button", { class: "quiet", text: "持久化并投递" });
+    form.append(input, button);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      await mutate(`/api/v1/goals/${goal.id}/messages`, { type: goal.activeWorkItemId ? "STEER_CURRENT" : "GOAL_FEEDBACK", content: input.value, targetWorkItemId: goal.activeWorkItemId });
+      input.value = "";
+      await renderGoal(goal.id);
+    });
+    steer.append(form);
+    panel.append(steer);
+  }
+
   const core = element("section", { class: "subsection" });
   core.append(element("div", { class: "subhead" }, [element("h2", { text: "Core Goal revisions" }), element("span", { text: `active: ${goal.activeCoreGoalRevision ?? "none"}` })]));
   core.append(recordTable(["Revision", "Source", "SHA-256", "Action"], revisions.items.map((revision) => {
-    const action = revision.active ? badge("ACTIVE") : element("button", { text: "激活", class: "quiet" });
-    if (!revision.active) action.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision.revision}/activate`, { expectedSha256: revision.sha256 }); await loadGoals(); });
-    return [String(revision.revision), revision.source, code(revision.sha256), action];
+    const actions = element("div", { class: "table-actions" });
+    const view = element("button", { text: "查看", class: "quiet compact" });
+    view.addEventListener("click", () => showCoreRevision(goal.id, revision.revision));
+    const edit = element("button", { text: "基于此版编辑", class: "quiet compact" });
+    edit.addEventListener("click", () => showCoreRevision(goal.id, revision.revision, true));
+    actions.append(view, edit);
+    if (revision.active) actions.append(badge("ACTIVE"));
+    else {
+      const activate = element("button", { text: "激活", class: "compact" });
+      activate.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision.revision}/activate`, { expectedSha256: revision.sha256 }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); });
+      actions.append(activate);
+    }
+    return [String(revision.revision), revision.source, code(revision.sha256), actions];
   })));
   panel.append(core);
 
@@ -195,8 +285,29 @@ async function renderGoal(goalId) {
 
   const workSection = element("section", { class: "subsection" });
   workSection.append(element("h2", { text: "Work Items" }));
-  workSection.append(recordTable(["Role", "State", "Purpose", "ID"], workItems.items.map((item) => [item.role, badge(item.state), item.purpose, code(item.id)])));
+  workSection.append(recordTable(["Role", "State", "Purpose", "Details"], workItems.items.map((item) => {
+    const details = element("button", { class: "quiet compact", text: item.id });
+    details.addEventListener("click", () => showWorkItem(item.id));
+    return [item.role, badge(item.state), item.purpose, details];
+  })));
   panel.append(workSection);
+
+  const contextSection = element("section", { class: "subsection" });
+  contextSection.append(element("h2", { text: `Context Refs (${contexts.items.length})` }));
+  contextSection.append(recordTable(["Kind", "Title / summary", "Bytes", "ID"], contexts.items.map((context) => {
+    const open = element("button", { class: "quiet compact", text: context.id });
+    open.addEventListener("click", async () => {
+      const body = await api(`/api/v1/contexts/${context.id}/content?maxBytes=131072`);
+      showDetails(`${context.title} · ${context.id}`, `${context.summary}\nsha256=${context.sha256}\n\n${body.content}${body.truncated ? `\n\n[truncated; nextOffset=${body.nextOffset}]` : ""}`);
+    });
+    return [context.kind, `${context.title}\n${context.summary}`, String(context.byteLength), open];
+  })));
+  panel.append(contextSection);
+
+  const messageSection = element("section", { class: "subsection" });
+  messageSection.append(element("h2", { text: `User messages (${messages.items.length})` }));
+  messageSection.append(recordTable(["Type", "State", "Content", "Created"], messages.items.slice(-10).reverse().map((message) => [message.type, badge(message.state), message.content, new Date(message.createdAt).toLocaleString()])));
+  panel.append(messageSection);
 }
 
 async function loadApprovals() {
@@ -215,7 +326,7 @@ async function loadApprovals() {
       const actions = element("div", { class: "button-row" });
       for (const decision of ["approve", "deny"]) {
         const button = element("button", { text: decision === "approve" ? "批准后续快照" : "拒绝", class: decision === "deny" ? "danger" : "primary" });
-        button.addEventListener("click", async () => { await mutate(`/api/v1/approvals/${approval.id}/decision`, { decision, comment: "Web UI decision" }); await loadApprovals(); });
+        button.addEventListener("click", async () => { await mutate(`/api/v1/approvals/${approval.id}/decision`, { decision, comment: "Web UI decision" }, { "if-match": `\"${approval.revision}\"` }); await loadApprovals(); });
         actions.append(button);
       }
       card.append(actions);
@@ -225,18 +336,27 @@ async function loadApprovals() {
 }
 
 async function loadProcess() {
-  const slot = await api("/api/v1/process");
+  const [slot, history] = await Promise.all([api("/api/v1/process"), api("/api/v1/process/jobs")]);
   const card = $("#process-card");
   card.replaceChildren();
-  if (!slot.occupied) { card.append(element("div", { class: "empty-state", text: "Managed Process Slot 当前为空。" })); return; }
-  card.append(element("div", { class: "detail-header" }, [element("div", {}, [element("h2", { text: slot.job.purpose }), code(slot.job.id)]), badge(slot.job.state)]));
-  card.append(element("pre", { class: "markdown-preview", text: JSON.stringify(slot.job, null, 2) }));
-  const actions = element("div", { class: "button-row" });
-  const log = element("button", { text: "读取日志" });
-  log.addEventListener("click", async () => { const value = await api("/api/v1/process/log?tailLines=300"); card.append(element("pre", { class: "markdown-preview", text: value.content || "(empty)" })); });
-  const stop = element("button", { text: "停止进程组", class: "danger" });
-  stop.addEventListener("click", async () => { await mutate("/api/v1/process/stop", { reason: "Stopped from Web UI" }); await loadProcess(); });
-  actions.append(log, stop); card.append(actions);
+  if (!slot.occupied) card.append(element("div", { class: "empty-state", text: "Managed Process Slot 当前为空。" }));
+  else {
+    card.append(element("div", { class: "detail-header" }, [element("div", {}, [element("h2", { text: slot.job.purpose }), code(slot.job.id)]), badge(slot.job.state)]));
+    card.append(element("pre", { class: "markdown-preview", text: JSON.stringify(slot.job, null, 2) }));
+    const actions = element("div", { class: "button-row" });
+    const log = element("button", { text: "读取日志" });
+    log.addEventListener("click", async () => { const value = await api("/api/v1/process/log?tailLines=300"); showDetails(`${slot.job.id} stdout`, value.content || "(empty)"); });
+    const stop = element("button", { text: "停止进程组", class: "danger" });
+    stop.addEventListener("click", async () => { await mutate("/api/v1/process/stop", { reason: "Stopped from Web UI" }, { "if-match": `\"${slot.revision}\"` }); await loadProcess(); });
+    actions.append(log, stop); card.append(actions);
+  }
+  const historyTarget = $("#process-history");
+  historyTarget.replaceChildren();
+  historyTarget.append(recordTable(["State", "Purpose", "Runtime", "ID"], history.items.map((job) => {
+    const details = element("button", { class: "quiet compact", text: job.id });
+    details.addEventListener("click", async () => showDetails(`Managed Process ${job.id}`, JSON.stringify(await api(`/api/v1/process/jobs/${job.id}`), null, 2)));
+    return [badge(job.state), job.purpose, `${job.runtimeSeconds}s`, details];
+  })));
 }
 
 async function refreshSystem() {
@@ -248,6 +368,10 @@ async function refreshSystem() {
     ["Process slot", status.processSlot.occupied ? status.processSlot.job.state : "FREE"],
     ["Queued Goals", status.scheduler.queuedGoalCount],
     ["Active Goals", `${status.goals.active}/${status.goals.total}`],
+    ["Workbench", status.runtime.version],
+    ["Pi contract", status.runtime.piRequiredVersion],
+    ["Sandbox", status.runtime.sandboxBackend],
+    ["Browser", status.runtime.browserEnabled ? "ENABLED" : "DISABLED"],
   ];
   for (const [label, value] of metrics) grid.append(element("article", { class: "metric" }, [element("small", { text: label }), element("strong", { text: String(value) })]));
 }

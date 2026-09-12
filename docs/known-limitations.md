@@ -1,0 +1,24 @@
+# 已知限制（0.3）
+
+以下是明确的 0.3 边界，不应被解释为隐式能力：
+
+- 只支持 Linux 单用户、单 Controller；不是多租户、远程或团队控制面。
+- 只验证 Pi `0.85.1` 和 Node 24；不自动升级 Pi，也没有就地 `pi-work upgrade`。
+- 默认没有 systemd user unit、开机自启、托盘程序或自动打开浏览器；`pi-work open` 只打印 URL。
+- Web UI 提供运行时 OpenAPI 下载，不内嵌第三方 Swagger UI bundle，以保持离线且无前端供应链依赖。
+- 没有日报、诊断包导出、Goal 导出/导入或自动一致性备份命令。
+- 文件存储设计用于单机；不支持 NFS/分布式锁、数据库复制或并发多进程写者。
+- 原始 Shell 与 Managed Process 始终无网络。配置中的 raw shell hostname allowlist 不会打开网络；只支持 brokered `web-cli-fetch/search` 和 browser egress。
+- `web-cli-search` 不是内建搜索供应商客户端，需要 Brief 给出允许的 HTTP(S) endpoint；结果按不可信网页处理。
+- 浏览器 0.3 支持导航、结构、截图、受控 CSS selector 点击和输入请求；不提供任意 JavaScript 执行、任意下载、文件上传、键盘宏、滚动脚本或复用用户浏览器登录 profile。
+- 高风险浏览器动作的 Approval 只授权未来的新 Run；UI 不提供“现在继续刚才点击”。
+- Managed Process 只有一个、只读工作区、一个 artifact 目录；没有队列、抢占、cgroup 总量核算或 `NEEDS_REVIEW` 强制释放命令。
+- Direction 达到失败上限后只允许 MAINTAINER 恢复 Work Item（若可恢复）；0.3 不自动执行 Git rollback，也不替用户删除未提交改动。
+- 状态 schema 没有通用迁移框架。跨版本恢复前必须按发布说明备份并迁移。
+- Context 搜索是本地有界文本匹配，不是向量数据库；二进制 Context 只显示元数据。
+- Controller 的文件工具有 canonicalization、`O_NOFOLLOW` 和原子父目录复核，但同 Unix 用户下的恶意并发进程仍可能制造残余 TOCTOU；受控 Shell 的真实 OS 边界来自 bubblewrap。
+- 资源限制使用 `prlimit` 和 namespace，不等同于完整 cgroup 隔离；内核 OOM 与主机磁盘耗尽仍需运维监控。
+- Doctor 的 Core Goal gate 检查包含源码契约检查；它不是形式化验证。
+- 项目当前 `UNLICENSED`，未提供再分发许可。
+
+这些限制中的增强项不应通过放宽 fail-closed 策略实现。尤其不能为了 raw network、浏览器便利或恢复便利跳过 Approval、DNS/地址检查、PID 身份核验或 ownership marker。

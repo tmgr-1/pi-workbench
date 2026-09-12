@@ -7,8 +7,34 @@ import { PiWorkError, invariant } from "./errors.js";
 const PROJECT_ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..");
 const DEFAULT_PATH = resolve(PROJECT_ROOT, "config/default.yaml");
 
+const CONFIG_SHAPE = Object.freeze({
+  schemaVersion: null,
+  service: { host: null, port: null, tokenFile: null, requestBodyMaxBytes: null, userProcessStartEnabled: null },
+  paths: { dataDir: null, stateDir: null, cacheDir: null, workspaceRoot: null },
+  pi: { executable: null, requiredVersion: null, packageName: null, autoCompaction: null, runMode: null, stopGraceMs: null, model: null, provider: null, thinking: null, extraExtensions: null },
+  scheduler: { executionMode: null, maxActiveAgentRuns: null, maxActiveWorkers: null, allowWorkerSpawnSubagent: null, maxConsecutiveGoalRuns: null, heartbeatIntervalMs: null, leaseTimeoutMs: null, pollIntervalMs: null, maxRecoveryAttemptsPerRun: null },
+  supervisor: { autoPlan: null, maxWorkItemsPerDecision: null, maxAutoCyclesPerGoal: null, maxAutoCyclesPerDay: null, requireUserConfirmationForSatisfied: null, requireCoreGoalReadEveryCycle: null },
+  direction: { maxFailures: null },
+  worker: { defaultRole: null, defaultBudget: { tokenLimit: null, timeLimitSeconds: null, maxTurns: null, maxToolCalls: null }, requireHandoff: null, checkpointAfterToolCalls: null },
+  context: { disablePiAutomaticCompaction: null, hardInputBudgetTokens: null, reserveOutputTokens: null, objectizeToolOutputAfterBytes: null, contextOpenMaxBytes: null, contextOpenChunkMaxBytes: null, retryOnContextOverflow: null },
+  permissions: { defaultDecision: null, askForUnknownPaths: null, environmentAllowlist: null, hardDeniedPaths: null, hardDeniedCommands: null, approvals: { defaultTtlMinutes: null, allowPermanentGlobalGrant: null, deduplicateEquivalentRequests: null } },
+  sandbox: { requiredForUnattendedRuns: null, linuxBackend: null, failOpen: null, network: { mode: null, shellAllowedDomains: null }, limits: { commandTimeoutMs: null, maxProcesses: null, maxMemoryMb: null } },
+  managedProcess: { enabled: null, maxActive: null, defaultHardTimeoutSeconds: null, maxHardTimeoutSeconds: null, stopGraceSeconds: null, heartbeatIntervalMs: null, maxLogBytesPerStream: null, maxLogReadBytes: null, maxArtifactBytes: null, workspaceAccess: null, limits: { maxProcesses: null, maxMemoryMb: null } },
+  browser: { enabled: null, executable: null, profileRoot: null, inheritDefaultUserProfile: null, allowPublicReadNavigation: null, allowedDomains: null, requireApprovalFor: null },
+  logging: { level: null, redactSecrets: null, maxFileMb: null, keepFiles: null },
+  meta: { projectRoot: null, configPath: null },
+});
+
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function rejectUnknownKeys(value, shape, path = "config") {
+  invariant(isPlainObject(value), "VALIDATION_FAILED", `${path} must be a mapping`);
+  for (const key of Object.keys(value)) {
+    invariant(Object.prototype.hasOwnProperty.call(shape, key), "VALIDATION_FAILED", `Unknown configuration key: ${path}.${key}`);
+    if (shape[key] !== null) rejectUnknownKeys(value[key], shape[key], `${path}.${key}`);
+  }
 }
 
 export function deepMerge(base, override) {
@@ -224,6 +250,7 @@ export function validateConfig(config) {
     for (const item of value) invariant(typeof item === "string" && item.length > 0 && item.length <= maximum && !/[\0\r\n]/.test(item), "VALIDATION_FAILED", `${name} contains an invalid value`);
   };
   const domain = (value, name) => invariant(typeof value === "string" && value.length <= 253 && (isIP(value) > 0 || /^[a-z0-9.-]+$/i.test(value) && !value.includes("..") && !value.startsWith(".") && !value.endsWith(".")), "VALIDATION_FAILED", `${name} must contain exact hostnames or IP addresses without wildcards`);
+  rejectUnknownKeys(config, CONFIG_SHAPE);
   invariant(config.schemaVersion === 3, "VALIDATION_FAILED", "schemaVersion must be 3");
   invariant(config.service.host === "127.0.0.1" || config.service.host === "::1", "VALIDATION_FAILED", "service.host must be a loopback address");
   integer(config.service.port, "service.port", 1, 65535);
@@ -320,7 +347,9 @@ export async function loadConfig(options = {}) {
   if (environment.PI_WORK_TOKEN_FILE) config.service.tokenFile = resolve(environment.PI_WORK_TOKEN_FILE);
   if (environment.PI_WORK_PORT) config.service.port = Number(environment.PI_WORK_PORT);
   if (environment.PI_WORK_PI_EXECUTABLE) config.pi.executable = environment.PI_WORK_PI_EXECUTABLE;
-  if (!Object.prototype.hasOwnProperty.call(user?.browser ?? {}, "profileRoot") && (environment.PI_WORK_DATA_DIR || Object.prototype.hasOwnProperty.call(user?.paths ?? {}, "dataDir"))) {
+  // PI_WORK_DATA_DIR is a deployment override, so its owned browser profile must
+  // move with it even when the installed config is a verbatim copy of defaults.
+  if (environment.PI_WORK_DATA_DIR || !Object.prototype.hasOwnProperty.call(user?.browser ?? {}, "profileRoot") && Object.prototype.hasOwnProperty.call(user?.paths ?? {}, "dataDir")) {
     config.browser.profileRoot = resolve(config.paths.dataDir, "browser-profiles");
   }
   config.meta = {

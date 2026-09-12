@@ -85,7 +85,7 @@ Hard protocol:
       if (goalState) lines.push("\nLatest Goal State:\n", goalState.markdown);
       if (goal.currentDirectionId) {
         const direction = await this.store.readDirection(goal.id, goal.currentDirectionId).catch(() => null);
-        if (direction) lines.push(`\nCurrent Direction: ${direction.id}; ${direction.intent}; status=${direction.status}; failures=${direction.failureCount}/${direction.maxFailures}; baseCommit=${direction.baseCommit ?? "none"}`);
+        if (direction) lines.push(`\nCurrent Direction: ${direction.id}; ${direction.intent}; status=${direction.status}; failures=${direction.failureCount}/${direction.maxFailures}; baseCommit=${direction.baseCommit ?? "none"}; recoveryRequired=${direction.recoveryRequired ?? false}; recoveryWorkItemId=${direction.recoveryWorkItemId ?? "none"}`);
       }
       if (context.workItemId) {
         const item = await this.store.readWorkItem(context.workItemId).catch(() => null);
@@ -95,14 +95,16 @@ Hard protocol:
           if (handoff) lines.push(`Handoff: outcome=${handoff.outcome}; ${handoff.progressSummary}; evidence=${handoff.evidenceRefs.join(", ") || "none"}`);
         }
       }
-      const messages = await this.store.listMessages(goal.id, "PENDING");
-      if (messages.length) lines.push("\nPending user messages:", ...messages.map((message) => `- ${message.id} [${message.type}]: ${message.content}`));
+      const messages = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED");
+      if (messages.length) lines.push("\nUnprocessed user messages:", ...messages.map((message) => `- ${message.id} [${message.type}/${message.state}]: ${message.content}`));
     } else {
       const item = await this.store.readWorkItem(context.workItemId);
       lines.push(`Work Item: ${item.id}; Direction: ${item.directionId}; role=${item.role}`);
       lines.push("\nBrief (authoritative for this Run):\n", JSON.stringify(item.brief, null, 2));
       if (goalState) lines.push(`\nTask-related Goal State summary (revision ${goalState.revision}):\n${goalState.markdown.slice(0, 16000)}`);
       lines.push(`\nPermission snapshot: ${item.permissionSnapshotId}; workspace=${context.permission.workspace}; writable=${context.permission.writableRoots.join(", ") || "none"}; network=${context.permission.network.mode}; managedProcessStart=${context.permission.allowManagedProcessStart}`);
+      const steers = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED" && message.type === "STEER_CURRENT" && message.targetWorkItemId === item.id);
+      if (steers.length) lines.push("\nUser steering for this Work Item:", ...steers.map((message) => `- ${message.id} [${message.state}]: ${message.content}`));
     }
     if (approvals.length) lines.push("\nPending approvals (these actions have NOT executed):", ...approvals.map((approval) => `- ${approval.id}: ${approval.type} ${JSON.stringify(approval.requestedScope)}`), "Continue useful work that does not depend on them.");
     lines.push(`\nManaged Process: ${processSlot.occupied ? `${processSlot.job.id} ${processSlot.job.state}, purpose=${processSlot.job.purpose}, runtime=${processSlot.job.runtimeSeconds}s` : "slot empty"}`);
