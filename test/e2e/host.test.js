@@ -1,0 +1,260 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer } from "node:http";
+import { access, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { loadConfig } from "../../src/core/config.js";
+import { StateStore } from "../../src/store/state-store.js";
+import { SandboxAdapter } from "../../src/sandbox/sandbox-adapter.js";
+import { BrowserAdapter } from "../../src/browser/browser-adapter.js";
+import { RpcClient } from "../../src/pi/rpc-client.js";
+
+const execFileAsync = promisify(execFile);
+const projectRoot = resolve(dirname(new URL(import.meta.url).pathname), "../..");
+
+async function findPi() {
+  const candidates = [
+    process.env.PI_WORK_TEST_PI,
+    "/home/hyh214/.nvm/versions/node/v24.19.0/bin/pi",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try { await access(candidate, constants.X_OK); return candidate; } catch {}
+  }
+  const { stdout } = await execFileAsync("which", ["pi"]);
+  return stdout.trim();
+}
+
+async function treeDigest(root) {
+  const hash = createHash("sha256");
+  async function visit(path, relative = "") {
+    let entries;
+    try { entries = await readdir(path, { withFileTypes: true }); } catch (error) { if (error.code === "ENOENT") { hash.update("<absent>"); return; } throw error; }
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      const child = join(path, entry.name); const name = relative ? `${relative}/${entry.name}` : entry.name;
+      hash.update(`${entry.isDirectory() ? "d" : entry.isSymbolicLink() ? "l" : "f"}:${name}\0`);
+      if (entry.isDirectory()) await visit(child, name);
+      else if (entry.isSymbolicLink()) hash.update(await readlink(child));
+      else hash.update(await readFile(child));
+    }
+  }
+  await visit(root);
+  return hash.digest("hex");
+}
+
+async function treeListing(root) {
+  const result = [];
+  async function visit(path, relative = "") {
+    let entries;
+    try { entries = await readdir(path, { withFileTypes: true }); } catch (error) { if (error.code === "ENOENT") return; throw error; }
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      const child = join(path, entry.name); const name = relative ? `${relative}/${entry.name}` : entry.name;
+      result.push(`${entry.isDirectory() ? "d" : entry.isSymbolicLink() ? "l" : "f"} ${name}`);
+      if (entry.isDirectory()) await visit(child, name);
+    }
+  }
+  await visit(root);
+  return result;
+}
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolvePromise, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolvePromise));
+  const port = server.address().port;
+  await new Promise((resolvePromise) => server.close(resolvePromise));
+  return port;
+}
+
+async function waitUntil(callback, options = {}) {
+  const deadline = Date.now() + (options.timeoutMs ?? 20000);
+  let lastError;
+  while (Date.now() < deadline) {
+    try { const value = await callback(); if (value) return value; } catch (error) { lastError = error; }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, options.intervalMs ?? 50));
+  }
+  throw lastError ?? new Error(options.message ?? "condition timed out");
+}
+
+async function stopChild(child) {
+  if (!child || child.exitCode !== null) return;
+  try { child.kill("SIGTERM"); } catch {}
+  await Promise.race([
+    new Promise((resolvePromise) => child.once("exit", resolvePromise)),
+    new Promise((resolvePromise) => setTimeout(resolvePromise, 5000)),
+  ]);
+  if (child.exitCode === null) { try { child.kill("SIGKILL"); } catch {} }
+}
+
+test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slot, and exact uninstall", { timeout: 120000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-workbench-host-e2e-"));
+  const piExecutable = await findPi();
+  const originalPiDirectory = join(process.env.HOME, ".pi", "agent");
+  const originalPiDigest = await treeDigest(originalPiDirectory);
+  const piAgentDir = join(root, "pi-agent");
+  const prefix = join(root, "prefix");
+  const dataDir = join(root, "data");
+  const stateDir = join(root, "state");
+  const cacheDir = join(root, "cache");
+  const workspaceRoot = join(root, "workspaces");
+  const workspace = join(workspaceRoot, "goal-workspace");
+  const configPath = join(root, "config", "config.yaml");
+  const tokenFile = join(root, "config", "api-token");
+  const mockProvider = join(projectRoot, "test", "fixtures", "mock-provider.ts");
+  let service = null;
+  let installed = false;
+  let serviceOutput = "";
+
+  await mkdir(piAgentDir, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  const cleanSettings = '{\n  "lastChangelogVersion": "0.85.1"\n}\n';
+  await writeFile(join(piAgentDir, "settings.json"), cleanSettings, { mode: 0o600 });
+  const cleanPiDigest = await treeDigest(piAgentDir);
+  const environment = {
+    ...process.env,
+    HOME: root,
+    PI_CODING_AGENT_DIR: piAgentDir,
+    PI_WORK_PREFIX: prefix,
+    PI_WORK_CONFIG: configPath,
+    PI_WORK_DATA_DIR: dataDir,
+    PI_WORK_STATE_DIR: stateDir,
+    PI_WORK_CACHE_DIR: cacheDir,
+    PI_WORK_WORKSPACE_ROOT: workspaceRoot,
+    PI_WORK_TOKEN_FILE: tokenFile,
+    PI_WORK_PI_EXECUTABLE: piExecutable,
+    PI_OFFLINE: "1",
+  };
+
+  try {
+    const install = await execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    assert.match(install.stdout, /Installed Pi Workbench 0\.3\.0/);
+    installed = true;
+    const packageRoot = join(prefix, "lib", "node_modules", "pi-workbench");
+    await access(join(packageRoot, "extensions", "index.ts"));
+    const { stdout: packageList } = await execFileAsync(piExecutable, ["list"], { env: environment, timeout: 10000 });
+    assert.match(packageList, /pi-workbench/);
+
+    // Installed but unmanaged Extension must have no effect on ordinary Pi RPC sessions.
+    const ordinary = await new RpcClient(piExecutable, ["--mode", "rpc", "--no-session", "--offline", "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files"], { cwd: workspace, env: environment }).start();
+    try {
+      const ordinaryState = await ordinary.command("get_state");
+      assert.equal(ordinaryState.isStreaming, false);
+    } finally { await ordinary.stop(1000); }
+
+    const port = await freePort();
+    let configText = await readFile(configPath, "utf8");
+    configText = configText
+      .replace("port: 43117", `port: ${port}`)
+      .replace("userProcessStartEnabled: false", "userProcessStartEnabled: true")
+      .replace("model: null", 'model: "deterministic"')
+      .replace("provider: null", 'provider: "pi-work-mock"')
+      .replace("extraExtensions: []", `extraExtensions: [${JSON.stringify(mockProvider)}]`);
+    await writeFile(configPath, configText, { mode: 0o600 });
+
+    const cli = join(prefix, "bin", "pi-work");
+    service = spawn(cli, ["serve", "--config", configPath], { cwd: workspace, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    service.stdout.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
+    service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
+    const baseUrl = `http://127.0.0.1:${port}`;
+    await waitUntil(async () => (await fetch(`${baseUrl}/api/v1/health`)).ok, { message: `service did not start: ${serviceOutput}` });
+    const token = (await readFile(tokenFile, "utf8")).trim();
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const api = async (method, path, body) => {
+      const response = await fetch(`${baseUrl}${path}`, { method, headers: { ...headers, ...(method === "POST" ? { "idempotency-key": randomUUID() } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(payload)}\nService output:\n${serviceOutput}`);
+      return payload;
+    };
+
+    const goal = await api("POST", "/api/v1/goals", { title: "Host E2E", initialPrompt: "Create one deterministic verified artifact", background: "No external dependencies", workspacePath: workspace, priority: 50 });
+    await waitUntil(async () => {
+      const events = (await readFile(join(dataDir, "events.jsonl"), "utf8")).split("\n").filter(Boolean).map(JSON.parse);
+      const completed = events.find((event) => event.goalId === goal.id && event.type === "supervisor.decision_committed" && event.data.decision === "CORE_GOAL_CANDIDATE");
+      if (completed) return completed;
+      const queue = JSON.parse(await readFile(join(dataDir, "scheduler", "queue.json"), "utf8"));
+      const failed = queue.jobs.find((job) => job.goalId === goal.id && job.type === "GOAL_DESIGN" && job.state === "FAILED");
+      if (failed) throw new Error(`Goal Design failed: ${JSON.stringify(failed)}\n${serviceOutput}`);
+      return null;
+    }, { message: `Goal Design did not finish: ${serviceOutput}` });
+    const coreMarkdown = "# Core Goal\n\n## Outcome\n\nCreate a deterministic verified artifact.\n\n## Constraints\n\n- Stay inside the workspace.\n\n## Acceptance\n\n- mock-result.txt exists and is reviewed.\n";
+    const core = await api("POST", `/api/v1/goals/${goal.id}/core-goal/revisions`, { markdown: coreMarkdown, source: "USER_CREATED" });
+    await api("POST", `/api/v1/goals/${goal.id}/core-goal/revisions/${core.revision}/activate`, { expectedSha256: core.sha256 });
+    const reviewed = await waitUntil(async () => {
+      const payload = await api("GET", `/api/v1/goals/${goal.id}/work-items`);
+      const item = payload.items.find((candidate) => candidate.state === "REVIEWED");
+      return item && !(await api("GET", "/api/v1/status")).agentSlot.occupied ? item : null;
+    }, { timeoutMs: 30000, message: `Plan/Worker/Review did not close: ${serviceOutput}` });
+    assert.equal(reviewed.outcome, "LOCAL_OBJECTIVE_REACHED");
+    assert.equal(await readFile(join(workspace, "mock-result.txt"), "utf8"), "Pi Workbench deterministic Worker completed.\n");
+    assert.equal((await api("GET", "/api/v1/status")).agentSlot.occupied, false);
+
+    // Real bubblewrap: writable workspace, hidden home credentials, read-only host system, no escaped background child.
+    const config = await loadConfig({ path: configPath, environment });
+    const store = await new StateStore(config).initialize();
+    const sandbox = new SandboxAdapter(config);
+    assert.equal((await sandbox.probe()).available, true);
+    const sandboxResult = await sandbox.run(["/bin/sh", "-c", "printf sandbox-ok > sandbox-proof.txt; test ! -e /home/pi-work/.ssh; test ! -S /run/docker.sock"], { workspace, workspaceWritable: true, cwd: workspace, temporary: join(stateDir, "tmp", "sandbox-e2e"), network: false, runtimePaths: [dirname(process.execPath)], timeoutMs: 3000 });
+    assert.equal(sandboxResult.exitCode, 0, sandboxResult.stderr);
+    assert.equal(await readFile(join(workspace, "sandbox-proof.txt"), "utf8"), "sandbox-ok");
+    await assert.rejects(access("/etc/pi-workbench-escape"));
+    const isolatedWrite = await sandbox.run(["/bin/sh", "-c", "printf ephemeral > /etc/pi-workbench-escape"], { workspace, workspaceWritable: true, cwd: workspace, temporary: join(stateDir, "tmp", "sandbox-deny"), network: false, runtimePaths: [dirname(process.execPath)], timeoutMs: 3000 });
+    assert.equal(isolatedWrite.exitCode, 0, isolatedWrite.stderr);
+    await assert.rejects(access("/etc/pi-workbench-escape"), "sandbox write escaped into host /etc");
+    const started = Date.now();
+    const background = await sandbox.run(["/bin/sh", "-c", "sleep 30 & printf foreground-done"], { workspace, workspaceWritable: true, cwd: workspace, temporary: join(stateDir, "tmp", "sandbox-background"), network: false, runtimePaths: [dirname(process.execPath)], timeoutMs: 3000 });
+    assert.equal(background.exitCode, 0, background.stderr);
+    assert.equal(background.stdout, "foreground-done");
+    assert.ok(Date.now() - started < 2500, "ordinary background child escaped Run cleanup");
+
+    // Real single Managed Process Slot through the authenticated API.
+    const processJob = await api("POST", "/api/v1/process/start", { goalId: goal.id, argv: ["/bin/sh", "-c", "printf managed-ok; sleep 1"], cwd: workspace, purpose: "E2E managed process", hardTimeoutSeconds: 10, environment: {} });
+    assert.equal(processJob.state, "RUNNING");
+    const secondResponse = await fetch(`${baseUrl}/api/v1/process/start`, { method: "POST", headers: { ...headers, "idempotency-key": randomUUID() }, body: JSON.stringify({ goalId: goal.id, argv: ["/bin/true"], cwd: workspace, purpose: "must be rejected", hardTimeoutSeconds: 2, environment: {} }) });
+    assert.equal(secondResponse.status, 409);
+    await waitUntil(async () => !(await api("GET", "/api/v1/process")).occupied, { timeoutMs: 10000 });
+    assert.match((await api("GET", `/api/v1/process/log?processId=${processJob.id}`)).content, /managed-ok/);
+
+    // Real isolated Chrome/CDP and side-effect Approval boundary.
+    const pageServer = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end('<!doctype html><title>Pi E2E Page</title><main><h1>Visible structure</h1><button id="safe">Expand</button><button id="submit" type="submit">Submit purchase</button></main>');
+    });
+    await new Promise((resolvePromise) => pageServer.listen(0, "127.0.0.1", resolvePromise));
+    try {
+      const pagePort = pageServer.address().port;
+      config.browser.allowedDomains = ["127.0.0.1"];
+      const browser = new BrowserAdapter(config, store, sandbox);
+      const item = await store.readWorkItem(reviewed.id);
+      const permission = await store.readPermissionSnapshot(goal.id, item.permissionSnapshotId);
+      permission.allowBrowser = true; permission.network.domains = ["127.0.0.1"];
+      const browserContext = { role: "WORKER", goalId: goal.id, workItemId: item.id, sessionId: item.sessionId, runId: "run_00000000000000E2E1", permission };
+      await browser.navigate(`http://127.0.0.1:${pagePort}/`, browserContext);
+      assert.match(JSON.stringify(await browser.structure(browserContext)), /Visible structure/);
+      const screenshot = await browser.screenshot({ format: "png" }, browserContext);
+      assert.ok(screenshot.byteLength > 100);
+      await assert.rejects(browser.click({ selector: "#submit", action: "submit-form" }, browserContext), { code: "APPROVAL_REQUIRED" });
+      assert.equal((await store.listApprovals({ goalId: goal.id, state: "PENDING" })).length, 1);
+      await browser.closeAll();
+    } finally {
+      await new Promise((resolvePromise) => pageServer.close(resolvePromise));
+    }
+
+    await stopChild(service); service = null;
+    const uninstall = await execFileAsync(join(projectRoot, "scripts", "uninstall.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix, "--purge-data", "--restore-pi-profile", "--yes"], { cwd: projectRoot, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
+    installed = false;
+    assert.equal(await treeDigest(piAgentDir), cleanPiDigest, `isolated Pi settings were not restored exactly\nuninstall output:\n${uninstall.stdout}\nremaining tree:\n${(await treeListing(piAgentDir)).join("\n")}`);
+    await assert.rejects(access(join(prefix, "lib", "node_modules", "pi-workbench")));
+    assert.equal(await treeDigest(originalPiDirectory), originalPiDigest, "the provided clean Pi profile changed during isolated testing");
+  } finally {
+    await stopChild(service);
+    if (installed) {
+      await execFileAsync(join(projectRoot, "scripts", "uninstall.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix, "--purge-data", "--restore-pi-profile", "--yes"], { cwd: projectRoot, env: environment, timeout: 30000 }).catch(() => {});
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -32,13 +32,14 @@
     "src",
     "README.md",
     "SECURITY.md",
-    "pi-package.json"
+    "pi-package.json",
+    "npm-shrinkwrap.json"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "lint": "node scripts/lint.mjs",
     "typecheck": "node scripts/typecheck.mjs",
-    "test": "node --test --test-reporter=spec",
+    "test": "npm run test:unit && npm run test:integration",
     "test:unit": "node --test test/unit/*.test.js",
     "test:integration": "node --test test/integration/*.test.js",
     "test:e2e": "node --test test/e2e/*.test.js",

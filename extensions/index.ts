@@ -105,7 +105,11 @@ export default function piWorkbench(pi: ExtensionAPI) {
       },
     });
   }
-  pi.setActiveTools(specs.map((spec) => spec.name));
+  // Runtime action methods are unavailable during extension loading in Pi
+  // 0.85.1. session_start fires before the first model request.
+  pi.on("session_start", () => {
+    pi.setActiveTools(specs.map((spec) => spec.name));
+  });
 
   pi.on("before_agent_start", async () => {
     const result = await request("/internal/v1/system-prompt", {});

@@ -28,3 +28,14 @@ test("directory lock excludes a second live owner", async (t) => {
   await second.release();
 });
 
+test("concurrent lock acquisition never removes a freshly-created owner directory", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const path = join(fx.root, "contended-lock");
+  let active = 0; let maximum = 0;
+  await Promise.all(Array.from({ length: 20 }, async () => DirectoryLock.with(path, async () => {
+    active += 1; maximum = Math.max(maximum, active);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 2));
+    active -= 1;
+  })));
+  assert.equal(maximum, 1);
+});

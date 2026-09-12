@@ -76,7 +76,7 @@ export async function processIdentity(pid) {
 export class SandboxAdapter {
   constructor(config) {
     this.config = config;
-    this.backend = config.sandbox.linuxBackend;
+    this.backend = config.sandbox.linuxBackend === "bubblewrap" ? "bwrap" : config.sandbox.linuxBackend;
   }
 
   async probe() {
@@ -100,20 +100,25 @@ export class SandboxAdapter {
   }
 
   async runProbe() {
-    return this.spawnCapture(this.backend, [
+    const arguments_ = [
       "--unshare-user",
       "--unshare-pid",
       "--unshare-uts",
       "--unshare-ipc",
       "--unshare-net",
-      "--ro-bind", "/usr", "/usr",
+    ];
+    for (const path of ["/usr", "/bin", "/sbin", "/lib", "/lib64"]) {
+      if (await exists(path)) arguments_.push("--ro-bind", path, path);
+    }
+    arguments_.push(
       "--proc", "/proc",
       "--dev", "/dev",
       "--tmpfs", "/tmp",
       "--clearenv",
       "--setenv", "PATH", "/usr/bin:/bin",
-      "/bin/sh", "-c", "test ! -e /home/$USER/.ssh && test ! -S /run/docker.sock && printf pi-work-sandbox-ok",
-    ], { timeoutMs: 5000 });
+      "/usr/bin/sh", "-c", "test ! -e /home/pi-work/.ssh && test ! -S /run/docker.sock && printf pi-work-sandbox-ok",
+    );
+    return this.spawnCapture(this.backend, arguments_, { timeoutMs: 5000 });
   }
 
   async buildArguments(options) {
@@ -161,9 +166,10 @@ export class SandboxAdapter {
         mounted.add(canonical);
       }
     }
+    arguments_.push("--dir", "/tmp", "--bind", temporary, "/tmp");
+    mounted.add("/tmp");
     addParents(workspace);
     arguments_.push(options.workspaceWritable === false ? "--ro-bind" : "--bind", workspace, workspace);
-    arguments_.push("--dir", "/tmp", "--bind", temporary, "/tmp");
     if (options.outputDirectory) {
       const output = await realpath(options.outputDirectory);
       addParents(output);

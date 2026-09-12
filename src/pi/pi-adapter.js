@@ -98,8 +98,9 @@ export class PiAdapter {
       "--no-context-files",
       "--no-extensions",
       "--extension", this.extension,
-      "--approve",
     ];
+    for (const extension of this.config.pi.extraExtensions) args.push("--extension", extension);
+    args.push("--approve");
     if (run.provider ?? this.config.pi.provider) args.push("--provider", run.provider ?? this.config.pi.provider);
     if (run.model ?? this.config.pi.model) args.push("--model", run.model ?? this.config.pi.model);
     if (run.thinking ?? this.config.pi.thinking) args.push("--thinking", run.thinking ?? this.config.pi.thinking);

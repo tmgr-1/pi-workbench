@@ -232,6 +232,8 @@ export function validateConfig(config) {
   invariant(isAbsolute(config.service.tokenFile), "VALIDATION_FAILED", "service.tokenFile must be absolute");
   invariant(config.worker.defaultBudget.timeLimitSeconds > 0, "VALIDATION_FAILED", "Worker time limit must be positive");
   invariant(config.direction.maxFailures > 0, "VALIDATION_FAILED", "direction.maxFailures must be positive");
+  invariant(Array.isArray(config.pi.extraExtensions) && config.pi.extraExtensions.length <= 8, "VALIDATION_FAILED", "pi.extraExtensions must be an array of at most 8 trusted extension paths");
+  for (const path of config.pi.extraExtensions) invariant(typeof path === "string" && isAbsolute(path), "VALIDATION_FAILED", "Every pi.extraExtensions entry must be an absolute path");
   return config;
 }
 

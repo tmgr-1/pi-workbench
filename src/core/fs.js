@@ -129,6 +129,7 @@ export class DirectoryLock {
   constructor(path) {
     this.path = path;
     this.held = false;
+    this.ownerId = randomBytes(16).toString("hex");
   }
 
   async acquire(options = {}) {
@@ -139,16 +140,24 @@ export class DirectoryLock {
     while (true) {
       try {
         await mkdir(this.path, { mode: 0o700 });
-        await atomicJson(join(this.path, "owner.json"), {
-          pid: process.pid,
-          acquiredAt: new Date().toISOString(),
-        });
+        try {
+          await atomicJson(join(this.path, "owner.json"), {
+            id: this.ownerId,
+            pid: process.pid,
+            acquiredAt: new Date().toISOString(),
+          });
+        } catch (error) {
+          await rm(this.path, { recursive: true, force: true });
+          throw error;
+        }
         this.held = true;
         return this;
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
         const owner = await readJson(join(this.path, "owner.json"), null);
-        const age = owner?.acquiredAt ? Date.now() - Date.parse(owner.acquiredAt) : Infinity;
+        const lockMetadata = await stat(this.path).catch(() => null);
+        if (!lockMetadata) continue;
+        const age = owner?.acquiredAt ? Date.now() - Date.parse(owner.acquiredAt) : Date.now() - lockMetadata.mtimeMs;
         let alive = false;
         if (Number.isInteger(owner?.pid)) {
           try {
@@ -158,7 +167,8 @@ export class DirectoryLock {
             alive = probeError.code === "EPERM";
           }
         }
-        if (!alive && age > staleMs) {
+        const effectiveStaleMs = owner ? staleMs : Math.max(staleMs, 1000);
+        if (!alive && age > effectiveStaleMs) {
           await rm(this.path, { recursive: true, force: true });
           continue;
         }
@@ -176,7 +186,8 @@ export class DirectoryLock {
   async release() {
     if (!this.held) return;
     this.held = false;
-    await rm(this.path, { recursive: true, force: true });
+    const owner = await readJson(join(this.path, "owner.json"), null);
+    if (owner?.id === this.ownerId) await rm(this.path, { recursive: true, force: true });
   }
 
   static async with(path, callback, options) {
@@ -188,4 +199,3 @@ export class DirectoryLock {
     }
   }
 }
-

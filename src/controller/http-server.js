@@ -342,6 +342,9 @@ export class HttpController {
   handleError(error, response) {
     if (response.headersSent) { response.end(); return; }
     const requestId = response.getHeader("x-request-id") ?? ids.request();
+    if (!(error instanceof PiWorkError)) {
+      process.stderr.write(`[pi-work] ${requestId} INTERNAL_ERROR: ${error?.stack ?? error}\n`);
+    }
     const { status, body } = toErrorResponse(error, requestId);
     sendJson(response, status, body);
   }

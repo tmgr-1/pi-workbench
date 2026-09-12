@@ -128,12 +128,25 @@ export class BrowserAdapter {
       temporary,
       network: true,
       dieWithParent: true,
-      runtimePaths: [dirname(canonicalExecutable)],
+      // These are Chrome runtime data, not user configuration. Mount them
+      // read-only and individually so the otherwise synthetic /etc and /var do
+      // not expose unrelated host state.
+      runtimePaths: [
+        dirname(canonicalExecutable),
+        "/etc/machine-id",
+        "/etc/fonts",
+        "/var/cache/fontconfig",
+      ],
       path: "/usr/local/bin:/usr/bin:/bin",
       environmentOverrides: { PI_WORK_BROWSER: "1" },
     });
     bwrap.push("--", executable,
       "--headless=new",
+      // Chrome is always launched inside our mandatory bubblewrap user/mount/PID
+      // namespace. Its distro SUID helper cannot operate there, so disable only
+      // Chrome's inner sandbox instead of weakening the outer Workbench sandbox.
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
       "--remote-debugging-address=127.0.0.1",
       "--remote-debugging-port=0",
       `--user-data-dir=${profile}`,

@@ -23,6 +23,7 @@ pi:
   model: null
   provider: null
   thinking: medium
+  extraExtensions: []
 
 scheduler:
   executionMode: serial
@@ -130,4 +131,3 @@ logging:
   redactSecrets: true
   maxFileMb: 50
   keepFiles: 10
-

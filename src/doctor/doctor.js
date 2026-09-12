@@ -35,8 +35,10 @@ export async function runDoctor(config, options = {}) {
     return { version: stdout.trim() };
   }));
   checks.push(await check("lockfile", async () => {
-    await access(join(config.meta.projectRoot, "package-lock.json"), constants.R_OK);
-    return { path: "package-lock.json" };
+    let path = "package-lock.json";
+    try { await access(join(config.meta.projectRoot, path), constants.R_OK); }
+    catch { path = "npm-shrinkwrap.json"; await access(join(config.meta.projectRoot, path), constants.R_OK); }
+    return { path };
   }));
   checks.push(await check("pi-version", async () => {
     const version = await pi.version();
@@ -120,4 +122,3 @@ export function formatDoctor(report) {
   const lines = report.checks.map((item) => `${item.status.padEnd(4)}  ${item.id.padEnd(22)} ${item.message}`);
   return [`Pi Workbench doctor: ${report.overall}`, ...lines].join("\n");
 }
-

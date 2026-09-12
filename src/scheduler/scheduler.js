@@ -54,6 +54,9 @@ export class Scheduler {
         await this.store.finishJob(job.id, "COMPLETED");
       } catch (error) {
         await this.store.finishJob(job.id, "FAILED", { code: error.code ?? "ERROR", message: error.message });
+        const diagnostic = error.details?.stderr ? `; stderr=${String(error.details.stderr).slice(-4000)}` : "";
+        process.stderr.write(`[pi-work] scheduler job ${job.id} (${job.type}) failed: ${error.code ?? "ERROR"}: ${error.message}${diagnostic}\n`);
+        await this.store.appendEvent("scheduler.job_failed", { jobId: job.id, jobType: job.type, code: error.code ?? "ERROR", message: error.message }, { goalId: job.goalId, workItemId: job.workItemId });
         await this.recoverJob(job, error);
       }
     } finally {

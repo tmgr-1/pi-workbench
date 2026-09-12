@@ -45,7 +45,7 @@ export async function createApplication(options = {}) {
     async start() {
       if (started) return controller.address();
       await store.initialize();
-      await serviceLock.acquire({ timeoutMs: 500, staleMs: 0 });
+      await serviceLock.acquire({ timeoutMs: 1500, staleMs: 0 });
       try {
         const stale = await readJson(runtimePath, null);
         if (stale?.pid) {
@@ -94,4 +94,3 @@ export async function createApplication(options = {}) {
   };
   return application;
 }
-

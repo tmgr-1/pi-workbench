@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset NODE_TEST_CONTEXT || true
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
@@ -57,9 +58,11 @@ mkdir -p -- "$STATE_DIRECTORY/install" "$(dirname -- "$CONFIG_PATH")"
 chmod 700 -- "$STATE_DIRECTORY" "$STATE_DIRECTORY/install" "$(dirname -- "$CONFIG_PATH")"
 RECEIPT_DIRECTORY="$STATE_DIRECTORY/install"
 SETTINGS_PATH="${PI_AGENT_DIRECTORY:-${HOME}/.pi/agent}/settings.json"
+PI_PROFILE_DIRECTORY="$(dirname -- "$SETTINGS_PATH")"
 printf '%s\n' "$SETTINGS_PATH" > "$RECEIPT_DIRECTORY/settings-path.txt"
+node "$SCRIPT_DIR/pi-profile.mjs" capture "$PI_PROFILE_DIRECTORY" "$RECEIPT_DIRECTORY/pi-profile-before.json"
 if [[ -e "$SETTINGS_PATH" ]]; then
-  cp -- "$SETTINGS_PATH" "$RECEIPT_DIRECTORY/settings.before"
+  cp -p -- "$SETTINGS_PATH" "$RECEIPT_DIRECTORY/settings.before"
   printf '%s\n' "yes" > "$RECEIPT_DIRECTORY/settings-before-existed.txt"
   sha256sum -- "$SETTINGS_PATH" | cut -d' ' -f1 > "$RECEIPT_DIRECTORY/settings-before.sha256"
 else
