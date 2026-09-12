@@ -5,8 +5,8 @@ import { loadConfig } from "../src/core/config.js";
 
 export async function fixture(options = {}) {
   const root = await mkdtemp(join(tmpdir(), "pi-workbench-test-"));
-  const workspace = join(root, "workspace");
-  await mkdir(workspace);
+  const workspace = join(root, "workspaces", "workspace");
+  await mkdir(workspace, { recursive: true });
   const environment = {
     HOME: root,
     PI_WORK_DATA_DIR: join(root, "data"),

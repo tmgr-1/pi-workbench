@@ -5,10 +5,11 @@ import {
   open,
   readFile,
   rename,
+  realpath,
   rm,
   stat,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { PiWorkError } from "./errors.js";
 
@@ -44,17 +45,27 @@ async function syncDirectory(path) {
 export async function atomicWrite(path, content, options = {}) {
   const parent = dirname(path);
   await ensureDir(parent, options.directoryMode ?? 0o700);
+  const canonicalParent = await realpath(parent);
+  const destination = join(canonicalParent, basename(path));
   const suffix = randomBytes(8).toString("hex");
-  const temporary = join(parent, `.${path.split("/").at(-1)}.${process.pid}.${suffix}.tmp`);
-  const handle = await open(temporary, "wx", options.mode ?? 0o600);
+  const temporary = join(canonicalParent, `.${basename(path)}.${process.pid}.${suffix}.tmp`);
+  let handle;
   try {
+    handle = await open(temporary, "wx", options.mode ?? 0o600);
     await handle.writeFile(content);
     await handle.sync();
-  } finally {
     await handle.close();
+    handle = null;
+    if (await realpath(parent) !== canonicalParent) {
+      throw new PiWorkError("REVISION_CONFLICT", `Destination directory changed while writing: ${parent}`);
+    }
+    await rename(temporary, destination);
+    await syncDirectory(canonicalParent);
+  } catch (error) {
+    await handle?.close().catch(() => {});
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
   }
-  await rename(temporary, path);
-  await syncDirectory(parent);
 }
 
 export async function atomicJson(path, value, options = {}) {

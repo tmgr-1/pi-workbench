@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, mkdir, realpath, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
 import { ensureDir } from "../core/fs.js";
 
@@ -52,6 +52,15 @@ function safeEnvironment(environment, allowlist, overrides = {}) {
   delete result.CONTAINER_HOST;
   delete result.DBUS_SESSION_BUS_ADDRESS;
   return { ...result, ...overrides };
+}
+
+export function commandWithLimits(command, limits = {}) {
+  const arguments_ = [];
+  if (Number.isInteger(limits.maxProcesses) && limits.maxProcesses > 0) arguments_.push(`--nproc=${limits.maxProcesses}`);
+  if (Number.isInteger(limits.maxMemoryMb) && limits.maxMemoryMb > 0) arguments_.push(`--as=${limits.maxMemoryMb * 1024 * 1024}`);
+  if (Number.isInteger(limits.maxFileBytes) && limits.maxFileBytes > 0) arguments_.push(`--fsize=${limits.maxFileBytes}`);
+  if (!arguments_.length) return command;
+  return ["/usr/bin/prlimit", "--core=0", ...arguments_, "--", ...command];
 }
 
 export async function processIdentity(pid) {
@@ -123,10 +132,14 @@ export class SandboxAdapter {
 
   async buildArguments(options) {
     const workspace = await realpath(options.workspace);
-    const cwd = await realpath(options.cwd ?? workspace);
-    invariant(cwd === workspace || cwd.startsWith(`${workspace}${sep}`), "PERMISSION_DENIED", "Sandbox cwd is outside the Goal workspace");
     const temporary = resolve(options.temporary);
     await ensureDir(temporary);
+    const canonicalTemporary = await realpath(temporary);
+    const cwd = await realpath(options.cwd ?? workspace);
+    const inWorkspace = cwd === workspace || cwd.startsWith(`${workspace}${sep}`);
+    const inTemporary = cwd === canonicalTemporary || cwd.startsWith(`${canonicalTemporary}${sep}`);
+    invariant(inWorkspace || inTemporary, "PERMISSION_DENIED", "Sandbox cwd is outside the Goal workspace and private temporary directory");
+    const sandboxCwd = inTemporary ? join("/tmp", relative(canonicalTemporary, cwd)) : cwd;
     const arguments_ = [
       "--unshare-user",
       "--unshare-pid",
@@ -183,14 +196,14 @@ export class SandboxAdapter {
       ...(options.environmentOverrides ?? {}),
     });
     for (const [key, value] of Object.entries(environment)) arguments_.push("--setenv", key, String(value));
-    arguments_.push("--chdir", cwd);
+    arguments_.push("--chdir", sandboxCwd);
     return arguments_;
   }
 
   async run(command, options) {
     invariant(Array.isArray(command) && command.length > 0, "VALIDATION_FAILED", "Sandbox command must be a non-empty argv array");
     const bwrap = await this.buildArguments(options);
-    bwrap.push("--", ...command);
+    bwrap.push("--", ...commandWithLimits(command, options.limits));
     const result = await this.spawnCapture(this.backend, bwrap, {
       timeoutMs: options.timeoutMs ?? this.config.sandbox.limits.commandTimeoutMs,
       maxOutputBytes: options.maxOutputBytes,
@@ -203,7 +216,7 @@ export class SandboxAdapter {
 
   async spawnManaged(command, options) {
     const bwrap = await this.buildArguments({ ...options, dieWithParent: false });
-    bwrap.push("--", ...command);
+    bwrap.push("--", ...commandWithLimits(command, options.limits));
     return spawn(this.backend, bwrap, {
       cwd: options.workspace,
       env: safeEnvironment(process.env, ["PATH", "LANG", "LC_ALL"]),

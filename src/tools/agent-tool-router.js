@@ -53,6 +53,9 @@ export class AgentToolRouter {
   }
 
   async worker(name, input, context) {
+    // The mandatory final Handoff must remain callable even when the work budget
+    // is exhausted; every other Worker tool consumes the frozen hard counter.
+    if (name !== "handoff_submit") await this.store.consumeToolBudget(context.workItemId, context.runId, name);
     switch (name) {
       case "handoff_submit": return this.store.publishHandoff(context.workItemId, input);
       case "checkpoint_write": {

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { isIP } from "node:net";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "./errors.js";
 
 const PROJECT_ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..");
@@ -216,24 +217,92 @@ export function parseSafeYaml(source) {
 }
 
 export function validateConfig(config) {
+  const boolean = (value, name) => invariant(typeof value === "boolean", "VALIDATION_FAILED", `${name} must be boolean`);
+  const integer = (value, name, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) => invariant(Number.isInteger(value) && value >= minimum && value <= maximum, "VALIDATION_FAILED", `${name} must be an integer between ${minimum} and ${maximum}`);
+  const strings = (value, name, maximum = 1024) => {
+    invariant(Array.isArray(value), "VALIDATION_FAILED", `${name} must be an array`);
+    for (const item of value) invariant(typeof item === "string" && item.length > 0 && item.length <= maximum && !/[\0\r\n]/.test(item), "VALIDATION_FAILED", `${name} contains an invalid value`);
+  };
+  const domain = (value, name) => invariant(typeof value === "string" && value.length <= 253 && (isIP(value) > 0 || /^[a-z0-9.-]+$/i.test(value) && !value.includes("..") && !value.startsWith(".") && !value.endsWith(".")), "VALIDATION_FAILED", `${name} must contain exact hostnames or IP addresses without wildcards`);
   invariant(config.schemaVersion === 3, "VALIDATION_FAILED", "schemaVersion must be 3");
   invariant(config.service.host === "127.0.0.1" || config.service.host === "::1", "VALIDATION_FAILED", "service.host must be a loopback address");
-  invariant(Number.isInteger(config.service.port) && config.service.port >= 1 && config.service.port <= 65535, "VALIDATION_FAILED", "service.port is invalid");
+  integer(config.service.port, "service.port", 1, 65535);
+  integer(config.service.requestBodyMaxBytes, "service.requestBodyMaxBytes", 1024, 64 * 1024 * 1024);
+  boolean(config.service.userProcessStartEnabled, "service.userProcessStartEnabled");
   invariant(config.scheduler.maxActiveAgentRuns === 1, "VALIDATION_FAILED", "scheduler.maxActiveAgentRuns must be 1");
   invariant(config.scheduler.maxActiveWorkers === 1, "VALIDATION_FAILED", "scheduler.maxActiveWorkers must be 1");
   invariant(config.scheduler.allowWorkerSpawnSubagent === false, "VALIDATION_FAILED", "Worker subagents must remain disabled");
+  invariant(config.scheduler.executionMode === "serial", "VALIDATION_FAILED", "scheduler.executionMode must be serial");
+  for (const key of ["maxConsecutiveGoalRuns", "heartbeatIntervalMs", "leaseTimeoutMs", "pollIntervalMs", "maxRecoveryAttemptsPerRun"]) integer(config.scheduler[key], `scheduler.${key}`, 1);
   invariant(config.supervisor.maxWorkItemsPerDecision === 1, "VALIDATION_FAILED", "Supervisor may create exactly one Work Item per decision");
+  for (const key of ["maxAutoCyclesPerGoal", "maxAutoCyclesPerDay"]) integer(config.supervisor[key], `supervisor.${key}`, 1);
+  for (const key of ["autoPlan", "requireUserConfirmationForSatisfied", "requireCoreGoalReadEveryCycle"]) boolean(config.supervisor[key], `supervisor.${key}`);
   invariant(config.managedProcess.maxActive === 1, "VALIDATION_FAILED", "managedProcess.maxActive must be 1");
   invariant(config.sandbox.failOpen === false, "VALIDATION_FAILED", "sandbox.failOpen must be false");
+  invariant(config.sandbox.requiredForUnattendedRuns === true, "VALIDATION_FAILED", "sandbox.requiredForUnattendedRuns must be true");
+  invariant(config.sandbox.linuxBackend === "bubblewrap", "VALIDATION_FAILED", "sandbox.linuxBackend must be bubblewrap");
+  invariant(["off", "browser-only", "allowlist"].includes(config.sandbox.network.mode), "VALIDATION_FAILED", "sandbox.network.mode is invalid");
+  strings(config.sandbox.network.shellAllowedDomains, "sandbox.network.shellAllowedDomains", 253);
+  config.sandbox.network.shellAllowedDomains.forEach((item) => domain(item, "sandbox.network.shellAllowedDomains"));
   invariant(config.permissions.approvals.allowPermanentGlobalGrant === false, "VALIDATION_FAILED", "Permanent global grants are forbidden");
+  invariant(config.permissions.defaultDecision === "deny", "VALIDATION_FAILED", "permissions.defaultDecision must be deny");
+  boolean(config.permissions.askForUnknownPaths, "permissions.askForUnknownPaths");
+  boolean(config.permissions.approvals.deduplicateEquivalentRequests, "permissions.approvals.deduplicateEquivalentRequests");
+  integer(config.permissions.approvals.defaultTtlMinutes, "permissions.approvals.defaultTtlMinutes", 0, 525600);
+  strings(config.permissions.environmentAllowlist, "permissions.environmentAllowlist", 100);
+  for (const name of config.permissions.environmentAllowlist) invariant(/^[A-Za-z_][A-Za-z0-9_]*$/.test(name), "VALIDATION_FAILED", `Invalid environment allowlist name: ${name}`);
+  strings(config.permissions.hardDeniedPaths, "permissions.hardDeniedPaths", 4096);
+  for (const path of config.permissions.hardDeniedPaths) invariant(isAbsolute(path), "VALIDATION_FAILED", "Every hard-denied path must be absolute");
+  strings(config.permissions.hardDeniedCommands, "permissions.hardDeniedCommands", 100);
   for (const key of ["dataDir", "stateDir", "cacheDir", "workspaceRoot"]) {
-    invariant(isAbsolute(config.paths[key]), "VALIDATION_FAILED", `paths.${key} must be absolute`);
+    invariant(typeof config.paths[key] === "string" && isAbsolute(config.paths[key]), "VALIDATION_FAILED", `paths.${key} must be absolute`);
+    invariant(resolve(config.paths[key]) !== "/" && resolve(config.paths[key]) !== resolve(homedir()), "VALIDATION_FAILED", `paths.${key} cannot be the filesystem root or home directory`);
   }
-  invariant(isAbsolute(config.service.tokenFile), "VALIDATION_FAILED", "service.tokenFile must be absolute");
-  invariant(config.worker.defaultBudget.timeLimitSeconds > 0, "VALIDATION_FAILED", "Worker time limit must be positive");
-  invariant(config.direction.maxFailures > 0, "VALIDATION_FAILED", "direction.maxFailures must be positive");
+  const ownedPaths = [config.paths.dataDir, config.paths.stateDir, config.paths.cacheDir].map((path) => resolve(path));
+  const contains = (root, candidate) => { const value = relative(root, candidate); return value === "" || value !== ".." && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
+  for (let left = 0; left < ownedPaths.length; left += 1) for (let right = left + 1; right < ownedPaths.length; right += 1) {
+    invariant(!contains(ownedPaths[left], ownedPaths[right]) && !contains(ownedPaths[right], ownedPaths[left]), "VALIDATION_FAILED", "dataDir, stateDir, and cacheDir must be distinct non-overlapping directories");
+  }
+  for (const owned of ownedPaths) invariant(!contains(owned, resolve(config.paths.workspaceRoot)) && !contains(resolve(config.paths.workspaceRoot), owned), "VALIDATION_FAILED", "workspaceRoot cannot overlap dataDir, stateDir, or cacheDir");
+  invariant(typeof config.service.tokenFile === "string" && isAbsolute(config.service.tokenFile), "VALIDATION_FAILED", "service.tokenFile must be absolute");
+  invariant(typeof config.pi.executable === "string" && config.pi.executable.length > 0 && !/[\0\r\n]/.test(config.pi.executable), "VALIDATION_FAILED", "pi.executable is invalid");
+  invariant(typeof config.pi.requiredVersion === "string" && /^\d+\.\d+\.\d+$/.test(config.pi.requiredVersion), "VALIDATION_FAILED", "pi.requiredVersion must be exact");
+  invariant(config.pi.runMode === "rpc" && config.pi.autoCompaction === false, "VALIDATION_FAILED", "Pi must use RPC with automatic compaction disabled");
+  integer(config.pi.stopGraceMs, "pi.stopGraceMs", 100, 120000);
+  invariant(config.pi.model === null || typeof config.pi.model === "string" && config.pi.model.length > 0, "VALIDATION_FAILED", "pi.model must be null or a non-empty string");
+  invariant(config.pi.provider === null || typeof config.pi.provider === "string" && config.pi.provider.length > 0, "VALIDATION_FAILED", "pi.provider must be null or a non-empty string");
+  invariant(typeof config.pi.thinking === "string" && config.pi.thinking.length > 0, "VALIDATION_FAILED", "pi.thinking is invalid");
   invariant(Array.isArray(config.pi.extraExtensions) && config.pi.extraExtensions.length <= 8, "VALIDATION_FAILED", "pi.extraExtensions must be an array of at most 8 trusted extension paths");
   for (const path of config.pi.extraExtensions) invariant(typeof path === "string" && isAbsolute(path), "VALIDATION_FAILED", "Every pi.extraExtensions entry must be an absolute path");
+  integer(config.direction.maxFailures, "direction.maxFailures", 1, 100);
+  invariant(["RESEARCHER", "IMPLEMENTER", "VERIFIER", "INTEGRATOR", "MAINTAINER"].includes(config.worker.defaultRole), "VALIDATION_FAILED", "worker.defaultRole is invalid");
+  for (const key of ["tokenLimit", "timeLimitSeconds", "maxTurns", "maxToolCalls"]) integer(config.worker.defaultBudget[key], `worker.defaultBudget.${key}`, 1);
+  boolean(config.worker.requireHandoff, "worker.requireHandoff");
+  integer(config.worker.checkpointAfterToolCalls, "worker.checkpointAfterToolCalls", 1);
+  boolean(config.context.disablePiAutomaticCompaction, "context.disablePiAutomaticCompaction");
+  for (const key of ["hardInputBudgetTokens", "reserveOutputTokens", "objectizeToolOutputAfterBytes", "contextOpenMaxBytes", "contextOpenChunkMaxBytes"]) integer(config.context[key], `context.${key}`, 1);
+  invariant(config.context.reserveOutputTokens < config.context.hardInputBudgetTokens, "VALIDATION_FAILED", "context reserve must be smaller than the hard input budget");
+  invariant(config.context.contextOpenChunkMaxBytes <= config.context.contextOpenMaxBytes, "VALIDATION_FAILED", "Context chunk limit cannot exceed the open limit");
+  integer(config.context.retryOnContextOverflow, "context.retryOnContextOverflow", 0, 1);
+  boolean(config.managedProcess.enabled, "managedProcess.enabled");
+  invariant(config.managedProcess.workspaceAccess === "read-only", "VALIDATION_FAILED", "Managed Process workspaceAccess must be read-only");
+  for (const key of ["defaultHardTimeoutSeconds", "maxHardTimeoutSeconds", "stopGraceSeconds", "heartbeatIntervalMs", "maxLogBytesPerStream", "maxLogReadBytes", "maxArtifactBytes"]) integer(config.managedProcess[key], `managedProcess.${key}`, 1);
+  invariant(config.managedProcess.defaultHardTimeoutSeconds <= config.managedProcess.maxHardTimeoutSeconds, "VALIDATION_FAILED", "Managed Process default timeout exceeds its maximum");
+  invariant(config.managedProcess.maxLogReadBytes <= config.managedProcess.maxLogBytesPerStream, "VALIDATION_FAILED", "Managed Process log read limit exceeds its stream limit");
+  for (const key of ["maxProcesses", "maxMemoryMb"]) integer(config.managedProcess.limits[key], `managedProcess.limits.${key}`, 1);
+  for (const key of ["commandTimeoutMs", "maxProcesses", "maxMemoryMb"]) integer(config.sandbox.limits[key], `sandbox.limits.${key}`, 1);
+  for (const key of ["enabled", "inheritDefaultUserProfile", "allowPublicReadNavigation"]) boolean(config.browser[key], `browser.${key}`);
+  invariant(config.browser.inheritDefaultUserProfile === false, "VALIDATION_FAILED", "The ordinary browser profile cannot be inherited");
+  invariant(typeof config.browser.executable === "string" && config.browser.executable.length > 0, "VALIDATION_FAILED", "browser.executable is invalid");
+  invariant(typeof config.browser.profileRoot === "string" && isAbsolute(config.browser.profileRoot) && contains(resolve(config.paths.dataDir), resolve(config.browser.profileRoot)), "VALIDATION_FAILED", "browser.profileRoot must be beneath dataDir");
+  strings(config.browser.allowedDomains, "browser.allowedDomains", 253);
+  config.browser.allowedDomains.forEach((item) => domain(item, "browser.allowedDomains"));
+  strings(config.browser.requireApprovalFor, "browser.requireApprovalFor", 100);
+  for (const action of ["enter-sensitive-data", "upload-file", "submit-form", "send", "publish", "delete", "purchase", "grant-access", "login-change"]) invariant(config.browser.requireApprovalFor.includes(action), "VALIDATION_FAILED", `browser.requireApprovalFor must include ${action}`);
+  invariant(["debug", "info", "warn", "error"].includes(config.logging.level), "VALIDATION_FAILED", "logging.level is invalid");
+  boolean(config.logging.redactSecrets, "logging.redactSecrets");
+  integer(config.logging.maxFileMb, "logging.maxFileMb", 1);
+  integer(config.logging.keepFiles, "logging.keepFiles", 1);
   return config;
 }
 
@@ -251,6 +320,9 @@ export async function loadConfig(options = {}) {
   if (environment.PI_WORK_TOKEN_FILE) config.service.tokenFile = resolve(environment.PI_WORK_TOKEN_FILE);
   if (environment.PI_WORK_PORT) config.service.port = Number(environment.PI_WORK_PORT);
   if (environment.PI_WORK_PI_EXECUTABLE) config.pi.executable = environment.PI_WORK_PI_EXECUTABLE;
+  if (!Object.prototype.hasOwnProperty.call(user?.browser ?? {}, "profileRoot") && (environment.PI_WORK_DATA_DIR || Object.prototype.hasOwnProperty.call(user?.paths ?? {}, "dataDir"))) {
+    config.browser.profileRoot = resolve(config.paths.dataDir, "browser-profiles");
+  }
   config.meta = {
     projectRoot: PROJECT_ROOT,
     configPath: explicitPath ? resolve(explicitPath) : null,

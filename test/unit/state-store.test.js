@@ -38,9 +38,11 @@ test("Core Goal revision changes invalidate an in-flight Supervisor decision", a
   const { store, goal } = await activeGoal(fx);
   const cycle = await store.createCycle(goal.id, "PLAN", []);
   await store.markCoreGoalRead(goal.id, cycle.id);
+  await store.writeGoalState(goal.id, "# Goal State\n\nPRESERVE_ME\n");
   const next = await store.createCoreGoalRevision(goal.id, { markdown: `${CORE_GOAL}\nChanged.\n`, source: "USER_EDITED" });
   const current = await store.readGoal(goal.id);
   await store.activateCoreGoalRevision(goal.id, next.revision, next.sha256, current.revision);
+  assert.match((await store.readGoalState(goal.id)).markdown, /PRESERVE_ME/);
   await assert.rejects(store.commitSupervisorDecision(goal.id, cycle.id, { decision: "NO_ACTION", directionUpdate: null, goalStateMarkdown: null, workItemProposal: null, humanRequest: null }), { code: "CORE_GOAL_REVISION_CHANGED" });
 });
 
@@ -53,4 +55,31 @@ test("single Agent Run slot rejects a second owner", async (t) => {
   await assert.rejects(store.acquireAgentRun(input), { code: "AGENT_SLOT_OCCUPIED" });
   assert.equal(await store.releaseAgentRun(run.id), true);
   assert.equal(await store.activeAgentRun(), null);
+});
+
+test("Work Item tool budget is an atomic hard counter", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const { store, goal } = await activeGoal(fx);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, cycle.id);
+  const direction = await store.stageDirection(goal.id, cycle.id, { intent: "bounded tools" });
+  const decision = await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id, { budgetHint: { maxToolCalls: 1 } }), humanRequest: null });
+  const runId = "run_00000000000000ABCD";
+  await store.updateWorkItem(decision.workItemId, (item) => { item.state = "RUNNING"; item.runId = runId; });
+  assert.deepEqual(await store.consumeToolBudget(decision.workItemId, runId, "read"), { used: 1, limit: 1 });
+  await assert.rejects(store.consumeToolBudget(decision.workItemId, runId, "bash"), { code: "BUDGET_EXHAUSTED" });
+});
+
+test("scheduler queue prevents one Goal from monopolizing consecutive non-review Runs", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  fx.config.scheduler.maxConsecutiveGoalRuns = 1;
+  const store = await new StateStore(fx.config).initialize();
+  const high = await store.createGoal({ title: "High", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 100 });
+  const low = await store.createGoal({ title: "Low", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 1 });
+  const first = await store.takeNextJob();
+  assert.equal(first.goalId, high.id);
+  await store.finishJob(first.id, "COMPLETED");
+  await store.enqueueJob({ type: "GOAL_DESIGN", goalId: high.id, priority: 100, reason: "again" });
+  const second = await store.takeNextJob();
+  assert.equal(second.goalId, low.id);
 });

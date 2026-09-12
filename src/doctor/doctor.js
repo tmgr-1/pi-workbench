@@ -47,6 +47,10 @@ export async function runDoctor(config, options = {}) {
   }));
 
   if (!options.quick) {
+    checks.push(await check("resource-limits", async () => {
+      await access("/usr/bin/prlimit", constants.X_OK);
+      return { executable: "/usr/bin/prlimit" };
+    }));
     checks.push(await check("pi-rpc-extension", async () => {
       const report = await pi.probe();
       const required = ["rpc", "contextHook", "disableAutoCompaction", "steer", "followUp", "abort", "sessionResume", "toolOverride", "roleToolProfiles"];
@@ -70,6 +74,7 @@ export async function runDoctor(config, options = {}) {
       return { isolated: true };
     }));
   } else {
+    checks.push(result("resource-limits", "WARN", "Skipped by --quick"));
     checks.push(result("pi-rpc-extension", "WARN", "Skipped by --quick"));
     checks.push(result("sandbox", "WARN", "Skipped by --quick"));
     checks.push(result("sandbox-mounts", "WARN", "Skipped by --quick"));

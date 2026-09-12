@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { PiWorkError } from "../core/errors.js";
 import { ids } from "../core/ids.js";
@@ -92,6 +93,7 @@ export class Scheduler {
       clearInterval(heartbeat);
       await this.browser.closeRun(runId).catch(() => {});
       this.contextManager.clearRun(runId);
+      await rm(join(this.config.paths.stateDir, "tmp", runId), { recursive: true, force: true }).catch(() => {});
       await this.store.releaseAgentRun(runId).catch(() => {});
       this.current = null;
     }
@@ -100,6 +102,7 @@ export class Scheduler {
   async runSupervisor(job) {
     const goal = await this.store.readGoal(job.goalId, { internal: true });
     if (goal.autoCycleCount >= this.config.supervisor.maxAutoCyclesPerGoal && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerGoal");
+    if (goal.autoCycleDate === new Date().toISOString().slice(0, 10) && (goal.autoCyclesToday ?? 0) >= this.config.supervisor.maxAutoCyclesPerDay && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerDay");
     const type = cycleType(job.type);
     const triggers = [job.workItemId, job.reason].filter(Boolean);
     const cycle = await this.store.createCycle(goal.id, type, triggers);
@@ -150,8 +153,11 @@ export class Scheduler {
         token,
         prompt: "Execute the authoritative Work Item Brief now. Continue independent work after any Approval request. Submit exactly one Handoff before normal completion.",
         timeoutMs: item.budget.timeLimitSeconds * 1000,
+        budget: item.budget,
+        onBudgetExhausted: (error) => this.store.appendEvent("budget.exhausted", { code: error.code, message: error.message }, { goalId: item.goalId, workItemId: item.id, runId }),
         onSpawn,
       });
+      await this.store.updateWorkItem(item.id, (current) => { current.resourceUsage = result.stats ?? null; });
       const finalItem = await this.store.readWorkItem(item.id);
       if (finalItem.state !== "HANDOFF_READY") throw new PiWorkError("VALIDATION_FAILED", "Worker finished without atomically publishing a Handoff");
       return result;

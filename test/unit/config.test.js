@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseSafeYaml, deepMerge, redactConfig } from "../../src/core/config.js";
+import { parseSafeYaml, deepMerge, redactConfig, validateConfig } from "../../src/core/config.js";
+import { fixture } from "../helpers.js";
 
 test("safe YAML parser handles the supported deterministic subset", () => {
   assert.deepEqual(parseSafeYaml(`root:\n  enabled: true\n  count: 3\n  names: [one, "two"]\nitems:\n  - alpha\n  - beta\n`), {
@@ -19,3 +20,15 @@ test("deepMerge retains defaults and config redaction hides token path", () => {
   assert.equal(redactConfig({ service: { tokenFile: "/secret" } }).service.tokenFile, "<redacted-path>");
 });
 
+test("effective configuration rejects unsafe roots, overlaps, and weakened browser approvals", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const unsafe = structuredClone(fx.config);
+  unsafe.paths.cacheDir = unsafe.paths.dataDir;
+  assert.throws(() => validateConfig(unsafe), { code: "VALIDATION_FAILED" });
+  const weakened = structuredClone(fx.config);
+  weakened.browser.requireApprovalFor = weakened.browser.requireApprovalFor.filter((action) => action !== "submit-form");
+  assert.throws(() => validateConfig(weakened), { code: "VALIDATION_FAILED" });
+  const invalidBudget = structuredClone(fx.config);
+  invalidBudget.worker.defaultBudget.maxToolCalls = 0;
+  assert.throws(() => validateConfig(invalidBudget), { code: "VALIDATION_FAILED" });
+});

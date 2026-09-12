@@ -1,11 +1,27 @@
 import { constants } from "node:fs";
-import { open, readdir, readFile, stat } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { lookup } from "node:dns/promises";
+import { open, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
 import { atomicWrite, ensureDir, sha256 } from "../core/fs.js";
 import { PermissionBroker } from "../permissions/permission-broker.js";
+import { hostnameMatches, normalizeHostname, privateAddress } from "../browser/egress-proxy.js";
 
 const TEXT_LIMIT = 1024 * 1024;
+
+async function readRegularNoFollow(path, maximum = TEXT_LIMIT) {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const metadata = await handle.stat();
+    invariant(metadata.isFile(), "PERMISSION_DENIED", "Tool target must remain a regular file");
+    invariant(metadata.size <= maximum, "VALIDATION_FAILED", "Tool target is too large");
+    return { content: await handle.readFile({ encoding: "utf8" }), metadata };
+  } finally {
+    await handle.close();
+  }
+}
 
 function safeResult(value) {
   return { ok: true, ...value };
@@ -40,6 +56,40 @@ async function walk(root, options = {}) {
   };
   await visit(root, 0);
   return { items: results, truncated: results.length >= maximum };
+}
+
+function requestPinned(target, endpoint, options = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
+    const request = transport({
+      protocol: target.protocol,
+      hostname: normalizeHostname(target.hostname),
+      port: target.port || undefined,
+      path: `${target.pathname}${target.search}`,
+      method: "GET",
+      headers: { "user-agent": "Pi-Workbench/0.3", accept: "*/*" },
+      family: endpoint.family,
+      lookup: (_hostname, _options, callback) => callback(null, endpoint.address, endpoint.family),
+    }, (response) => {
+      const chunks = [];
+      let length = 0;
+      response.on("data", (chunk) => {
+        length += chunk.length;
+        if (length > options.maxBytes) {
+          request.destroy(new PiWorkError("VALIDATION_FAILED", "Remote content is too large"));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.once("end", () => resolvePromise({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks) }));
+      response.once("error", reject);
+    });
+    request.once("error", reject);
+    const abort = () => request.destroy(new PiWorkError("VALIDATION_FAILED", "HTTP request was aborted", { retryable: true }));
+    options.signal?.addEventListener("abort", abort, { once: true });
+    request.once("close", () => options.signal?.removeEventListener("abort", abort));
+    request.end();
+  });
 }
 
 export class ToolService {
@@ -102,11 +152,32 @@ export class ToolService {
     invariant(context.role === "WORKER", "PERMISSION_DENIED", "This tool is Worker-only");
   }
 
+  async pathRequest(context, inputPath, access, reason) {
+    const runTemporary = join(this.config.paths.stateDir, "tmp", context.runId, "root");
+    await ensureDir(runTemporary);
+    const raw = inputPath ?? ".";
+    const isTemporary = raw === "/tmp" || raw.startsWith("/tmp/");
+    const translated = isTemporary ? join(runTemporary, relative("/tmp", raw)) : raw;
+    const translateRoots = (roots) => roots.map((root) => root === "/tmp" ? runTemporary : root);
+    const scoped = {
+      ...context,
+      permission: {
+        ...context.permission,
+        readableRoots: translateRoots(context.permission.readableRoots),
+        writableRoots: translateRoots(context.permission.writableRoots),
+      },
+    };
+    const canonical = await this.permissions.requirePath(scoped, translated, access, reason);
+    const displayPath = canonical === runTemporary || canonical.startsWith(`${runTemporary}${sep}`)
+      ? `/tmp${canonical.slice(runTemporary.length)}`
+      : canonical;
+    return { canonical, displayPath, scoped, runTemporary };
+  }
+
   async read(input, context) {
     this.ensureWorker(context);
-    const path = await this.permissions.requirePath(context, input.path, "read", input.reason ?? "Read a file for the current Brief");
-    const metadata = await stat(path);
-    invariant(metadata.isFile(), "VALIDATION_FAILED", "read requires a regular file");
+    const requested = await this.pathRequest(context, input.path, "read", input.reason ?? "Read a file for the current Brief");
+    const path = requested.canonical;
     const offset = Math.max(0, Number(input.offset ?? 0));
     const maxBytes = Math.min(Math.max(1, Number(input.maxBytes ?? 131072)), TEXT_LIMIT);
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -122,14 +193,14 @@ export class ToolService {
           workItemId: context.workItemId,
           sessionId: context.sessionId,
           kind: "CODE",
-          title: `File: ${relative(context.permission.workspace, path)}`,
-          summary: `File content (${current.size} bytes); opened from byte ${offset}`,
-          content: await readFile(path),
+          title: `File chunk: ${requested.displayPath}`,
+          summary: `Bounded file chunk (${bytesRead} of ${current.size} bytes); opened from byte ${offset}`,
+          content: buffer.subarray(0, bytesRead),
           source: { path, toolCallId: context.toolCallId },
         });
-        return safeResult({ path, content, bytesRead, totalBytes: current.size, truncated: offset + bytesRead < current.size, contextRefId: ref.id });
+        return safeResult({ path: requested.displayPath, content, bytesRead, totalBytes: current.size, truncated: offset + bytesRead < current.size, contextRefId: ref.id });
       }
-      return safeResult({ path, content, bytesRead, totalBytes: current.size, truncated: offset + bytesRead < current.size });
+      return safeResult({ path: requested.displayPath, content, bytesRead, totalBytes: current.size, truncated: offset + bytesRead < current.size });
     } finally {
       await handle.close();
     }
@@ -138,34 +209,38 @@ export class ToolService {
   async write(input, context) {
     this.ensureWorker(context);
     invariant(typeof input.content === "string", "VALIDATION_FAILED", "write.content must be a string");
-    const path = await this.permissions.requirePath(context, input.path, "write", input.reason ?? "Write a file for the current Brief");
+    const requested = await this.pathRequest(context, input.path, "write", input.reason ?? "Write a file for the current Brief");
+    const path = requested.canonical;
     await atomicWrite(path, input.content, { mode: input.executable ? 0o700 : 0o600 });
-    return safeResult({ path, bytesWritten: Buffer.byteLength(input.content), sha256: sha256(input.content) });
+    return safeResult({ path: requested.displayPath, bytesWritten: Buffer.byteLength(input.content), sha256: sha256(input.content) });
   }
 
   async edit(input, context) {
     this.ensureWorker(context);
     invariant(typeof input.oldText === "string" && typeof input.newText === "string", "VALIDATION_FAILED", "edit requires oldText and newText strings");
     invariant(input.oldText.length > 0, "VALIDATION_FAILED", "edit.oldText must not be empty");
-    const path = await this.permissions.requirePath(context, input.path, "write", input.reason ?? "Edit a file for the current Brief");
-    const original = await readFile(path, "utf8");
+    const requested = await this.pathRequest(context, input.path, "write", input.reason ?? "Edit a file for the current Brief");
+    const path = requested.canonical;
+    const { content: original } = await readRegularNoFollow(path);
     const occurrences = original.split(input.oldText).length - 1;
     invariant(occurrences === 1 || input.replaceAll === true && occurrences > 0, "VALIDATION_FAILED", `edit match count is ${occurrences}; expected exactly one`);
     const updated = input.replaceAll ? original.split(input.oldText).join(input.newText) : original.replace(input.oldText, input.newText);
     await atomicWrite(path, updated);
-    return safeResult({ path, replacements: input.replaceAll ? occurrences : 1, sha256: sha256(updated) });
+    return safeResult({ path: requested.displayPath, replacements: input.replaceAll ? occurrences : 1, sha256: sha256(updated) });
   }
 
   async list(input, context) {
     this.ensureWorker(context);
-    const path = await this.permissions.requirePath(context, input.path ?? ".", "read", "List a directory for the current Brief");
+    const requested = await this.pathRequest(context, input.path ?? ".", "read", "List a directory for the current Brief");
+    const path = requested.canonical;
     const entries = await readdir(path, { withFileTypes: true });
-    return safeResult({ path, entries: entries.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 2000).map((entry) => ({ name: entry.name, type: entry.isDirectory() ? "directory" : entry.isFile() ? "file" : entry.isSymbolicLink() ? "symlink" : "other" })), truncated: entries.length > 2000 });
+    return safeResult({ path: requested.displayPath, entries: entries.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 2000).map((entry) => ({ name: entry.name, type: entry.isDirectory() ? "directory" : entry.isFile() ? "file" : entry.isSymbolicLink() ? "symlink" : "other" })), truncated: entries.length > 2000 });
   }
 
   async find(input, context) {
     this.ensureWorker(context);
-    const root = await this.permissions.requirePath(context, input.path ?? ".", "read", "Find files for the current Brief");
+    const requested = await this.pathRequest(context, input.path ?? ".", "read", "Find files for the current Brief");
+    const root = requested.canonical;
     const pattern = input.pattern ? safeRegex(input.pattern, input.caseSensitive === false ? "i" : "") : null;
     const walked = await walk(root, { maximum: Math.min(input.limit ?? 2000, 5000), maxDepth: Math.min(input.maxDepth ?? 20, 50), ignore: [".git", "node_modules"] });
     const paths = walked.items.filter((item) => {
@@ -173,21 +248,22 @@ export class ToolService {
       pattern.lastIndex = 0;
       return pattern.test(item.relative);
     }).map((item) => item.relative);
-    return safeResult({ root, paths, truncated: walked.truncated });
+    return safeResult({ root: requested.displayPath, paths, truncated: walked.truncated });
   }
 
   async grep(input, context) {
     this.ensureWorker(context);
-    const root = await this.permissions.requirePath(context, input.path ?? ".", "read", "Search files for the current Brief");
+    const requested = await this.pathRequest(context, input.path ?? ".", "read", "Search files for the current Brief");
+    const root = requested.canonical;
     const expression = safeRegex(input.pattern, input.caseSensitive === false ? "i" : "");
     const walked = await walk(root, { maximum: 5000, maxDepth: 30, ignore: [".git", "node_modules"] });
     const matches = [];
     const limit = Math.min(input.limit ?? 500, 2000);
     for (const item of walked.items) {
       if (matches.length >= limit) break;
-      const metadata = await stat(item.path);
-      if (metadata.size > 2 * 1024 * 1024) continue;
-      const content = await readFile(item.path, "utf8").catch(() => null);
+      const opened = await readRegularNoFollow(item.path, 2 * 1024 * 1024).catch(() => null);
+      if (!opened) continue;
+      const content = opened.content;
       if (content === null || content.includes("\0")) continue;
       const lines = content.split("\n");
       for (let index = 0; index < lines.length && matches.length < limit; index += 1) {
@@ -195,7 +271,7 @@ export class ToolService {
         if (expression.test(lines[index])) matches.push({ path: item.relative, line: index + 1, text: lines[index].slice(0, 2000) });
       }
     }
-    return safeResult({ root, matches, truncated: matches.length >= limit });
+    return safeResult({ root: requested.displayPath, matches, truncated: matches.length >= limit });
   }
 
   async bash(input, context) {
@@ -205,21 +281,26 @@ export class ToolService {
     invariant(command.trim(), "VALIDATION_FAILED", "bash.command must not be empty");
     const decision = this.permissions.decideCommand(command);
     if (decision.decision !== "ALLOW") throw new PiWorkError("PERMISSION_DENIED", "Command contains a hard-denied executable", { details: decision });
-    const cwd = await this.permissions.requirePath(context, input.cwd ?? context.permission.workspace, "read", "Use a Shell working directory");
-    const temporary = join(this.config.paths.stateDir, "tmp", context.runId, `shell-${Date.now()}`);
-    await ensureDir(temporary);
-    const network = context.permission.network.mode === "allowlist" && context.permission.network.domains.length > 0;
+    const requested = await this.pathRequest(context, input.cwd ?? context.permission.workspace, "read", "Use a Shell working directory");
+    const cwd = requested.canonical;
+    const temporary = requested.runTemporary;
     const result = await this.sandbox.run(["/bin/bash", "-lc", command], {
       workspace: context.permission.workspace,
       workspaceWritable: context.permission.writableRoots.some((root) => resolve(root) === resolve(context.permission.workspace)),
       cwd,
       temporary,
-      network,
+      // A network namespace is binary; enabling it would turn a hostname
+      // allowlist into unrestricted raw network access. HTTP(S) access stays in
+      // the brokered web/browser tools until a kernel-enforced egress backend is
+      // available.
+      network: false,
       runtimePaths: [dirname(process.execPath)],
       path: `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
       timeoutMs: Math.min(input.timeoutMs ?? this.config.sandbox.limits.commandTimeoutMs, this.config.sandbox.limits.commandTimeoutMs),
       maxOutputBytes: Math.max(this.config.context.objectizeToolOutputAfterBytes * 2, 1024 * 1024),
       signal: context.signal,
+      limits: this.config.sandbox.limits,
+      cleanupTemporary: false,
     });
     let contextRefId = null;
     const combined = `stdout:\n${result.stdout}\n\nstderr:\n${result.stderr}`;
@@ -242,8 +323,9 @@ export class ToolService {
     let parsed;
     try { parsed = new URL(url); } catch { throw new PiWorkError("VALIDATION_FAILED", "Invalid URL"); }
     invariant(["http:", "https:"].includes(parsed.protocol), "PERMISSION_DENIED", "Only HTTP(S) URLs are allowed");
-    const hostname = parsed.hostname.toLowerCase();
-    const allowed = context.permission.network.domains.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
+    invariant(!parsed.username && !parsed.password, "PERMISSION_DENIED", "Credentials in URLs are forbidden");
+    const hostname = normalizeHostname(parsed.hostname);
+    const allowed = context.permission.network.domains.some((domain) => hostnameMatches(hostname, domain));
     if (!allowed) {
       const approval = await this.store.requestApproval({
         goalId: context.goalId,
@@ -256,7 +338,30 @@ export class ToolService {
       });
       throw new PiWorkError("APPROVAL_REQUIRED", `Network domain is not in this Work Item allowlist: ${hostname}`, { details: { approvalId: approval.id, action: `network ${hostname}` } });
     }
-    return parsed;
+    let addresses;
+    try { addresses = await lookup(hostname, { all: true, verbatim: true }); }
+    catch (error) { throw new PiWorkError("VALIDATION_FAILED", `DNS resolution failed for ${hostname}`, { cause: error, retryable: true }); }
+    invariant(addresses.length > 0, "VALIDATION_FAILED", `DNS returned no addresses for ${hostname}`);
+    if (addresses.some((entry) => privateAddress(entry.address))) {
+      const explicitlyApproved = context.permission.grants.some((grant) => {
+        const scope = grant.requestedScope ?? {};
+        return grant.type === "network" && scope.domain === hostname && scope.action === "fetch" && (!scope.protocol || scope.protocol === parsed.protocol) && (!grant.expiresAt || Date.parse(grant.expiresAt) > Date.now());
+      });
+      if (!explicitlyApproved) {
+        const approval = await this.store.requestApproval({
+          goalId: context.goalId,
+          workItemId: context.workItemId,
+          runId: context.runId,
+          type: "network",
+          reason: `Private or loopback HTTP target requires explicit user approval: ${hostname}`,
+          requestedScope: { domain: hostname, protocol: parsed.protocol, action: "fetch" },
+          risk: "high",
+          proposedAction: `Connect to the exact private HTTP(S) hostname ${hostname}`,
+        });
+        throw new PiWorkError("APPROVAL_REQUIRED", `Private or loopback network target requires Approval: ${hostname}`, { details: { approvalId: approval.id, action: `network ${hostname}` } });
+      }
+    }
+    return { url: parsed, endpoint: addresses[0] };
   }
 
   async webFetch(input, context) {
@@ -266,23 +371,24 @@ export class ToolService {
     const target = await this.allowedNetworkTarget(input.url, context);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(input.timeoutMs ?? 15000, 30000));
+    const signal = context.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal;
     try {
-      const response = await fetch(target, { redirect: "manual", signal: controller.signal, headers: { "user-agent": "Pi-Workbench/0.3" } });
+      const response = await requestPinned(target.url, target.endpoint, { signal, maxBytes: 2 * 1024 * 1024 });
       invariant(response.status >= 200 && response.status < 400, "VALIDATION_FAILED", `HTTP request failed with status ${response.status}`);
       if (response.status >= 300) {
-        const location = response.headers.get("location");
+        const location = response.headers.location;
         invariant(location, "VALIDATION_FAILED", "Redirect has no Location header");
-        const nextUrl = new URL(location, target).href;
-        await this.allowedNetworkTarget(nextUrl, context, `Follow a web redirect from ${target.hostname}`);
+        const nextUrl = new URL(location, target.url).href;
+        await this.allowedNetworkTarget(nextUrl, context, `Follow a web redirect from ${target.url.hostname}`);
         return this.webFetch({ ...input, url: nextUrl, _redirectCount: redirectCount + 1 }, context);
       }
-      const contentLength = Number(response.headers.get("content-length") ?? 0);
+      const contentLength = Number(response.headers["content-length"] ?? 0);
       invariant(!contentLength || contentLength <= 2 * 1024 * 1024, "VALIDATION_FAILED", "Remote content is too large");
-      const body = Buffer.from(await response.arrayBuffer());
+      const body = response.body;
       invariant(body.length <= 2 * 1024 * 1024, "VALIDATION_FAILED", "Remote content is too large");
       const text = body.toString("utf8");
-      const ref = await this.store.createContext(context.goalId, { workItemId: context.workItemId, sessionId: context.sessionId, kind: "RESEARCH", title: target.href, summary: `HTTP ${response.status}; ${body.length} bytes of untrusted external content`, content: text, source: { url: target.href }, trustLevel: "untrusted-external" });
-      return safeResult({ url: target.href, status: response.status, mediaType: response.headers.get("content-type"), content: text.slice(0, this.config.context.objectizeToolOutputAfterBytes), truncated: text.length > this.config.context.objectizeToolOutputAfterBytes, contextRefId: ref.id });
+      const ref = await this.store.createContext(context.goalId, { workItemId: context.workItemId, sessionId: context.sessionId, kind: "RESEARCH", title: target.url.href, summary: `HTTP ${response.status}; ${body.length} bytes of untrusted external content`, content: text, source: { url: target.url.href }, trustLevel: "untrusted-external" });
+      return safeResult({ url: target.url.href, status: response.status, mediaType: response.headers["content-type"] ?? null, content: text.slice(0, this.config.context.objectizeToolOutputAfterBytes), truncated: text.length > this.config.context.objectizeToolOutputAfterBytes, contextRefId: ref.id });
     } finally {
       clearTimeout(timer);
     }

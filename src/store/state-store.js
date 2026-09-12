@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   chmod,
   mkdir,
@@ -22,6 +24,7 @@ import {
   sha256,
 } from "../core/fs.js";
 import { PiWorkError, invariant } from "../core/errors.js";
+import { claimOwnedDirectory } from "../core/owned-directory.js";
 import {
   ACTIVE_PROCESS_STATES,
   APPROVAL_STATES,
@@ -43,10 +46,12 @@ import {
   validateCoreGoalRevision,
   validateCreateGoal,
   validateHandoff,
+  validateApprovalRequest,
 } from "../domain/validation.js";
 
 const ID_PATTERN = /^[a-z]+_[0-9A-Z]{10,64}$/;
 const SYSTEM_VERSION = "0.3.0";
+const execFileAsync = promisify(execFile);
 
 function now() {
   return new Date().toISOString();
@@ -137,7 +142,10 @@ export class StateStore extends EventEmitter {
   }
 
   async initialize() {
-    for (const path of [this.dataDir, this.stateDir, this.config.paths.cacheDir, this.config.paths.workspaceRoot, this.paths.goals, this.paths.scheduler, this.paths.process, join(this.paths.process, "jobs"), this.paths.indexes, this.paths.locks, this.paths.logs, dirname(this.config.service.tokenFile)]) {
+    for (const [kind, path] of [["data", this.dataDir], ["state", this.stateDir], ["cache", this.config.paths.cacheDir]]) {
+      await claimOwnedDirectory(path, kind);
+    }
+    for (const path of [this.config.paths.workspaceRoot, this.paths.goals, this.paths.scheduler, this.paths.process, join(this.paths.process, "jobs"), this.paths.indexes, this.paths.locks, this.paths.logs, dirname(this.config.service.tokenFile)]) {
       await ensureDir(path);
     }
     if (!(await fileExists(this.paths.system))) {
@@ -150,7 +158,16 @@ export class StateStore extends EventEmitter {
         updatedAt: now(),
       });
     }
-    if (!(await fileExists(this.paths.queue))) await atomicJson(this.paths.queue, { schemaVersion: 1, revision: 1, jobs: [] });
+    if (!(await fileExists(this.paths.queue))) await atomicJson(this.paths.queue, { schemaVersion: 1, revision: 1, jobs: [], lastGoalId: null, consecutiveGoalRuns: 0 });
+    else {
+      const queue = await readJson(this.paths.queue);
+      if (!("lastGoalId" in queue) || !("consecutiveGoalRuns" in queue)) {
+        queue.lastGoalId ??= null;
+        queue.consecutiveGoalRuns ??= 0;
+        queue.revision += 1;
+        await atomicJson(this.paths.queue, queue);
+      }
+    }
     if (!(await fileExists(this.paths.activeRun))) await atomicJson(this.paths.activeRun, { schemaVersion: 1, revision: 1, run: null });
     if (!(await fileExists(this.paths.processActive))) await atomicJson(this.paths.processActive, { schemaVersion: 1, revision: 1, jobId: null, state: null });
     if (!(await fileExists(this.config.service.tokenFile))) {
@@ -231,8 +248,12 @@ export class StateStore extends EventEmitter {
     const workspaceStat = await stat(workspace);
     invariant(workspaceStat.isDirectory(), "VALIDATION_FAILED", "workspacePath must be a directory");
     invariant(workspace !== "/", "VALIDATION_FAILED", "The filesystem root cannot be used as a Goal workspace");
-    const resolvedData = resolve(this.dataDir);
-    invariant(!isInside(workspace, resolvedData) && !isInside(resolvedData, workspace), "VALIDATION_FAILED", "Goal workspace and data directory must not overlap");
+    const workspaceRoot = await realpath(this.config.paths.workspaceRoot);
+    invariant(isInside(workspaceRoot, workspace), "PERMISSION_DENIED", "Goal workspace must be beneath paths.workspaceRoot");
+    for (const internal of [this.dataDir, this.stateDir, this.config.paths.cacheDir]) {
+      const resolvedInternal = resolve(internal);
+      invariant(!isInside(workspace, resolvedInternal) && !isInside(resolvedInternal, workspace), "VALIDATION_FAILED", "Goal workspace and Pi Workbench internal directories must not overlap");
+    }
     const id = ids.goal();
     const createdAt = now();
     const goal = {
@@ -250,8 +271,12 @@ export class StateStore extends EventEmitter {
       currentWorkItemId: null,
       supervisorSessionId: ids.session(),
       autoCycleCount: 0,
+      autoCycleDate: null,
+      autoCyclesToday: 0,
       budget: { tokensUsed: 0, tokensHardLimit: 1_000_000 },
       pendingApprovalCount: 0,
+      toolCallCount: 0,
+      resourceUsage: null,
       revision: 1,
       createdAt,
       updatedAt: createdAt,
@@ -356,7 +381,15 @@ export class StateStore extends EventEmitter {
       goal.goalStateRevision = Math.max(1, goal.goalStateRevision + 1);
       goal.revision += 1;
       goal.updatedAt = activatedAt;
-      const goalState = {
+      const previousGoalState = await readJson(join(this.goalDir(goalId), "goal-state.json"), null);
+      const goalState = previousGoalState ? {
+        ...previousGoalState,
+        revision: goal.goalStateRevision,
+        coreGoalRevision: revision,
+        coreGoalSha256: coreGoal.sha256,
+        markdown: `${previousGoalState.markdown.trimEnd()}\n\n## Core Goal revision change\n\nRevision ${revision} was activated at ${activatedAt}; Supervisor must re-read it before the next decision.\n`,
+        updatedAt: activatedAt,
+      } : {
         goalId,
         revision: goal.goalStateRevision,
         coreGoalRevision: revision,
@@ -397,8 +430,9 @@ export class StateStore extends EventEmitter {
       readableRoots: brief ? [goal.workspace, "/tmp"] : [],
       writableRoots: brief?.role === "VERIFIER" ? ["/tmp"] : brief ? [goal.workspace, "/tmp"] : [],
       allowShell: Boolean(brief),
-      allowBrowser: Boolean(brief && this.config.browser.enabled),
+      allowBrowser: Boolean(brief && brief.role !== "VERIFIER" && this.config.browser.enabled),
       allowManagedProcessStart: Boolean(brief?.allowManagedProcessStart),
+      managedProcessConstraints: brief?.processStartConstraints ?? null,
       network: {
         mode: networkDomains.length ? "allowlist" : this.config.sandbox.network.mode,
         domains: networkDomains,
@@ -548,11 +582,16 @@ export class StateStore extends EventEmitter {
         if (allowed) candidates.push({ job, goal });
       }
       candidates.sort((left, right) => right.job.priority - left.job.priority || left.job.readySince.localeCompare(right.job.readySince) || left.job.id.localeCompare(right.job.id));
-      const selected = candidates[0]?.job ?? null;
+      let selected = candidates[0]?.job ?? null;
+      if (selected && selected.type !== "SUPERVISOR_REVIEW" && queue.lastGoalId === selected.goalId && (queue.consecutiveGoalRuns ?? 0) >= this.config.scheduler.maxConsecutiveGoalRuns) {
+        selected = candidates.find((candidate) => candidate.job.goalId !== queue.lastGoalId)?.job ?? selected;
+      }
       if (!selected) return null;
       selected.state = "RUNNING";
       selected.attempts += 1;
       selected.startedAt = now();
+      if (queue.lastGoalId === selected.goalId) queue.consecutiveGoalRuns = (queue.consecutiveGoalRuns ?? 0) + 1;
+      else { queue.lastGoalId = selected.goalId; queue.consecutiveGoalRuns = 1; }
       queue.revision += 1;
       await atomicJson(this.paths.queue, queue);
       return structuredClone(selected);
@@ -602,6 +641,16 @@ export class StateStore extends EventEmitter {
     const cycle = await readJson(join(this.goalDir(goalId), "supervisor", "cycles", `${cycleId}.json`), null);
     if (!cycle) throw new PiWorkError("NOT_FOUND", "Supervisor Cycle not found");
     return cycle;
+  }
+
+  async listCycles(goalId, filter = {}) {
+    await this.readGoal(goalId);
+    const items = [];
+    for (const file of await listJson(join(this.goalDir(goalId), "supervisor", "cycles"))) {
+      const cycle = await readJson(join(this.goalDir(goalId), "supervisor", "cycles", file));
+      if (!filter.type || cycle.type === filter.type) items.push(cycle);
+    }
+    return items.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   async updateCycle(goalId, cycleId, mutator) {
@@ -690,11 +739,13 @@ export class StateStore extends EventEmitter {
   }
 
   async workspaceGitHead(workspace) {
-    const headPath = join(workspace, ".git", "HEAD");
     try {
-      const head = (await readFile(headPath, "utf8")).trim();
-      if (!head.startsWith("ref: ")) return head;
-      return (await readFile(join(workspace, ".git", head.slice(5)), "utf8")).trim();
+      const { stdout } = await execFileAsync("git", ["-C", workspace, "rev-parse", "--verify", "HEAD"], {
+        timeout: 5000,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
+      });
+      const head = stdout.trim();
+      return /^[0-9a-f]{40,64}$/i.test(head) ? head : null;
     } catch {
       return null;
     }
@@ -797,6 +848,17 @@ export class StateStore extends EventEmitter {
       item.revision += 1;
       await atomicJson(path, item);
       return result ?? item;
+    });
+  }
+
+  async consumeToolBudget(workItemId, runId, toolName) {
+    return this.updateWorkItem(workItemId, (item) => {
+      invariant(item.state === "RUNNING" && item.runId === runId, "REVISION_CONFLICT", "Tool call does not belong to the active Work Item Run");
+      const used = item.toolCallCount ?? 0;
+      invariant(used < item.budget.maxToolCalls, "BUDGET_EXHAUSTED", `Work Item reached its ${item.budget.maxToolCalls} tool-call limit`);
+      item.toolCallCount = used + 1;
+      item.lastTool = { name: toolName, at: now() };
+      return { used: item.toolCallCount, limit: item.budget.maxToolCalls };
     });
   }
 
@@ -911,6 +973,9 @@ export class StateStore extends EventEmitter {
       const previousGoalState = goal.state;
       goal.state = nextGoalState;
       goal.autoCycleCount += 1;
+      const cycleDate = now().slice(0, 10);
+      if (goal.autoCycleDate === cycleDate) goal.autoCyclesToday = (goal.autoCyclesToday ?? 0) + 1;
+      else { goal.autoCycleDate = cycleDate; goal.autoCyclesToday = 1; }
       goal.revision += 1;
       goal.updatedAt = now();
       await atomicJson(join(goalDir, "state.json"), goal);
@@ -1149,7 +1214,7 @@ export class StateStore extends EventEmitter {
       if (metadata.summary.toLowerCase().includes(needle)) score += 2;
       if (score || options.includeContent) {
         if (!score && options.includeContent && metadata.byteLength <= 1_000_000) {
-          const content = await this.readContextContent(metadata.id, 0, metadata.byteLength, goalId);
+          const content = await this.readContextContent(metadata.id, 0, Math.min(metadata.byteLength || 1, this.config.context.contextOpenMaxBytes), goalId);
           if (content.content.toLowerCase().includes(needle)) score = 1;
         }
         if (score) matches.push({ ...metadata, score });
@@ -1159,10 +1224,10 @@ export class StateStore extends EventEmitter {
   }
 
   async requestApproval(input) {
-    object(input, "approval");
+    const request = validateApprovalRequest(input);
     const item = await this.readWorkItem(input.workItemId);
     invariant(item.goalId === input.goalId, "VALIDATION_FAILED", "Approval Goal and Work Item do not match");
-    const fingerprint = sha256(JSON.stringify({ type: input.type, requestedScope: input.requestedScope }));
+    const fingerprint = sha256(JSON.stringify({ type: request.type, requestedScope: request.requestedScope }));
     if (this.config.permissions.approvals.deduplicateEquivalentRequests) {
       const existing = (await this.listApprovals({ goalId: input.goalId, state: "PENDING" })).find((approval) => approval.fingerprint === fingerprint);
       if (existing) return existing;
@@ -1174,11 +1239,11 @@ export class StateStore extends EventEmitter {
       goalId: input.goalId,
       workItemId: input.workItemId,
       runId: input.runId,
-      type: string(input.type, "approval.type"),
-      reason: string(input.reason, "approval.reason"),
-      requestedScope: object(input.requestedScope, "approval.requestedScope"),
-      risk: input.risk ?? "medium",
-      proposedAction: input.proposedAction ?? "",
+      type: request.type,
+      reason: request.reason,
+      requestedScope: request.requestedScope,
+      risk: request.risk,
+      proposedAction: request.proposedAction,
       expiresAt: new Date(Date.now() + ttl).toISOString(),
       status: "PENDING",
       permissionSnapshotId: item.permissionSnapshotId,
@@ -1207,7 +1272,21 @@ export class StateStore extends EventEmitter {
     const goalIds = filter.goalId ? [assertId(filter.goalId, "goalId")] : await listDirectories(this.paths.goals);
     for (const goalId of goalIds) {
       for (const file of await listJson(join(this.goalDir(goalId), "approvals"))) {
-        const approval = await readJson(join(this.goalDir(goalId), "approvals", file));
+        const path = join(this.goalDir(goalId), "approvals", file);
+        let approval = await readJson(path);
+        if (approval.status === "PENDING" && Date.parse(approval.expiresAt) <= Date.now()) {
+          approval = await DirectoryLock.with(`${path}.lock`, async () => {
+            const current = await readJson(path);
+            if (current.status !== "PENDING" || Date.parse(current.expiresAt) > Date.now()) return current;
+            current.status = "EXPIRED";
+            current.decidedAt = now();
+            current.revision += 1;
+            await atomicJson(path, current);
+            await this.updateGoal(goalId, (goal) => { goal.pendingApprovalCount = Math.max(0, goal.pendingApprovalCount - 1); });
+            await this.appendEvent("approval.expired", { approvalId: current.id }, { goalId, workItemId: current.workItemId, runId: current.runId });
+            return current;
+          });
+        }
         if (!filter.state || approval.status === filter.state) items.push(approval);
       }
     }
@@ -1224,6 +1303,11 @@ export class StateStore extends EventEmitter {
       invariant(approval.status === "PENDING", "REVISION_CONFLICT", "Approval has already been decided");
       if (Date.parse(approval.expiresAt) <= Date.now()) {
         approval.status = "EXPIRED";
+        approval.decidedAt = now();
+        approval.revision += 1;
+        await atomicJson(index.path, approval);
+        await this.updateGoal(approval.goalId, (goal) => { goal.pendingApprovalCount = Math.max(0, goal.pendingApprovalCount - 1); });
+        await this.appendEvent("approval.expired", { approvalId }, { goalId: approval.goalId, workItemId: approval.workItemId, runId: approval.runId });
         throw new PiWorkError("REVISION_CONFLICT", "Approval has expired");
       }
       approval.status = decision === "approve" ? "APPROVED" : "DENIED";

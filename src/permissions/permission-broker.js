@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
 
 function within(root, candidate) {
@@ -35,19 +35,23 @@ export class PermissionBroker {
 
   async canonicalForCreate(path, workspace) {
     const target = isAbsolute(path) ? resolve(path) : resolve(workspace, path);
-    let parent = dirname(target);
+    let cursor = target;
+    const suffix = [];
     while (true) {
       try {
-        parent = await realpath(parent);
-        break;
+        const canonical = await realpath(cursor);
+        const metadata = await lstat(canonical);
+        invariant(metadata.isFile() || metadata.isDirectory(), "PERMISSION_DENIED", "Sockets, devices, FIFOs, and special files are forbidden");
+        invariant(!suffix.length || metadata.isDirectory(), "PERMISSION_DENIED", "A new path can only be created beneath a directory");
+        return resolve(canonical, ...suffix);
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
-        const next = dirname(parent);
-        invariant(next !== parent, "PERMISSION_DENIED", "Cannot resolve a safe parent directory");
-        parent = next;
+        const next = dirname(cursor);
+        invariant(next !== cursor, "PERMISSION_DENIED", "Cannot resolve a safe parent directory");
+        suffix.unshift(basename(cursor));
+        cursor = next;
       }
     }
-    return resolve(parent, relative(parent, target));
   }
 
   async hardDenied(path) {
@@ -71,7 +75,9 @@ export class PermissionBroker {
     const grant = snapshot.grants.find((item) => {
       if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) return false;
       const scope = item.requestedScope ?? item;
-      return item.type === `filesystem.${access}` && scope.access === access && typeof scope.path === "string" && within(resolve(scope.path), canonical);
+      if (item.type !== `filesystem.${access}` || scope.access !== access || typeof scope.path !== "string") return false;
+      const approved = resolve(scope.path);
+      return scope.recursive === true ? within(approved, canonical) : approved === canonical;
     });
     if (grant) return { decision: "ALLOW", canonical, rule: "approval-grant", grant };
     return { decision: this.config.permissions.askForUnknownPaths ? "ASK" : "DENY", canonical, rule: "unknown-path" };

@@ -50,6 +50,7 @@ Usage:
   pi-work config effective [--redact]
   pi-work goal new [--title T --prompt P --workspace PATH]
   pi-work goal list|show <goal-id>
+  pi-work goal design <goal-id>
   pi-work goal message <goal-id> --message TEXT [--type GOAL_FEEDBACK]
   pi-work goal pause|resume|abort|abandon|reopen <goal-id>
   pi-work goal core-save <goal-id> --file FILE [--source USER_EDITED]
@@ -119,6 +120,14 @@ async function handleGoal(args, flags, client, config) {
     return client.get(`/api/v1/goals${query}`);
   }
   if (action === "show") return client.get(`/api/v1/goals/${encodeURIComponent(args[1])}`);
+  if (action === "design") {
+    const goalId = encodeURIComponent(args[1]);
+    const [cycles, messages] = await Promise.all([
+      client.get(`/api/v1/goals/${goalId}/cycles?type=GOAL_DESIGN`),
+      client.get(`/api/v1/goals/${goalId}/messages`),
+    ]);
+    return { cycles: cycles.items, messages: messages.items };
+  }
   if (action === "message") {
     if (!flags.message) throw new Error("goal message requires --message TEXT");
     return client.post(`/api/v1/goals/${encodeURIComponent(args[1])}/messages`, { type: flags.type ?? "GOAL_FEEDBACK", content: flags.message, targetWorkItemId: flags["work-item"] ?? null });
@@ -273,4 +282,3 @@ export async function main(argv) {
 }
 
 export { parseArguments, resolveSession, usage };
-

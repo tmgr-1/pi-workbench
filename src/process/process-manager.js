@@ -32,6 +32,7 @@ export class ProcessManager {
     this.permissions = new PermissionBroker(config, store);
     this.children = new Map();
     this.timers = new Map();
+    this.monitors = new Map();
   }
 
   lockPath() {
@@ -52,6 +53,14 @@ export class ProcessManager {
     invariant(context.role === "WORKER" || context.role === "USER", "PERMISSION_DENIED", "Only an authorized Worker or user can start the Managed Process");
     if (context.role === "WORKER") invariant(context.permission.allowManagedProcessStart, "PERMISSION_DENIED", "The current Brief does not authorize Managed Process start");
     const specInput = validateProcessSpec(input, this.config.managedProcess.maxHardTimeoutSeconds);
+    const disallowedEnvironment = Object.keys(specInput.environment).filter((name) => !this.config.permissions.environmentAllowlist.includes(name) || ["PATH", "TMPDIR"].includes(name));
+    invariant(!disallowedEnvironment.length, "PERMISSION_DENIED", `Managed Process environment contains disallowed names: ${disallowedEnvironment.join(", ")}`);
+    if (context.role === "WORKER") {
+      const constraints = context.permission.managedProcessConstraints;
+      invariant(constraints, "PERMISSION_DENIED", "Managed Process authorization has no frozen constraints");
+      if (constraints.maxHardTimeoutSeconds !== null) invariant(specInput.hardTimeoutSeconds <= constraints.maxHardTimeoutSeconds, "PERMISSION_DENIED", "Managed Process timeout exceeds the Brief constraint");
+      if (constraints.allowedExecutables.length) invariant(constraints.allowedExecutables.includes(specInput.argv[0]), "PERMISSION_DENIED", "Managed Process executable is outside the Brief constraint");
+    }
     const cwd = context.role === "WORKER"
       ? await this.permissions.requirePath(context, specInput.cwd, "read", "Start a Managed Process from this directory")
       : specInput.cwd;
@@ -101,23 +110,37 @@ export class ProcessManager {
       };
       await atomicJson(join(directory, "spec.json"), spec);
       await atomicJson(join(directory, "state.json"), state);
-      await this.store.appendEvent("process.start_requested", { processId: id, purpose: spec.purpose }, { goalId: context.goalId, workItemId: context.workItemId, runId: context.runId });
-      const stdout = await open(join(directory, "stdout.log"), "a", 0o600);
-      const stderr = await open(join(directory, "stderr.log"), "a", 0o600);
+      await this.store.writeIndex("processes", id, { goalId: context.goalId, path: directory });
+      slot.jobId = id;
+      slot.state = "STARTING";
+      slot.revision += 1;
+      await atomicJson(this.store.paths.processActive, slot);
+      let stdout = null;
+      let stderr = null;
       let child;
       try {
+        await this.store.appendEvent("process.start_requested", { processId: id, purpose: spec.purpose }, { goalId: context.goalId, workItemId: context.workItemId, runId: context.runId });
+        stdout = await open(join(directory, "stdout.log"), "a", 0o600);
+        stderr = await open(join(directory, "stderr.log"), "a", 0o600);
         child = await this.sandbox.spawnManaged(specInput.argv, {
           workspace: context.permission.workspace,
           workspaceWritable: false,
           cwd,
           temporary,
           outputDirectory,
-          network: context.permission.network.mode === "allowlist" && context.permission.network.domains.length > 0,
+          // Do not translate a domain allowlist into unrestricted raw network.
+          // Long-running jobs are offline in 0.3; brokered web/browser tools own
+          // hostname-scoped egress.
+          network: false,
           runtimePaths: [dirname(process.execPath)],
           path: `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
           environmentOverrides: specInput.environment,
           stdoutFd: stdout.fd,
           stderrFd: stderr.fd,
+          limits: {
+            ...this.config.managedProcess.limits,
+            maxFileBytes: Math.min(this.config.managedProcess.maxLogBytesPerStream, this.config.managedProcess.maxArtifactBytes),
+          },
         });
         const identity = await waitForIdentity(child.pid);
         invariant(identity, "SANDBOX_UNAVAILABLE", "Managed Process exited before its identity could be recorded");
@@ -135,9 +158,9 @@ export class ProcessManager {
         slot.state = "RUNNING";
         slot.revision += 1;
         await atomicJson(this.store.paths.processActive, slot);
-        await this.store.writeIndex("processes", id, { goalId: context.goalId, path: directory });
         this.attachChild(id, child);
         this.scheduleTimeout(id, state.hardTimeoutAt);
+        this.scheduleMonitor(id);
         child.unref();
         await this.store.appendEvent("process.started", { processId: id, pid: state.pid, pgid: state.pgid, hardTimeoutAt: state.hardTimeoutAt }, { goalId: context.goalId, workItemId: context.workItemId, runId: context.runId });
         return this.withSpec(state, spec, outputDirectory);
@@ -151,11 +174,17 @@ export class ProcessManager {
         state.revision += 1;
         await atomicJson(join(directory, "state.json"), state);
         await atomicJson(join(directory, "result.json"), this.resultFromState(state));
-        await this.store.appendEvent("process.start_failed", { processId: id, error: error.message }, { goalId: context.goalId, workItemId: context.workItemId, runId: context.runId });
+        if (slot.jobId === id) {
+          slot.jobId = null;
+          slot.state = null;
+          slot.revision += 1;
+          await atomicJson(this.store.paths.processActive, slot);
+        }
+        await this.store.appendEvent("process.start_failed", { processId: id, error: error.message }, { goalId: context.goalId, workItemId: context.workItemId, runId: context.runId }).catch(() => {});
         throw error;
       } finally {
-        await stdout.close();
-        await stderr.close();
+        await stdout?.close().catch(() => {});
+        await stderr?.close().catch(() => {});
       }
     });
   }
@@ -174,6 +203,71 @@ export class ProcessManager {
     }, Math.min(delay, 2_147_483_647));
     timer.unref();
     this.timers.set(processId, timer);
+  }
+
+  scheduleMonitor(processId) {
+    const existing = this.monitors.get(processId);
+    if (existing) clearInterval(existing);
+    const monitor = setInterval(() => this.observe(processId).catch(() => {}), this.config.managedProcess.heartbeatIntervalMs);
+    monitor.unref();
+    this.monitors.set(processId, monitor);
+  }
+
+  async observe(processId) {
+    const state = await this.store.readProcess(processId).catch(() => null);
+    if (!state || TERMINAL.has(state.state) || state.state === "NEEDS_REVIEW") {
+      this.cleanupTracking(processId);
+      return;
+    }
+    const identity = await processIdentity(state.pid);
+    if (identity && identity.startTimeTicks === state.processStartTime && identity.pgid === state.pgid) {
+      await DirectoryLock.with(this.lockPath(), async () => {
+        const current = await this.store.readProcess(processId);
+        if (TERMINAL.has(current.state) || current.state === "NEEDS_REVIEW") return;
+        current.lastHeartbeatAt = now();
+        current.revision += 1;
+        await atomicJson(join(this.jobDir(processId), "state.json"), current);
+      });
+      return;
+    }
+    // A locally spawned child has an authoritative exit event with its status.
+    // Let that event win over this sampling race.
+    if (!identity && this.children.has(processId)) return;
+    await this.finalizeObservedLoss(processId, identity);
+  }
+
+  async finalizeObservedLoss(processId, observedIdentity) {
+    let finished = null;
+    await DirectoryLock.with(this.lockPath(), async () => {
+      const slot = await readJson(this.store.paths.processActive);
+      if (slot.jobId !== processId) { this.cleanupTracking(processId); return; }
+      const state = await this.store.readProcess(processId);
+      if (TERMINAL.has(state.state) || state.state === "NEEDS_REVIEW") { this.cleanupTracking(processId); return; }
+      const identity = await processIdentity(state.pid);
+      if (identity && identity.startTimeTicks === state.processStartTime && identity.pgid === state.pgid) return;
+      if (identity || observedIdentity) {
+        state.state = "NEEDS_REVIEW";
+        state.reason = "PID, start time, or process group changed while monitoring the Managed Process";
+        slot.state = "NEEDS_REVIEW";
+      } else {
+        state.state = "FAILED";
+        state.endedAt = now();
+        state.reason = "Recovered Managed Process exited without an observable exit status";
+        await atomicJson(join(this.jobDir(processId), "result.json"), this.resultFromState(state));
+        slot.jobId = null;
+        slot.state = null;
+      }
+      state.revision += 1;
+      slot.revision += 1;
+      await atomicJson(join(this.jobDir(processId), "state.json"), state);
+      await atomicJson(this.store.paths.processActive, slot);
+      this.cleanupTracking(processId);
+      finished = state;
+    });
+    if (!finished) return;
+    await this.store.appendEvent(finished.state === "NEEDS_REVIEW" ? "process.recovery_required" : "process.finished", { processId, finalState: finished.state, reason: finished.reason }, { goalId: finished.goalId, workItemId: finished.createdByWorkItemId });
+    const goal = await this.store.readGoal(finished.goalId, { internal: true }).catch(() => null);
+    if (goal?.state === "ACTIVE") await this.store.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: finished.goalId, workItemId: finished.createdByWorkItemId, priority: goal.priority + 15, reason: `process:${processId}` });
   }
 
   async finalizeExit(processId, code, signal) {
@@ -211,6 +305,7 @@ export class ProcessManager {
       if (context.expectedProcessId && slot.jobId !== context.expectedProcessId) return null;
       const state = await this.store.readProcess(slot.jobId);
       invariant(!TERMINAL.has(state.state), "REVISION_CONFLICT", "Managed Process is already finished");
+      if (context.actor === "SUPERVISOR") invariant(context.goalId === state.goalId, "PERMISSION_DENIED", "A Supervisor cannot stop another Goal's Managed Process");
       await this.store.appendEvent("process.stop_requested", { processId: state.id, actor: context.actor ?? "USER", reason }, { goalId: state.goalId, workItemId: state.createdByWorkItemId });
       state.state = "STOPPING";
       state.revision += 1;
@@ -261,6 +356,9 @@ export class ProcessManager {
     const timer = this.timers.get(processId);
     if (timer) clearTimeout(timer);
     this.timers.delete(processId);
+    const monitor = this.monitors.get(processId);
+    if (monitor) clearInterval(monitor);
+    this.monitors.delete(processId);
   }
 
   resultFromState(state) {
@@ -348,6 +446,7 @@ export class ProcessManager {
         await atomicJson(join(this.jobDir(state.id), "state.json"), state);
         await atomicJson(this.store.paths.processActive, slot);
         this.scheduleTimeout(state.id, state.hardTimeoutAt);
+        this.scheduleMonitor(state.id);
         return { occupied: true, recovered: true, processId: state.id };
       }
       if (!identity) {
@@ -382,5 +481,7 @@ export class ProcessManager {
     }
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    for (const monitor of this.monitors.values()) clearInterval(monitor);
+    this.monitors.clear();
   }
 }

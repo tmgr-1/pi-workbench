@@ -118,11 +118,13 @@ function recordTable(headers, rows) {
 }
 
 async function renderGoal(goalId) {
-  const [goal, revisions, directions, workItems] = await Promise.all([
+  const [goal, revisions, directions, workItems, cycles, messages] = await Promise.all([
     api(`/api/v1/goals/${goalId}`),
     api(`/api/v1/goals/${goalId}/core-goal/revisions`),
     api(`/api/v1/goals/${goalId}/directions`),
     api(`/api/v1/goals/${goalId}/work-items`),
+    api(`/api/v1/goals/${goalId}/cycles?type=GOAL_DESIGN`),
+    api(`/api/v1/goals/${goalId}/messages`),
   ]);
   const panel = $("#goal-detail");
   panel.replaceChildren();
@@ -132,8 +134,15 @@ async function renderGoal(goalId) {
   ]);
   panel.append(header);
   const buttons = element("div", { class: "button-row" });
+  const openCoreEditor = (markdown = "", source = "USER_EDITED") => {
+    const form = $("#core-form");
+    form.elements.goalId.value = goal.id;
+    form.elements.markdown.value = markdown;
+    form.elements.source.value = source;
+    $("#core-dialog").showModal();
+  };
   const coreButton = element("button", { text: "保存 Core Goal" });
-  coreButton.addEventListener("click", () => { $("#core-form").elements.goalId.value = goal.id; $("#core-dialog").showModal(); });
+  coreButton.addEventListener("click", () => openCoreEditor());
   buttons.append(coreButton);
   const actions = goal.state === "PAUSED" ? ["resume"] : goal.state === "ABANDONED" ? [] : ["pause", "abort", "abandon"];
   for (const action of actions) {
@@ -143,6 +152,32 @@ async function renderGoal(goalId) {
   }
   panel.append(buttons);
   panel.append(element("div", { class: "markdown-preview", text: `Initial prompt\n\n${goal.initialPrompt}\n\nBackground\n\n${goal.background || "—"}\n\nWorkspace\n\n${goal.workspacePath}` }));
+
+  if (goal.state === "DESIGNING") {
+    const design = element("section", { class: "subsection design-box" });
+    design.append(element("h2", { text: "Goal Design" }));
+    const latest = [...cycles.items].reverse().find((cycle) => cycle.decision?.type === "CORE_GOAL_CANDIDATE");
+    if (latest) {
+      design.append(element("pre", { class: "markdown-preview", text: latest.decision.markdown || "Supervisor returned an empty candidate." }));
+      const accept = element("button", { class: "primary", text: "以此候选创建 revision" });
+      accept.addEventListener("click", () => openCoreEditor(latest.decision.markdown, "USER_ACCEPTED_SUPERVISOR_CANDIDATE"));
+      design.append(accept);
+    } else design.append(element("p", { text: "Supervisor 正在生成候选；事件流完成后会自动刷新。" }));
+    const feedback = element("form", { class: "inline-form" });
+    const feedbackInput = element("textarea", { name: "feedback", rows: 3, placeholder: "补充会改变执行行为的范围、限制或验收条件", required: true });
+    const send = element("button", { class: "quiet", text: "发送给 Goal Design" });
+    feedback.append(feedbackInput, send);
+    feedback.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: feedbackInput.value });
+      feedbackInput.value = "";
+      await renderGoal(goal.id);
+    });
+    design.append(feedback);
+    const prior = messages.items.filter((message) => message.type === "GOAL_FEEDBACK");
+    if (prior.length) design.append(element("p", { class: "hint", text: `${prior.length} 条 Goal Design feedback 已持久化。` }));
+    panel.append(design);
+  }
 
   const core = element("section", { class: "subsection" });
   core.append(element("div", { class: "subhead" }, [element("h2", { text: "Core Goal revisions" }), element("span", { text: `active: ${goal.activeCoreGoalRevision ?? "none"}` })]));

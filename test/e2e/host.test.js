@@ -12,6 +12,7 @@ import { loadConfig } from "../../src/core/config.js";
 import { StateStore } from "../../src/store/state-store.js";
 import { SandboxAdapter } from "../../src/sandbox/sandbox-adapter.js";
 import { BrowserAdapter } from "../../src/browser/browser-adapter.js";
+import { ToolService } from "../../src/tools/tool-service.js";
 import { RpcClient } from "../../src/pi/rpc-client.js";
 
 const execFileAsync = promisify(execFile);
@@ -220,20 +221,28 @@ test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slo
     assert.match((await api("GET", `/api/v1/process/log?processId=${processJob.id}`)).content, /managed-ok/);
 
     // Real isolated Chrome/CDP and side-effect Approval boundary.
-    const pageServer = createServer((_request, response) => {
+    let blockedOriginHits = 0;
+    let pagePort;
+    const pageServer = createServer((request, response) => {
+      if (request.url === "/must-not-load") blockedOriginHits += 1;
       response.writeHead(200, { "content-type": "text/html" });
-      response.end('<!doctype html><title>Pi E2E Page</title><main><h1>Visible structure</h1><button id="safe">Expand</button><button id="submit" type="submit">Submit purchase</button></main>');
+      response.end(`<!doctype html><title>Pi E2E Page</title><main><h1>Visible structure</h1><img src="http://localhost:${pagePort}/must-not-load"><button id="safe">Expand</button><button id="submit" type="submit">Submit purchase</button></main>`);
     });
     await new Promise((resolvePromise) => pageServer.listen(0, "127.0.0.1", resolvePromise));
     try {
-      const pagePort = pageServer.address().port;
+      pagePort = pageServer.address().port;
       config.browser.allowedDomains = ["127.0.0.1"];
       const browser = new BrowserAdapter(config, store, sandbox);
       const item = await store.readWorkItem(reviewed.id);
       const permission = await store.readPermissionSnapshot(goal.id, item.permissionSnapshotId);
       permission.allowBrowser = true; permission.network.domains = ["127.0.0.1"];
+      permission.grants = [{ type: "network", requestedScope: { domain: "127.0.0.1", protocol: "http:", action: "fetch" } }];
       const browserContext = { role: "WORKER", goalId: goal.id, workItemId: item.id, sessionId: item.sessionId, runId: "run_00000000000000E2E1", permission };
+      const fetched = await new ToolService(config, store, sandbox).webFetch({ url: `http://127.0.0.1:${pagePort}/` }, browserContext);
+      assert.match(fetched.content, /Pi E2E Page/);
       await browser.navigate(`http://127.0.0.1:${pagePort}/`, browserContext);
+      assert.equal(blockedOriginHits, 0, "browser subresource escaped the domain-scoped egress proxy");
+      assert.ok(browser.sessions.get(browserContext.runId).egress.blocked.some((entry) => entry.url.includes("localhost")), "blocked browser egress was not audited");
       assert.match(JSON.stringify(await browser.structure(browserContext)), /Visible structure/);
       const screenshot = await browser.screenshot({ format: "png" }, browserContext);
       assert.ok(screenshot.byteLength > 100);

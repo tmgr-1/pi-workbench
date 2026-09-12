@@ -124,6 +124,38 @@ export class PiAdapter {
     }).start();
     const identity = await processIdentity(client.child.pid);
     await run.onSpawn?.({ pid: client.child.pid, processStartTime: identity?.startTimeTicks ?? null, client });
+    let budgetError = null;
+    let turns = 0;
+    let completedTokens = 0;
+    let currentTokens = 0;
+    let aborting = false;
+    const exhaust = (message) => {
+      if (budgetError) return;
+      budgetError = new PiWorkError("BUDGET_EXHAUSTED", message);
+      Promise.resolve(run.onBudgetExhausted?.(budgetError)).catch(() => {});
+      if (!aborting) {
+        aborting = true;
+        client.abort().catch(() => {});
+      }
+    };
+    const onMessage = (message) => {
+      if (!run.budget) return;
+      if (message.type === "turn_start") {
+        turns += 1;
+        if (turns > run.budget.maxTurns) exhaust(`Agent Run reached its ${run.budget.maxTurns} turn limit`);
+      }
+      if (message.type === "message_update" && Number.isFinite(message.usage?.totalTokens)) {
+        currentTokens = message.usage.totalTokens;
+        if (completedTokens + currentTokens > run.budget.tokenLimit) exhaust(`Agent Run reached its ${run.budget.tokenLimit} token limit`);
+      }
+      if (message.type === "message_end" && message.message?.role === "assistant") {
+        const total = message.message.usage?.totalTokens ?? message.message.usage?.total ?? currentTokens;
+        if (Number.isFinite(total)) completedTokens += total;
+        currentTokens = 0;
+        if (completedTokens > run.budget.tokenLimit) exhaust(`Agent Run reached its ${run.budget.tokenLimit} token limit`);
+      }
+    };
+    client.on("message", onMessage);
     try {
       await client.command("set_auto_compaction", { enabled: false });
       await client.command("set_steering_mode", { mode: "one-at-a-time" });
@@ -131,6 +163,7 @@ export class PiAdapter {
       const settled = client.waitForEvent("agent_settled", run.timeoutMs);
       await client.command("prompt", { message: run.prompt }, 15000);
       await settled;
+      if (budgetError) throw budgetError;
       const [assistant, stats, state] = await Promise.all([
         client.command("get_last_assistant_text").catch(() => ({ text: null })),
         client.command("get_session_stats").catch(() => null),
@@ -138,6 +171,7 @@ export class PiAdapter {
       ]);
       return { assistantText: assistant?.text ?? null, stats, state, stderr: client.stderr };
     } finally {
+      client.off("message", onMessage);
       await client.stop(this.config.pi.stopGraceMs);
     }
   }

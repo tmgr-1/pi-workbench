@@ -3,16 +3,8 @@ import { lookup } from "node:dns/promises";
 import { readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
-import { ensureDir } from "../core/fs.js";
-
-function isPrivateAddress(address) {
-  return /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(address)
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(address)
-    || address === "::1"
-    || address === "::"
-    || /^f[cd][0-9a-f]{2}:/i.test(address)
-    || /^fe80:/i.test(address);
-}
+import { ensureDir, sha256 } from "../core/fs.js";
+import { BrowserEgressProxy, hostnameMatches, normalizeHostname, privateAddress as isPrivateAddress } from "./egress-proxy.js";
 
 async function waitForFile(path, child, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
@@ -88,6 +80,11 @@ class CdpConnection {
     });
   }
 
+  on(method, listener) {
+    this.listeners.set(method, [...(this.listeners.get(method) ?? []), listener]);
+    return () => this.listeners.set(method, (this.listeners.get(method) ?? []).filter((item) => item !== listener));
+  }
+
   close() {
     this.socket?.close();
   }
@@ -120,50 +117,60 @@ export class BrowserAdapter {
     const temporary = join(this.config.paths.stateDir, "tmp", context.runId, "browser");
     await ensureDir(profile);
     await ensureDir(temporary);
-    const canonicalExecutable = await import("node:fs/promises").then((module) => module.realpath(executable));
-    const bwrap = await this.sandbox.buildArguments({
-      workspace: profile,
-      workspaceWritable: true,
-      cwd: profile,
-      temporary,
-      network: true,
-      dieWithParent: true,
-      // These are Chrome runtime data, not user configuration. Mount them
-      // read-only and individually so the otherwise synthetic /etc and /var do
-      // not expose unrelated host state.
-      runtimePaths: [
-        dirname(canonicalExecutable),
-        "/etc/machine-id",
-        "/etc/fonts",
-        "/var/cache/fontconfig",
-      ],
-      path: "/usr/local/bin:/usr/bin:/bin",
-      environmentOverrides: { PI_WORK_BROWSER: "1" },
+    const allowedDomains = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])];
+    const egress = new BrowserEgressProxy(allowedDomains, {
+      onBlocked: (entry) => {
+        let origin = "invalid-url";
+        try { origin = new URL(entry.url).origin; } catch {}
+        return this.store.appendEvent("browser.egress_blocked", { origin, reason: entry.reason }, context).catch(() => {});
+      },
     });
-    bwrap.push("--", executable,
-      "--headless=new",
-      // Chrome is always launched inside our mandatory bubblewrap user/mount/PID
-      // namespace. Its distro SUID helper cannot operate there, so disable only
-      // Chrome's inner sandbox instead of weakening the outer Workbench sandbox.
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-      "--remote-debugging-address=127.0.0.1",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${profile}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-sync",
-      "--disable-background-networking",
-      "--disable-component-update",
-      "--disable-default-apps",
-      "--disable-dev-shm-usage",
-      "--disable-features=OptimizationHints,MediaRouter",
-      "about:blank");
-    const child = spawn(this.sandbox.backend, bwrap, { stdio: ["ignore", "ignore", "pipe"], detached: true });
+    let child = null;
     let stderr = "";
-    child.stderr.on("data", (chunk) => { stderr = `${stderr}${chunk}`.slice(-16000); });
-    child.on("error", () => {});
     try {
+      const proxyPort = await egress.start();
+      const canonicalExecutable = await import("node:fs/promises").then((module) => module.realpath(executable));
+      const bwrap = await this.sandbox.buildArguments({
+        workspace: profile,
+        workspaceWritable: true,
+        cwd: profile,
+        temporary,
+        network: true,
+        dieWithParent: true,
+        // These are Chrome runtime data, not user configuration. Mount them
+        // read-only and individually so the otherwise synthetic /etc and /var do
+        // not expose unrelated host state.
+        runtimePaths: [dirname(canonicalExecutable), "/etc/machine-id", "/etc/fonts", "/var/cache/fontconfig"],
+        path: "/usr/local/bin:/usr/bin:/bin",
+        environmentOverrides: { PI_WORK_BROWSER: "1" },
+      });
+      bwrap.push("--", executable,
+        "--headless=new",
+        // Chrome is always launched inside our mandatory bubblewrap user/mount/PID
+        // namespace. Its distro SUID helper cannot operate there, so disable only
+        // Chrome's inner sandbox instead of weakening the outer Workbench sandbox.
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        `--proxy-server=http://127.0.0.1:${proxyPort}`,
+        "--proxy-bypass-list=<-loopback>",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+        "--disable-quic",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=0",
+        `--user-data-dir=${profile}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-sync",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-dev-shm-usage",
+        "--disable-features=OptimizationHints,MediaRouter",
+        "about:blank");
+      child = spawn(this.sandbox.backend, bwrap, { stdio: ["ignore", "ignore", "pipe"], detached: true });
+      child.stderr.on("data", (chunk) => { stderr = `${stderr}${chunk}`.slice(-16000); });
+      child.on("error", () => {});
       const endpoint = await waitForFile(join(profile, "DevToolsActivePort"), child);
       const [port] = endpoint.trim().split("\n");
       const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());
@@ -173,11 +180,30 @@ export class BrowserAdapter {
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
       await cdp.send("Accessibility.enable");
-      const session = { child, cdp, profile, temporary, port: Number(port), currentOrigin: null, stderr: () => stderr };
+      const session = { child, cdp, egress, profile, temporary, port: Number(port), currentOrigin: null, mutatingRequestAllowance: null, stderr: () => stderr };
+      cdp.on("Fetch.requestPaused", (event) => {
+        const method = String(event.request?.method ?? "GET").toUpperCase();
+        const target = event.request?.url ?? "invalid-url";
+        let origin = null;
+        try { origin = new URL(target).origin; } catch {}
+        const allowance = session.mutatingRequestAllowance;
+        const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
+        const permitted = !mutating || allowance && allowance.remaining > 0 && allowance.expiresAt > Date.now() && allowance.origin === origin;
+        if (permitted) {
+          if (mutating) allowance.remaining -= 1;
+          cdp.send("Fetch.continueRequest", { requestId: event.requestId }).catch(() => {});
+        } else {
+          egress.recordBlocked(target, `mutating-method-${method}`);
+          cdp.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+        }
+      });
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "http://*", requestStage: "Request" }, { urlPattern: "https://*", requestStage: "Request" }] });
+      await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => {});
       this.sessions.set(context.runId, session);
       return session;
     } catch (error) {
-      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      try { if (child?.pid) process.kill(-child.pid, "SIGKILL"); } catch {}
+      await egress.close().catch(() => {});
       throw new PiWorkError("SANDBOX_UNAVAILABLE", "Could not start isolated browser", { cause: error, details: { stderr } });
     }
   }
@@ -188,10 +214,10 @@ export class BrowserAdapter {
     invariant(["http:", "https:"].includes(url.protocol), "PERMISSION_DENIED", "Browser navigation only allows HTTP(S)");
     invariant(!url.username && !url.password, "PERMISSION_DENIED", "Credentials in URLs are forbidden");
     const allowedDomains = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])].map((item) => item.toLowerCase());
-    const explicitlyAllowed = allowedDomains.some((domain) => url.hostname.toLowerCase() === domain || url.hostname.toLowerCase().endsWith(`.${domain}`));
+    const explicitlyAllowed = allowedDomains.some((domain) => hostnameMatches(url.hostname, domain));
     if (!explicitlyAllowed) {
       invariant(this.config.browser.allowPublicReadNavigation, "APPROVAL_REQUIRED", `Browser domain requires Approval: ${url.hostname}`);
-      const addresses = await lookup(url.hostname, { all: true });
+      const addresses = await lookup(normalizeHostname(url.hostname), { all: true });
       invariant(addresses.length > 0 && addresses.every((entry) => !isPrivateAddress(entry.address)), "PERMISSION_DENIED", "Browser navigation to private or loopback addresses requires an explicit domain allowlist");
     }
     if (session.currentOrigin && session.currentOrigin !== url.origin && !explicitlyAllowed) {
@@ -201,7 +227,7 @@ export class BrowserAdapter {
         runId: context.runId,
         type: "network",
         reason: `Browser cross-origin navigation from ${session.currentOrigin} to ${url.origin}`,
-        requestedScope: { domain: url.hostname, action: "navigate" },
+        requestedScope: { domain: normalizeHostname(url.hostname), action: "navigate" },
         proposedAction: `Navigate to ${url.origin}`,
       });
       throw new PiWorkError("APPROVAL_REQUIRED", "Cross-origin browser navigation requires Approval", { details: { approvalId: approval.id, action: `navigate ${url.origin}` } });
@@ -214,10 +240,12 @@ export class BrowserAdapter {
     const currentUrl = session?.currentOrigin ?? null;
     return context.permission.grants.some((grant) => {
       if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now()) return false;
+      if (grant.type !== "credential") return false;
       const scope = grant.requestedScope ?? {};
       if (scope.action !== action) return false;
       if (scope.selector && scope.selector !== input.selector) return false;
       if (scope.url && scope.url !== input.url && scope.url !== currentUrl) return false;
+      if (scope.valueSha256 && scope.valueSha256 !== sha256(String(input.value ?? ""))) return false;
       return true;
     });
   }
@@ -225,12 +253,19 @@ export class BrowserAdapter {
   async navigate(raw, context) {
     const session = await this.ensure(context);
     const url = await this.checkUrl(raw, context, session);
+    const explicitlyAllowed = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])].some((domain) => hostnameMatches(url.hostname, domain));
+    session.egress.authorizeNavigation(url, { allowPrivate: explicitlyAllowed });
+    const blockedBefore = session.egress.blocked.length;
     const loaded = session.cdp.once("Page.loadEventFired", 15000).catch(() => null);
     const result = await session.cdp.send("Page.navigate", { url: url.href });
+    if (result.errorText && session.egress.blocked.length > blockedBefore) {
+      const blocked = session.egress.blocked.at(-1);
+      await this.checkUrl(blocked.url, context, { ...session, currentOrigin: session.currentOrigin ?? url.origin });
+    }
     invariant(!result.errorText, "VALIDATION_FAILED", `Browser navigation failed: ${result.errorText}`);
     await loaded;
     const location = await this.evaluate(session, "location.href");
-    const final = await this.checkUrl(location, context, { ...session, currentOrigin: session.currentOrigin });
+    const final = await this.checkUrl(location, context, { ...session, currentOrigin: session.currentOrigin ?? url.origin });
     session.currentOrigin = final.origin;
     return { url: final.href, origin: final.origin, frameId: result.frameId };
   }
@@ -269,13 +304,19 @@ export class BrowserAdapter {
 
   async requireActionApproval(action, input, context) {
     if (this.hasActionGrant(action, input, context)) return false;
+    const session = this.sessions.get(context.runId);
     const approval = await this.store.requestApproval({
       goalId: context.goalId,
       workItemId: context.workItemId,
       runId: context.runId,
-      type: action === "upload-file" ? "filesystem.read" : "credential",
+      type: "credential",
       reason: `Browser action requires user confirmation: ${action}`,
-      requestedScope: { action, selector: input.selector ?? null, url: input.url ?? null },
+      requestedScope: {
+        action,
+        selector: input.selector ?? null,
+        url: session?.currentOrigin ?? input.url ?? null,
+        ...(input.value === undefined ? {} : { valueSha256: sha256(String(input.value)), valueLength: String(input.value).length }),
+      },
       proposedAction: `${action} in the isolated browser profile`,
     });
     throw new PiWorkError("APPROVAL_REQUIRED", `Browser action requires Approval: ${action}`, { details: { approvalId: approval.id, action } });
@@ -289,10 +330,23 @@ export class BrowserAdapter {
     const text = `${info.text} ${info.href ?? ""}`.toLowerCase();
     let action = input.action ?? "click";
     if (info.type === "submit" || info.tag === "button" && /(submit|send|publish|delete|remove|buy|purchase|pay|grant|authorize|login|sign in)/i.test(text)) action = "submit-form";
-    if (this.config.browser.requireApprovalFor.includes(action)) await this.requireActionApproval(action, input, context);
+    if (info.href) {
+      const target = await this.checkUrl(info.href, context, session);
+      const explicit = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])].some((domain) => hostnameMatches(target.hostname, domain));
+      session.egress.authorizeNavigation(target, { allowPrivate: explicit });
+    }
+    if (this.config.browser.requireApprovalFor.includes(action)) {
+      await this.requireActionApproval(action, input, context);
+      session.mutatingRequestAllowance = { origin: session.currentOrigin, remaining: 1, expiresAt: Date.now() + 10_000 };
+    }
     const selector = JSON.stringify(input.selector);
+    const loaded = info.href ? session.cdp.once("Page.loadEventFired", 3000).catch(() => null) : null;
     const clicked = await this.evaluate(session, `(() => { const e=document.querySelector(${selector}); if(!e) return false; e.click(); return true; })()`);
-    return { clicked, element: info, url: await this.evaluate(session, "location.href") };
+    if (loaded) await loaded;
+    const location = await this.evaluate(session, "location.href");
+    const final = await this.checkUrl(location, context, session);
+    session.currentOrigin = final.origin;
+    return { clicked, element: info, url: final.href };
   }
 
   async input(input, context) {
@@ -313,6 +367,7 @@ export class BrowserAdapter {
     try { process.kill(-session.child.pid, "SIGTERM"); } catch {}
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
     try { process.kill(-session.child.pid, "SIGKILL"); } catch {}
+    await session.egress.close().catch(() => {});
     await rm(session.temporary, { recursive: true, force: true });
   }
 

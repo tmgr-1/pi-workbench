@@ -102,7 +102,8 @@ export const EVENT_TYPES = Object.freeze([
   "tool.denied",
   "context.object_created",
   "context.opened",
+  "browser.egress_blocked",
   "checkpoint.written",
+  "budget.exhausted",
   "system.recovered",
 ]);
-

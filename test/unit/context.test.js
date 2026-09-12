@@ -30,3 +30,19 @@ test("Worker resident context excludes Core Goal body and objectizes large tool 
   assert.equal((await store.listContexts(goal.id)).length, 1);
 });
 
+test("pinned Context Refs are projected with provenance and can be released", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Pinned", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 50 });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: CORE_GOAL, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  const permission = await store.createSupervisorPermission(goal.id);
+  const ref = await store.createContext(goal.id, { kind: "RESEARCH", title: "Pinned evidence", summary: "evidence", content: "PINNED_MARKER", trustLevel: "untrusted-external" });
+  const manager = new ContextManager(fx.config, store);
+  const context = { role: "SUPERVISOR", goalId: goal.id, workItemId: null, cycleId: cycle.id, sessionId: null, runId: "run_00000000000000ABCD", permission };
+  manager.pin(context.runId, ref.id);
+  assert.match(JSON.stringify(await manager.project([], context)), /PINNED_MARKER/);
+  manager.release(context.runId, ref.id);
+  assert.doesNotMatch(JSON.stringify(await manager.project([], context)), /PINNED_MARKER/);
+});

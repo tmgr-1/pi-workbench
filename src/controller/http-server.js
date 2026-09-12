@@ -217,6 +217,8 @@ export class HttpController {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
       return sendJson(response, 202, await this.mutate(request, body, () => this.store.createMessage(params.goalId, body)));
     }
+    if ((params = route("/api/v1/goals/:goalId/messages", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listMessages(params.goalId, url.searchParams.get("state") ?? undefined) });
+    if ((params = route("/api/v1/goals/:goalId/cycles", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listCycles(params.goalId, { type: url.searchParams.get("type") ?? undefined }) });
     if ((params = route("/api/v1/goals/:goalId/control", url.pathname)) && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
       const goal = await this.mutate(request, body, async () => {

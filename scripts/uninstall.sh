@@ -6,9 +6,6 @@ INSTALL_PREFIX="${PI_WORK_PREFIX:-${HOME}/.local}"
 PI_EXECUTABLE="${PI_WORK_PI_EXECUTABLE:-pi}"
 PI_AGENT_DIRECTORY="${PI_CODING_AGENT_DIR:-}"
 CONFIG_PATH="${PI_WORK_CONFIG:-${HOME}/.config/pi-work/config.yaml}"
-STATE_DIRECTORY="${PI_WORK_STATE_DIR:-${HOME}/.local/state/pi-work}"
-DATA_DIRECTORY="${PI_WORK_DATA_DIR:-${HOME}/.local/share/pi-work}"
-CACHE_DIRECTORY="${PI_WORK_CACHE_DIR:-${HOME}/.cache/pi-work}"
 PURGE_DATA=0
 CONFIRMED=0
 RESTORE_PI_PROFILE=0
@@ -38,11 +35,15 @@ done
 
 INSTALL_PREFIX="$(realpath -m -- "$INSTALL_PREFIX")"
 CONFIG_PATH="$(realpath -m -- "$CONFIG_PATH")"
-STATE_DIRECTORY="$(realpath -m -- "$STATE_DIRECTORY")"
-DATA_DIRECTORY="$(realpath -m -- "$DATA_DIRECTORY")"
-CACHE_DIRECTORY="$(realpath -m -- "$CACHE_DIRECTORY")"
 if [[ -n "$PI_AGENT_DIRECTORY" ]]; then PI_AGENT_DIRECTORY="$(realpath -m -- "$PI_AGENT_DIRECTORY")"; fi
 if [[ "$PI_EXECUTABLE" == */* ]]; then PI_EXECUTABLE="$(realpath -m -- "$PI_EXECUTABLE")"; fi
+
+CONFIGURED_PATHS="$(PI_WORK_CONFIG="$CONFIG_PATH" PI_WORK_PI_EXECUTABLE="$PI_EXECUTABLE" node "$SCRIPT_DIR/config-paths.mjs" "$CONFIG_PATH")"
+mapfile -t PATH_VALUES <<< "$CONFIGURED_PATHS"
+[[ "${#PATH_VALUES[@]}" == 5 ]] || { printf '%s\n' "Could not resolve Pi Workbench configuration paths" >&2; exit 1; }
+DATA_DIRECTORY="${PATH_VALUES[0]}"
+STATE_DIRECTORY="${PATH_VALUES[1]}"
+CACHE_DIRECTORY="${PATH_VALUES[2]}"
 
 RECEIPT_DIRECTORY="$STATE_DIRECTORY/install"
 PACKAGE_ROOT="$INSTALL_PREFIX/lib/node_modules/pi-workbench"
@@ -56,8 +57,25 @@ if ((RESTORE_PI_PROFILE && !CONFIRMED)); then
   exit 2
 fi
 
+if ((PURGE_DATA)); then
+  ((CONFIRMED)) || { printf '%s\n' "--purge-data requires --yes" >&2; exit 2; }
+  node "$SCRIPT_DIR/owned-path.mjs" verify data "$DATA_DIRECTORY" >/dev/null || { printf 'Refusing unowned purge target: %s\n' "$DATA_DIRECTORY" >&2; exit 2; }
+  node "$SCRIPT_DIR/owned-path.mjs" verify state "$STATE_DIRECTORY" >/dev/null || { printf 'Refusing unowned purge target: %s\n' "$STATE_DIRECTORY" >&2; exit 2; }
+  node "$SCRIPT_DIR/owned-path.mjs" verify cache "$CACHE_DIRECTORY" >/dev/null || { printf 'Refusing unowned purge target: %s\n' "$CACHE_DIRECTORY" >&2; exit 2; }
+fi
+CACHE_OWNED=0
+if node "$SCRIPT_DIR/owned-path.mjs" verify cache "$CACHE_DIRECTORY" >/dev/null 2>&1; then CACHE_OWNED=1; fi
+
 if [[ -x "$INSTALL_PREFIX/bin/pi-work" && -e "$STATE_DIRECTORY/service.json" ]]; then
   PI_WORK_CONFIG="$CONFIG_PATH" "$INSTALL_PREFIX/bin/pi-work" stop
+fi
+
+if [[ -e "$DATA_DIRECTORY/process/active.json" ]]; then
+  ACTIVE_PROCESS_ID="$(node -e 'const fs=require("node:fs");const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(p.jobId||"")' "$DATA_DIRECTORY/process/active.json")"
+  if [[ -n "$ACTIVE_PROCESS_ID" ]]; then
+    printf 'Managed Process %s still occupies the slot. Start the service and stop it before uninstalling.\n' "$ACTIVE_PROCESS_ID" >&2
+    exit 1
+  fi
 fi
 
 SAFE_RESTORE=0
@@ -92,18 +110,16 @@ fi
 npm uninstall --global --prefix "$INSTALL_PREFIX" pi-workbench >/dev/null 2>&1 || true
 
 if ((PURGE_DATA)); then
-  ((CONFIRMED)) || { printf '%s\n' "--purge-data requires --yes" >&2; exit 2; }
   for target in "$DATA_DIRECTORY" "$STATE_DIRECTORY" "$CACHE_DIRECTORY"; do
-    case "$target" in
-      ""|/|"$HOME") printf 'Refusing unsafe purge target: %s\n' "$target" >&2; exit 2 ;;
-    esac
     rm -rf -- "$target"
   done
   printf '%s\n' "Removed Pi Workbench data, state, and cache from the three exact configured paths."
 else
   rm -f -- "$RECEIPT_DIRECTORY/settings.before" "$RECEIPT_DIRECTORY/settings-before-existed.txt" "$RECEIPT_DIRECTORY/settings-before.sha256" "$RECEIPT_DIRECTORY/settings-after.sha256" "$RECEIPT_DIRECTORY/settings-path.txt" "$RECEIPT_DIRECTORY/package-source.txt" "$RECEIPT_DIRECTORY/prefix.txt" "$RECEIPT_DIRECTORY/pi-profile-before.json"
   rmdir -- "$RECEIPT_DIRECTORY" 2>/dev/null || true
-  printf 'Pi Workbench package removed. Preserved:\n  %s\n  %s\n  %s\n  %s\n' "$CONFIG_PATH" "$DATA_DIRECTORY" "$STATE_DIRECTORY" "$CACHE_DIRECTORY"
+  if ((CACHE_OWNED)); then rm -rf -- "$CACHE_DIRECTORY"; fi
+  printf 'Pi Workbench package removed. Preserved:\n  %s\n  %s\n  %s\n' "$CONFIG_PATH" "$DATA_DIRECTORY" "$STATE_DIRECTORY"
+  if ((!CACHE_OWNED)); then printf 'Cache was not removed because its ownership marker was missing or invalid: %s\n' "$CACHE_DIRECTORY" >&2; fi
 fi
 
 if ((RESTORE_PI_PROFILE)); then printf '%s\n' "Pi profile paths created after installation were removed; recorded settings were restored byte-for-byte.";
