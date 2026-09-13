@@ -129,4 +129,4 @@ StateStore 会生成新的随机 token 并设置 `0600`。所有打开的 UI 标
 
 ## 更新
 
-0.3 没有就地 `upgrade` 命令。受支持方法是：暂停 Goal、停止 Controller 与 Managed Process、备份、使用默认卸载保留数据、安装已验证的新版本、运行迁移说明和 doctor。不要跨 schema 版本直接覆盖安装。
+0.3 没有就地 `upgrade` 命令。受支持方法是：暂停 Goal、停止 Controller 与 Managed Process、备份、运行 `pi-work uninstall` 保留数据、安装已验证的新版本、运行迁移说明和 doctor。卸载器会拒绝在同一 npm 包仍被其他 `pi-work` 实例使用时移除文件。不要跨 schema 版本直接覆盖安装。

@@ -2,16 +2,25 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-INSTALL_PREFIX="${PI_WORK_PREFIX:-${HOME}/.local}"
-PI_EXECUTABLE="${PI_WORK_PI_EXECUTABLE:-pi}"
+PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
+DEFAULT_PREFIX="${HOME}/.local"
+NODE_MODULES_DIRECTORY="$(dirname -- "$PROJECT_ROOT")"
+LIBRARY_DIRECTORY="$(dirname -- "$NODE_MODULES_DIRECTORY")"
+if [[ "$(basename -- "$PROJECT_ROOT")" == "pi-workbench" && "$(basename -- "$NODE_MODULES_DIRECTORY")" == "node_modules" && "$(basename -- "$LIBRARY_DIRECTORY")" == "lib" ]]; then
+  DEFAULT_PREFIX="$(dirname -- "$LIBRARY_DIRECTORY")"
+fi
+INSTALL_PREFIX="${PI_WORK_PREFIX:-$DEFAULT_PREFIX}"
+PI_EXECUTABLE="${PI_WORK_PI_EXECUTABLE:-}"
 PI_AGENT_DIRECTORY="${PI_CODING_AGENT_DIR:-}"
 CONFIG_PATH="${PI_WORK_CONFIG:-${HOME}/.config/pi-work/config.yaml}"
 PURGE_DATA=0
 CONFIRMED=0
 RESTORE_PI_PROFILE=0
+STOP_PROCESS=0
 
 usage() {
-  printf '%s\n' "Usage: ./scripts/uninstall.sh [--pi /path/to/pi] [--pi-home DIR] [--pi-agent-dir DIR] [--prefix DIR] [--config FILE] [--purge-data] [--restore-pi-profile] [--yes]"
+  printf '%s\n' "Usage: pi-work uninstall [--config FILE] [--purge-data] [--restore-pi-profile] [--stop-process] [--yes]"
+  printf '%s\n' "The script form remains available for recovery and accepts --pi, --pi-home, --pi-agent-dir, and --prefix overrides."
 }
 
 while (($#)); do
@@ -27,6 +36,7 @@ while (($#)); do
     --config) CONFIG_PATH="$2"; shift 2 ;;
     --purge-data) PURGE_DATA=1; shift ;;
     --restore-pi-profile) RESTORE_PI_PROFILE=1; shift ;;
+    --stop-process) STOP_PROCESS=1; shift ;;
     --yes) CONFIRMED=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -36,9 +46,8 @@ done
 INSTALL_PREFIX="$(realpath -m -- "$INSTALL_PREFIX")"
 CONFIG_PATH="$(realpath -m -- "$CONFIG_PATH")"
 if [[ -n "$PI_AGENT_DIRECTORY" ]]; then PI_AGENT_DIRECTORY="$(realpath -m -- "$PI_AGENT_DIRECTORY")"; fi
-if [[ "$PI_EXECUTABLE" == */* ]]; then PI_EXECUTABLE="$(realpath -m -- "$PI_EXECUTABLE")"; fi
 
-CONFIGURED_PATHS="$(PI_WORK_CONFIG="$CONFIG_PATH" PI_WORK_PI_EXECUTABLE="$PI_EXECUTABLE" node "$SCRIPT_DIR/config-paths.mjs" "$CONFIG_PATH")"
+CONFIGURED_PATHS="$(PI_WORK_CONFIG="$CONFIG_PATH" node "$SCRIPT_DIR/config-paths.mjs" "$CONFIG_PATH")"
 mapfile -t PATH_VALUES <<< "$CONFIGURED_PATHS"
 [[ "${#PATH_VALUES[@]}" == 5 ]] || { printf '%s\n' "Could not resolve Pi Workbench configuration paths" >&2; exit 1; }
 DATA_DIRECTORY="${PATH_VALUES[0]}"
@@ -46,11 +55,20 @@ STATE_DIRECTORY="${PATH_VALUES[1]}"
 CACHE_DIRECTORY="${PATH_VALUES[2]}"
 
 RECEIPT_DIRECTORY="$STATE_DIRECTORY/install"
+if [[ -s "$RECEIPT_DIRECTORY/prefix.txt" ]]; then INSTALL_PREFIX="$(realpath -m -- "$(<"$RECEIPT_DIRECTORY/prefix.txt")")"; fi
 PACKAGE_ROOT="$INSTALL_PREFIX/lib/node_modules/pi-workbench"
-if [[ -s "$RECEIPT_DIRECTORY/package-source.txt" ]]; then PACKAGE_ROOT="$(<"$RECEIPT_DIRECTORY/package-source.txt")"; fi
+if [[ -s "$RECEIPT_DIRECTORY/package-source.txt" ]]; then PACKAGE_ROOT="$(realpath -m -- "$(<"$RECEIPT_DIRECTORY/package-source.txt")")"; fi
+[[ "$PACKAGE_ROOT" == "$INSTALL_PREFIX/lib/node_modules/pi-workbench" ]] || { printf 'Refusing inconsistent recorded package path: %s\n' "$PACKAGE_ROOT" >&2; exit 2; }
 SETTINGS_PATH="${PI_AGENT_DIRECTORY:-${HOME}/.pi/agent}/settings.json"
 if [[ -s "$RECEIPT_DIRECTORY/settings-path.txt" ]]; then SETTINGS_PATH="$(<"$RECEIPT_DIRECTORY/settings-path.txt")"; fi
 PI_PROFILE_DIRECTORY="$(dirname -- "$SETTINGS_PATH")"
+if [[ -z "$PI_EXECUTABLE" && -s "$RECEIPT_DIRECTORY/pi-executable.txt" ]]; then PI_EXECUTABLE="$(<"$RECEIPT_DIRECTORY/pi-executable.txt")"; fi
+PI_DISCOVERY="$(node "$SCRIPT_DIR/pi-discovery.mjs" --lines "$PI_EXECUTABLE" "$PI_PROFILE_DIRECTORY")"
+mapfile -t PI_VALUES <<< "$PI_DISCOVERY"
+[[ "${#PI_VALUES[@]}" == 5 ]] || { printf '%s\n' "Could not resolve Pi installation" >&2; exit 1; }
+PI_EXECUTABLE="${PI_VALUES[0]}"
+PI_AGENT_DIRECTORY="${PI_VALUES[4]}"
+printf 'Using Pi executable: %s\nUsing Pi agent profile: %s\n' "$PI_EXECUTABLE" "$PI_AGENT_DIRECTORY"
 
 if ((RESTORE_PI_PROFILE && !CONFIRMED)); then
   printf '%s\n' "--restore-pi-profile removes paths created in the Pi profile after installation and requires --yes" >&2
@@ -66,8 +84,28 @@ fi
 CACHE_OWNED=0
 if node "$SCRIPT_DIR/owned-path.mjs" verify cache "$CACHE_DIRECTORY" >/dev/null 2>&1; then CACHE_OWNED=1; fi
 
-if [[ -x "$INSTALL_PREFIX/bin/pi-work" && -e "$STATE_DIRECTORY/service.json" ]]; then
-  PI_WORK_CONFIG="$CONFIG_PATH" "$INSTALL_PREFIX/bin/pi-work" stop
+UNINSTALL_BARRIER=""
+cleanup() {
+  local exit_code=$?
+  trap - EXIT
+  if [[ -n "$UNINSTALL_BARRIER" ]]; then rm -rf -- "$UNINSTALL_BARRIER"; fi
+  exit "$exit_code"
+}
+if [[ -d "$PACKAGE_ROOT" ]]; then
+  UNINSTALL_BARRIER="$PACKAGE_ROOT/.pi-workbench-uninstalling"
+  mkdir -- "$UNINSTALL_BARRIER" || { printf '%s\n' "Another uninstall is already in progress" >&2; exit 1; }
+  trap cleanup EXIT
+  node "$SCRIPT_DIR/process-scan.mjs" assert-no-other "$PACKAGE_ROOT" "$STATE_DIRECTORY/service.json" "$PPID"
+fi
+
+if [[ -f "$PACKAGE_ROOT/bin/pi-work.js" && -e "$STATE_DIRECTORY/service.json" ]]; then
+  STOP_ARGUMENTS=(stop)
+  if ((STOP_PROCESS)); then STOP_ARGUMENTS+=(--stop-process); fi
+  PI_WORK_UNINSTALL_CONTROL=1 PI_WORK_CONFIG="$CONFIG_PATH" node "$PACKAGE_ROOT/bin/pi-work.js" "${STOP_ARGUMENTS[@]}"
+fi
+
+if [[ -d "$PACKAGE_ROOT" ]]; then
+  node "$SCRIPT_DIR/process-scan.mjs" wait-none "$PACKAGE_ROOT" - "$PPID" 5000
 fi
 
 if [[ -e "$DATA_DIRECTORY/process/active.json" ]]; then
@@ -86,8 +124,7 @@ if [[ -e "$SETTINGS_PATH" && -s "$RECEIPT_DIRECTORY/settings-after.sha256" ]]; t
 fi
 
 if [[ -e "$PACKAGE_ROOT" ]]; then
-  if [[ -n "$PI_AGENT_DIRECTORY" ]]; then PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" remove "$PACKAGE_ROOT"
-  else "$PI_EXECUTABLE" remove "$PACKAGE_ROOT"; fi
+  PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" remove "$PACKAGE_ROOT"
 fi
 
 if ((RESTORE_PI_PROFILE)); then
@@ -107,7 +144,8 @@ elif ((SAFE_RESTORE)); then
   fi
 fi
 
-npm uninstall --global --prefix "$INSTALL_PREFIX" pi-workbench >/dev/null 2>&1 || true
+npm uninstall --global --prefix "$INSTALL_PREFIX" pi-workbench >/dev/null
+[[ ! -e "$PACKAGE_ROOT" ]] || { printf 'npm did not remove the package directory: %s\n' "$PACKAGE_ROOT" >&2; exit 1; }
 
 if ((PURGE_DATA)); then
   for target in "$DATA_DIRECTORY" "$STATE_DIRECTORY" "$CACHE_DIRECTORY"; do
@@ -115,7 +153,7 @@ if ((PURGE_DATA)); then
   done
   printf '%s\n' "Removed Pi Workbench data, state, and cache from the three exact configured paths."
 else
-  rm -f -- "$RECEIPT_DIRECTORY/settings.before" "$RECEIPT_DIRECTORY/settings-before-existed.txt" "$RECEIPT_DIRECTORY/settings-before.sha256" "$RECEIPT_DIRECTORY/settings-after.sha256" "$RECEIPT_DIRECTORY/settings-path.txt" "$RECEIPT_DIRECTORY/package-source.txt" "$RECEIPT_DIRECTORY/prefix.txt" "$RECEIPT_DIRECTORY/pi-profile-before.json"
+  rm -f -- "$RECEIPT_DIRECTORY/settings.before" "$RECEIPT_DIRECTORY/settings-before-existed.txt" "$RECEIPT_DIRECTORY/settings-before.sha256" "$RECEIPT_DIRECTORY/settings-after.sha256" "$RECEIPT_DIRECTORY/settings-path.txt" "$RECEIPT_DIRECTORY/package-source.txt" "$RECEIPT_DIRECTORY/prefix.txt" "$RECEIPT_DIRECTORY/pi-profile-before.json" "$RECEIPT_DIRECTORY/pi-executable.txt" "$RECEIPT_DIRECTORY/pi-package-root.txt" "$RECEIPT_DIRECTORY/pi-agent-directory.txt"
   rmdir -- "$RECEIPT_DIRECTORY" 2>/dev/null || true
   if ((CACHE_OWNED)); then rm -rf -- "$CACHE_DIRECTORY"; fi
   printf 'Pi Workbench package removed. Preserved:\n  %s\n  %s\n  %s\n' "$CONFIG_PATH" "$DATA_DIRECTORY" "$STATE_DIRECTORY"

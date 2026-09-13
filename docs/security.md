@@ -96,6 +96,8 @@ Approval 是“未来权限”，不是“继续当前调用”：
 
 安装器不使用 sudo，记录安装前 Pi settings/profile，失败时有界回滚。data/state/cache 只有带有效 `.pi-workbench-owned.json` marker 的精确目录才能被 `--purge-data` 删除；根目录、HOME、symlink、非空未认领目录和重叠路径被拒绝。默认卸载保留持久数据。
 
+`pi-work uninstall` 在包目录内先取得独占删除屏障，所有新的 CLI/Controller 启动都会失败关闭；然后以规范化后的精确 npm 包路径扫描 `/proc`。当前配置对应的 Controller 可被安全停止，但同一包的其他 CLI、Controller 或带保留标记的 Managed Process 会让卸载在修改前失败。屏障关闭“扫描完成后又启动新实例”的竞争窗口；PID 与启动时间用于区分当前目标 Controller。显式停止进程后还会有界等待全部标记成员消失，超时不会删除包。
+
 `--restore-pi-profile --yes` 是隔离验收环境使用的强清理选项，会移除安装后出现在记录 Pi profile 中的新路径；不要对含并发用户数据的生产 Pi profile 使用。
 
 ## 报告安全问题

@@ -4,13 +4,15 @@ import { createInterface } from "node:readline/promises";
 import { resolve, join } from "node:path";
 import { stdin as input, stdout as output } from "node:process";
 import { createApplication } from "../app.js";
-import { loadConfig, redactConfig } from "../core/config.js";
+import { loadConfig, PROJECT_ROOT, redactConfig } from "../core/config.js";
 import { StateStore } from "../store/state-store.js";
 import { processIdentity, SandboxAdapter } from "../sandbox/sandbox-adapter.js";
 import { readJson } from "../core/fs.js";
 import { PiAdapter } from "../pi/pi-adapter.js";
 import { runDoctor, formatDoctor } from "../doctor/doctor.js";
 import { LocalApiClient } from "./http-client.js";
+import { runUninstall } from "./uninstall.js";
+import { assertPackageNotUninstalling } from "../install/lifecycle.js";
 
 const VERSION = "0.3.0";
 
@@ -44,6 +46,7 @@ function usage() {
 Usage:
   pi-work init
   pi-work serve
+  pi-work uninstall [--purge-data --restore-pi-profile --yes] [--stop-process]
   pi-work status [--json]
   pi-work doctor [--json] [--quick]
   pi-work stop [--keep-process|--stop-process]
@@ -168,9 +171,14 @@ export async function runCli(argv = process.argv.slice(2)) {
   const { positional, flags } = parseArguments(argv);
   if (flags.version || positional[0] === "version") { print(VERSION); return 0; }
   if (flags.help || !positional.length || positional[0] === "help") { print(usage()); return 0; }
+  const command = positional[0];
+  if (command === "uninstall") {
+    if (positional.length !== 1) throw new Error("Usage: pi-work uninstall [options]");
+    return runUninstall(flags);
+  }
+  if (command !== "stop" || process.env.PI_WORK_UNINSTALL_CONTROL !== "1") await assertPackageNotUninstalling(PROJECT_ROOT);
   const config = await loadConfig({ path: flags.config });
   const client = new LocalApiClient(config);
-  const command = positional[0];
 
   if (command === "init") {
     const store = await new StateStore(config).initialize();

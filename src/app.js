@@ -12,6 +12,7 @@ import { AgentToolRouter } from "./tools/agent-tool-router.js";
 import { PiAdapter } from "./pi/pi-adapter.js";
 import { Scheduler } from "./scheduler/scheduler.js";
 import { HttpController } from "./controller/http-server.js";
+import { assertPackageNotUninstalling } from "./install/lifecycle.js";
 
 export async function createApplication(options = {}) {
   const config = options.config ?? await loadConfig(options.configOptions);
@@ -44,6 +45,7 @@ export async function createApplication(options = {}) {
 
     async start() {
       if (started) return controller.address();
+      await assertPackageNotUninstalling(config.meta.projectRoot);
       await store.initialize();
       await serviceLock.acquire({ timeoutMs: 1500, staleMs: 0 });
       try {

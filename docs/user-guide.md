@@ -175,3 +175,13 @@ GET /api/v1/openapi.yaml
 ```
 
 所有修改接口要求 `Idempotency-Key`；具有并发风险的资源使用 `If-Match` revision。事件使用 SSE，可通过 `Last-Event-ID` 续接。
+
+## 13. 卸载
+
+安装后无需保留源码目录。常规卸载可在任意位置执行：
+
+```bash
+pi-work uninstall
+```
+
+它会自动定位安装时使用的 Pi、npm prefix 和 agent profile，并保留 Goal 数据。若有其他实例或 Managed Process 正在使用同一安装，命令会拒绝移除；完整选项和恢复入口见 [安装与卸载](installation.md)。

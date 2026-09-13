@@ -4,8 +4,8 @@ unset NODE_TEST_CONTEXT || true
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
-INSTALL_PREFIX="${PI_WORK_PREFIX:-${HOME}/.local}"
-PI_EXECUTABLE="${PI_WORK_PI_EXECUTABLE:-pi}"
+INSTALL_PREFIX="${PI_WORK_PREFIX:-}"
+PI_EXECUTABLE="${PI_WORK_PI_EXECUTABLE:-}"
 PI_AGENT_DIRECTORY="${PI_CODING_AGENT_DIR:-}"
 CONFIG_PATH="${PI_WORK_CONFIG:-${HOME}/.config/pi-work/config.yaml}"
 RUN_CHECKS=1
@@ -15,6 +15,7 @@ PI_PACKAGE_ATTEMPTED=0
 
 usage() {
   printf '%s\n' "Usage: ./scripts/install.sh [--pi /path/to/pi] [--pi-home DIR] [--pi-agent-dir DIR] [--prefix DIR] [--config FILE] [--skip-checks]"
+  printf '%s\n' "Without Pi or prefix options, the installer discovers the active npm-installed Pi from PATH and installs beside it when that npm prefix is writable."
 }
 
 while (($#)); do
@@ -34,22 +35,39 @@ while (($#)); do
   esac
 done
 
-for value in "$INSTALL_PREFIX" "$CONFIG_PATH" "$PI_AGENT_DIRECTORY"; do
+for value in "$INSTALL_PREFIX" "$CONFIG_PATH" "$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE"; do
   if [[ "$value" == *$'\n'* ]]; then printf '%s\n' "Paths containing newlines are not supported" >&2; exit 2; fi
 done
-
-INSTALL_PREFIX="$(realpath -m -- "$INSTALL_PREFIX")"
-CONFIG_PATH="$(realpath -m -- "$CONFIG_PATH")"
-if [[ -n "$PI_AGENT_DIRECTORY" ]]; then PI_AGENT_DIRECTORY="$(realpath -m -- "$PI_AGENT_DIRECTORY")"; fi
-if [[ "$PI_EXECUTABLE" == */* ]]; then PI_EXECUTABLE="$(realpath -m -- "$PI_EXECUTABLE")"; fi
 
 command -v node >/dev/null || { printf '%s\n' "Node is required" >&2; exit 1; }
 command -v npm >/dev/null || { printf '%s\n' "npm is required" >&2; exit 1; }
 command -v bwrap >/dev/null || { printf '%s\n' "bubblewrap (bwrap) is required" >&2; exit 1; }
+PI_DISCOVERY="$(node "$SCRIPT_DIR/pi-discovery.mjs" --lines "$PI_EXECUTABLE" "$PI_AGENT_DIRECTORY")"
+mapfile -t PI_VALUES <<< "$PI_DISCOVERY"
+[[ "${#PI_VALUES[@]}" == 5 ]] || { printf '%s\n' "Could not resolve Pi installation" >&2; exit 1; }
+PI_EXECUTABLE="${PI_VALUES[0]}"
+PI_REAL_EXECUTABLE="${PI_VALUES[1]}"
+PI_NPM_PACKAGE_ROOT="${PI_VALUES[2]}"
+PI_NPM_PREFIX="${PI_VALUES[3]}"
+PI_AGENT_DIRECTORY="${PI_VALUES[4]}"
+if [[ -z "$INSTALL_PREFIX" ]]; then
+  if [[ -n "$PI_NPM_PREFIX" && -w "$PI_NPM_PREFIX" ]]; then
+    INSTALL_PREFIX="$PI_NPM_PREFIX"
+  else
+    INSTALL_PREFIX="${HOME}/.local"
+    if [[ -n "$PI_NPM_PREFIX" ]]; then printf 'Pi npm prefix is not writable; using %s for Pi Workbench.\n' "$INSTALL_PREFIX"; fi
+  fi
+fi
+INSTALL_PREFIX="$(realpath -m -- "$INSTALL_PREFIX")"
+CONFIG_PATH="$(realpath -m -- "$CONFIG_PATH")"
+PI_AGENT_DIRECTORY="$(realpath -m -- "$PI_AGENT_DIRECTORY")"
+
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 [[ "$NODE_MAJOR" == "24" ]] || { printf 'Node 24 is required; found %s\n' "$(node --version)" >&2; exit 1; }
 PI_VERSION="$($PI_EXECUTABLE --version)"
 [[ "$PI_VERSION" == "0.85.1" ]] || { printf 'Pi 0.85.1 is required; found %s\n' "$PI_VERSION" >&2; exit 1; }
+printf 'Detected Pi:\n  executable: %s\n  resolved:   %s\n  npm package: %s\n  agent profile: %s\n' "$PI_EXECUTABLE" "$PI_REAL_EXECUTABLE" "${PI_NPM_PACKAGE_ROOT:-not detected (standalone executable)}" "$PI_AGENT_DIRECTORY"
+printf 'Pi Workbench npm prefix: %s\n' "$INSTALL_PREFIX"
 [[ ! -e "$INSTALL_PREFIX/lib/node_modules/pi-workbench" ]] || { printf '%s\n' "Pi Workbench is already installed at this prefix; uninstall it first" >&2; exit 1; }
 
 CONFIGURED_PATHS="$(PI_WORK_CONFIG="$CONFIG_PATH" PI_WORK_PI_EXECUTABLE="$PI_EXECUTABLE" node "$SCRIPT_DIR/config-paths.mjs" "$CONFIG_PATH")"
@@ -65,7 +83,7 @@ node "$SCRIPT_DIR/owned-path.mjs" claim state "$STATE_DIRECTORY" >/dev/null
 mkdir -p -- "$STATE_DIRECTORY/install" "$(dirname -- "$CONFIG_PATH")"
 chmod 700 -- "$STATE_DIRECTORY" "$STATE_DIRECTORY/install" "$(dirname -- "$CONFIG_PATH")"
 RECEIPT_DIRECTORY="$STATE_DIRECTORY/install"
-SETTINGS_PATH="${PI_AGENT_DIRECTORY:-${HOME}/.pi/agent}/settings.json"
+SETTINGS_PATH="$PI_AGENT_DIRECTORY/settings.json"
 PI_PROFILE_DIRECTORY="$(dirname -- "$SETTINGS_PATH")"
 printf '%s\n' "$SETTINGS_PATH" > "$RECEIPT_DIRECTORY/settings-path.txt"
 node "$SCRIPT_DIR/pi-profile.mjs" capture "$PI_PROFILE_DIRECTORY" "$RECEIPT_DIRECTORY/pi-profile-before.json"
@@ -85,8 +103,7 @@ cleanup() {
   if ((exit_code != 0)); then
     printf '%s\n' "Installation failed; attempting scoped rollback" >&2
     if ((PI_PACKAGE_ATTEMPTED)); then
-      if [[ -n "$PI_AGENT_DIRECTORY" ]]; then PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" remove "$PACKAGE_ROOT" >/dev/null 2>&1 || true
-      else "$PI_EXECUTABLE" remove "$PACKAGE_ROOT" >/dev/null 2>&1 || true; fi
+      PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" remove "$PACKAGE_ROOT" >/dev/null 2>&1 || true
       if [[ "$(<"$RECEIPT_DIRECTORY/settings-before-existed.txt")" == "yes" ]]; then
         mkdir -p -- "$(dirname -- "$SETTINGS_PATH")"
         cp -p -- "$RECEIPT_DIRECTORY/settings.before" "$SETTINGS_PATH"
@@ -112,22 +129,18 @@ PACKAGE_ROOT="$INSTALL_PREFIX/lib/node_modules/pi-workbench"
 [[ -d "$PACKAGE_ROOT" ]] || { printf '%s\n' "Installed package directory was not created" >&2; exit 1; }
 printf '%s\n' "$PACKAGE_ROOT" > "$RECEIPT_DIRECTORY/package-source.txt"
 printf '%s\n' "$INSTALL_PREFIX" > "$RECEIPT_DIRECTORY/prefix.txt"
+printf '%s\n' "$PI_EXECUTABLE" > "$RECEIPT_DIRECTORY/pi-executable.txt"
+printf '%s\n' "$PI_NPM_PACKAGE_ROOT" > "$RECEIPT_DIRECTORY/pi-package-root.txt"
+printf '%s\n' "$PI_AGENT_DIRECTORY" > "$RECEIPT_DIRECTORY/pi-agent-directory.txt"
 
-if [[ -n "$PI_AGENT_DIRECTORY" ]]; then
-  mkdir -p -- "$PI_AGENT_DIRECTORY"
-  PI_PACKAGE_ATTEMPTED=1
-  PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" install "$PACKAGE_ROOT"
-else
-  PI_PACKAGE_ATTEMPTED=1
-  "$PI_EXECUTABLE" install "$PACKAGE_ROOT"
-fi
+mkdir -p -- "$PI_AGENT_DIRECTORY"
+PI_PACKAGE_ATTEMPTED=1
+PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" install "$PACKAGE_ROOT"
 if [[ -e "$SETTINGS_PATH" ]]; then sha256sum -- "$SETTINGS_PATH" | cut -d' ' -f1 > "$RECEIPT_DIRECTORY/settings-after.sha256"; else : > "$RECEIPT_DIRECTORY/settings-after.sha256"; fi
 
 if [[ ! -e "$CONFIG_PATH" ]]; then
   cp -- "$PACKAGE_ROOT/config/default.yaml" "$CONFIG_PATH"
-  if [[ "$PI_EXECUTABLE" == */* ]]; then
-    node -e 'const fs=require("node:fs");const p=process.argv[1],v=JSON.stringify(process.argv[2]);fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/^  executable: pi$/m,`  executable: ${v}`));' "$CONFIG_PATH" "$PI_EXECUTABLE"
-  fi
+  node -e 'const fs=require("node:fs");const p=process.argv[1],v=JSON.stringify(process.argv[2]);fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/^  executable: pi$/m,`  executable: ${v}`));' "$CONFIG_PATH" "$PI_EXECUTABLE"
   chmod 600 -- "$CONFIG_PATH"
 fi
 PI_WORK_CONFIG="$CONFIG_PATH" PI_WORK_PI_EXECUTABLE="$PI_EXECUTABLE" "$INSTALL_PREFIX/bin/pi-work" init
@@ -138,7 +151,9 @@ rm -rf -- "$TEMP_DIRECTORY"
 printf '\nInstalled Pi Workbench 0.3.0\n'
 printf '  CLI:      %s/bin/pi-work\n' "$INSTALL_PREFIX"
 printf '  Package:  %s\n' "$PACKAGE_ROOT"
+printf '  Pi:       %s\n' "$PI_EXECUTABLE"
+printf '  Pi data:  %s\n' "$PI_AGENT_DIRECTORY"
 printf '  Config:   %s\n' "$CONFIG_PATH"
 printf '  Start:    PI_WORK_CONFIG=%q %q/bin/pi-work serve\n' "$CONFIG_PATH" "$INSTALL_PREFIX"
-printf '  Uninstall: %q/scripts/uninstall.sh --pi %q --prefix %q\n' "$PROJECT_ROOT" "$PI_EXECUTABLE" "$INSTALL_PREFIX"
+printf '  Uninstall: %q/bin/pi-work uninstall\n' "$INSTALL_PREFIX"
 case ":${PATH}:" in *":$INSTALL_PREFIX/bin:"*) ;; *) printf '  PATH note: add %s/bin to PATH.\n' "$INSTALL_PREFIX" ;; esac

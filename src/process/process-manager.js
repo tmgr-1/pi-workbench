@@ -33,6 +33,7 @@ export class ProcessManager {
     this.children = new Map();
     this.timers = new Map();
     this.monitors = new Map();
+    this.observations = new Map();
   }
 
   lockPath() {
@@ -132,7 +133,14 @@ export class ProcessManager {
           network: false,
           runtimePaths: [dirname(process.execPath)],
           path: `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
-          environmentOverrides: specInput.environment,
+          environmentOverrides: {
+            ...specInput.environment,
+            // These reserved markers let uninstall detect a Managed Process even
+            // after its Controller was intentionally stopped with --keep-process.
+            PI_WORK_MANAGED_PACKAGE_ROOT: this.config.meta.projectRoot,
+            PI_WORK_MANAGED_STATE_DIR: this.config.paths.stateDir,
+            PI_WORK_MANAGED_PROCESS_ID: id,
+          },
           stdoutFd: stdout.fd,
           stderrFd: stderr.fd,
           limits: {
@@ -206,7 +214,13 @@ export class ProcessManager {
   scheduleMonitor(processId) {
     const existing = this.monitors.get(processId);
     if (existing) clearInterval(existing);
-    const monitor = setInterval(() => this.observe(processId).catch(() => {}), this.config.managedProcess.heartbeatIntervalMs);
+    const monitor = setInterval(() => {
+      if (this.observations.has(processId)) return;
+      const observation = this.observe(processId).catch(() => {}).finally(() => {
+        if (this.observations.get(processId) === observation) this.observations.delete(processId);
+      });
+      this.observations.set(processId, observation);
+    }, this.config.managedProcess.heartbeatIntervalMs);
     monitor.unref();
     this.monitors.set(processId, monitor);
   }
@@ -480,13 +494,17 @@ export class ProcessManager {
   }
 
   async close(options = {}) {
-    if (options.stopActive) {
-      const slot = await this.store.processSlot();
-      if (slot.occupied) await this.stop("Controller shutdown requested Managed Process cleanup", { actor: "USER" });
-    }
+    // Stop periodic writers first and drain an observation that may already be
+    // inside a state transaction. Callers can then safely remove the state tree.
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     for (const monitor of this.monitors.values()) clearInterval(monitor);
     this.monitors.clear();
+    await Promise.allSettled([...this.observations.values()]);
+    this.observations.clear();
+    if (options.stopActive) {
+      const slot = await this.store.processSlot();
+      if (slot.occupied) await this.stop("Controller shutdown requested Managed Process cleanup", { actor: "USER" });
+    }
   }
 }

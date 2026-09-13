@@ -15,16 +15,16 @@ Pi Workbench 是建立在 [Pi Coding Agent](https://github.com/badlogic/pi-mono)
 ```bash
 git clone <本仓库地址> pi-workbench
 cd pi-workbench
-./scripts/install.sh --pi /absolute/path/to/pi
+./scripts/install.sh
 ```
 
-安装器会执行锁文件安装、静态检查、测试、构建、npm 用户级安装、Pi Package 安装、初始化和完整 doctor。它不使用 `sudo`，不会复制模型密钥，也不会修改 Pi 源码。
+安装器会从当前 `PATH` 自动找到 npm 安装的 `pi`，解析其真实 npm 包、全局 prefix 和 `~/.pi/agent`（或 `PI_CODING_AGENT_DIR`），并在该 npm prefix 可写时把 `pi-work` 安装到同一个 `bin/`。屏幕会先打印全部探测结果；通常不需要填写任何 Pi 路径。随后执行锁文件安装、检查、构建、Pi Package 注册、初始化和完整 doctor。它不使用 `sudo`，不会复制模型密钥，也不会修改 Pi 源码。
 
 配置模型/Provider 后启动：
 
 ```bash
-${HOME}/.local/bin/pi-work config effective --redact
-${HOME}/.local/bin/pi-work serve
+pi-work config effective --redact
+pi-work serve
 ```
 
 终端会打印本地 UI 地址。另一个终端可查看 token：
@@ -60,6 +60,7 @@ pi-work approvals --state PENDING
 pi-work process status
 pi-work logs --goal <goal-id> --limit 200
 pi-work stop --keep-process
+pi-work uninstall
 ```
 
 完整命令以 `pi-work --help` 为准。

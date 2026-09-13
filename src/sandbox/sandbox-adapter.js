@@ -145,7 +145,11 @@ export class SandboxAdapter {
       "--unshare-pid",
       "--unshare-uts",
       "--unshare-ipc",
-      "--new-session",
+      // Every buildArguments() caller launches the outer bwrap process with
+      // detached: true. Keep the sandbox workload in that host process group so
+      // timeout, shutdown, and uninstall can terminate the complete tree.
+      // bwrap --new-session would create a second host PGID inside the sandbox
+      // and leave descendants behind when only the recorded outer PGID is killed.
       "--cap-drop", "ALL",
       "--proc", "/proc",
       "--dev", "/dev",

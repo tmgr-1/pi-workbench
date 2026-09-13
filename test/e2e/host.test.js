@@ -92,7 +92,7 @@ async function stopChild(child) {
   if (child.exitCode === null) { try { child.kill("SIGKILL"); } catch {} }
 }
 
-test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slot, and exact uninstall", { timeout: 120000 }, async () => {
+test("auto-detected Pi install, real runtime loop, concurrent-instance guard, and CLI uninstall", { timeout: 120000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-workbench-host-e2e-"));
   const piExecutable = await findPi();
   const originalPiDirectory = join(process.env.HOME, ".pi", "agent");
@@ -108,6 +108,7 @@ test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slo
   const tokenFile = join(root, "config", "api-token");
   const mockProvider = join(projectRoot, "test", "fixtures", "mock-provider.ts");
   let service = null;
+  let otherService = null;
   let installed = false;
   let serviceOutput = "";
 
@@ -127,12 +128,15 @@ test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slo
     PI_WORK_CACHE_DIR: cacheDir,
     PI_WORK_WORKSPACE_ROOT: workspaceRoot,
     PI_WORK_TOKEN_FILE: tokenFile,
-    PI_WORK_PI_EXECUTABLE: piExecutable,
+    PATH: `${dirname(piExecutable)}:${process.env.PATH}`,
     PI_OFFLINE: "1",
   };
+  delete environment.PI_WORK_PI_EXECUTABLE;
 
   try {
-    const install = await execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    const install = await execFileAsync(join(projectRoot, "scripts", "install.sh"), [], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    assert.match(install.stdout, new RegExp(`executable: ${piExecutable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(install.stdout, /npm package: .*@earendil-works\/pi-coding-agent/);
     assert.match(install.stdout, /Installed Pi Workbench 0\.3\.0/);
     installed = true;
     const packageRoot = join(prefix, "lib", "node_modules", "pi-workbench");
@@ -261,17 +265,48 @@ test("clean Pi install, real Extension/RPC loop, bubblewrap, Chrome, Process slo
       await new Promise((resolvePromise) => pageServer.close(resolvePromise));
     }
 
-    await stopChild(service); service = null;
-    const uninstall = await execFileAsync(join(projectRoot, "scripts", "uninstall.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix, "--purge-data", "--restore-pi-profile", "--yes"], { cwd: projectRoot, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
+    const uninstallProcess = await api("POST", "/api/v1/process/start", { goalId: goal.id, argv: ["/bin/sh", "-c", "sleep 30"], cwd: workspace, purpose: "E2E uninstall guard", hardTimeoutSeconds: 40, environment: {} });
+    assert.equal(uninstallProcess.state, "RUNNING");
+
+    // A second service using this installed package must make uninstall fail
+    // without stopping the selected service or removing any package files.
+    const otherPort = await freePort();
+    const otherEnvironment = {
+      ...environment,
+      PI_WORK_DATA_DIR: join(root, "other-data"),
+      PI_WORK_STATE_DIR: join(root, "other-state"),
+      PI_WORK_CACHE_DIR: join(root, "other-cache"),
+      PI_WORK_TOKEN_FILE: join(root, "other-config", "api-token"),
+      PI_WORK_PORT: String(otherPort),
+    };
+    otherService = spawn(cli, ["serve", "--config", configPath], { cwd: workspace, env: otherEnvironment, stdio: "ignore" });
+    await waitUntil(async () => (await fetch(`http://127.0.0.1:${otherPort}/api/v1/health`)).ok, { message: "second service did not start" });
+    await assert.rejects(
+      execFileAsync(cli, ["uninstall", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }),
+      (error) => { assert.match(error.stderr, /another Pi Workbench process uses this package/); return true; },
+    );
+    assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "refused uninstall stopped the selected service");
+    await access(join(packageRoot, "bin", "pi-work.js"));
+
+    await stopChild(otherService); otherService = null;
+    await assert.rejects(
+      execFileAsync(cli, ["uninstall", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }),
+      (error) => { assert.match(error.stderr, /Managed Process is active/); return true; },
+    );
+    assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "Managed Process guard stopped the service");
+    const uninstall = await execFileAsync(cli, ["uninstall", "--stop-process", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
+    service = null;
     installed = false;
+    assert.match(uninstall.stdout, /Using Pi executable:/);
     assert.equal(await treeDigest(piAgentDir), cleanPiDigest, `isolated Pi settings were not restored exactly\nuninstall output:\n${uninstall.stdout}\nremaining tree:\n${(await treeListing(piAgentDir)).join("\n")}`);
     await assert.rejects(access(join(prefix, "lib", "node_modules", "pi-workbench")));
     assert.equal(await treeDigest(originalPiDirectory), originalPiDigest, "the provided clean Pi profile changed during isolated testing");
   } finally {
-    await stopChild(service);
+    await stopChild(otherService);
     if (installed) {
-      await execFileAsync(join(projectRoot, "scripts", "uninstall.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix, "--purge-data", "--restore-pi-profile", "--yes"], { cwd: projectRoot, env: environment, timeout: 30000 }).catch(() => {});
+      await execFileAsync(join(projectRoot, "scripts", "uninstall.sh"), ["--pi", piExecutable, "--pi-agent-dir", piAgentDir, "--prefix", prefix, "--stop-process", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: projectRoot, env: environment, timeout: 30000 }).catch(() => {});
     }
+    await stopChild(service);
     await rm(root, { recursive: true, force: true });
   }
 });

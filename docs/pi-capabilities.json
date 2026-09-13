@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "workbenchVersion": "0.3.0",
-  "testedAt": "2026-09-12T19:03:43+08:00",
+  "testedAt": "2026-09-14T02:16:49+08:00",
   "host": {
     "platform": "linux",
     "architecture": "x86_64"
@@ -18,6 +18,9 @@
     "version": "0.85.1",
     "executableTested": "/home/hyh214/.nvm/versions/node/v24.19.0/bin/pi",
     "capabilities": {
+      "pathAndNpmDiscovery": true,
+      "npmPrefixDiscovery": true,
+      "agentProfileDiscovery": true,
       "packageInstallRemove": true,
       "rpcJsonl": true,
       "contextHook": true,
@@ -55,11 +58,16 @@
   "acceptance": {
     "command": "npm run test:e2e",
     "status": "passed",
-    "durationMilliseconds": 25128.822744,
+    "durationMilliseconds": 33056.097706,
+    "cliUninstall": true,
+    "concurrentInstanceRemovalRefusedBeforeMutation": true,
+    "activeManagedProcessRemovalRefusedWithoutExplicitStop": true,
+    "explicitManagedProcessTreeStopBeforeRemoval": true,
     "isolatedPiProfileRestoredByteForByte": true,
     "providedPiProfileDigestUnchanged": true
   },
   "verifiedFlows": [
+    "PATH and npm Pi executable, package root, prefix and agent profile discovery",
     "install and official Pi package registration",
     "ordinary Pi invocation remains unchanged",
     "installed runtime OpenAPI, control UI and process history",
@@ -70,7 +78,9 @@
     "DNS-pinned scoped HTTP fetch",
     "Chrome navigation, structure, screenshot and blocked subresource egress",
     "Approval persistence without replay",
-    "uninstall and byte-for-byte isolated Pi profile restoration"
+    "same-package concurrent service uninstall refusal without stopping the selected service",
+    "active Managed Process refusal and explicit full process-group stop before removal",
+    "pi-work uninstall and byte-for-byte isolated Pi profile restoration"
   ],
   "notes": [
     "The absolute Pi executable records the acceptance host and is not a portable default.",
