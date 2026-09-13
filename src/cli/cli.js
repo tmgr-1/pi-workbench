@@ -13,14 +13,52 @@ import { runDoctor, formatDoctor } from "../doctor/doctor.js";
 import { LocalApiClient } from "./http-client.js";
 import { runUninstall } from "./uninstall.js";
 import { assertPackageNotUninstalling } from "../install/lifecycle.js";
+import { CLI_VERSION, helpFor, helpRequest, usageHint } from "./help.js";
 
-const VERSION = "0.3.0";
+const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-process", "purge-data", "restore-pi-profile", "yes"]);
+const COMMAND_GROUPS = new Set(["config", "goal", "approval", "process"]);
+const INVOCATIONS = Object.freeze({
+  init: { positionals: 1, flags: ["config", "json"] },
+  serve: { positionals: 1, flags: ["config"] },
+  status: { positionals: 1, flags: ["config", "json"] },
+  doctor: { positionals: 1, flags: ["config", "quick", "json"] },
+  stop: { positionals: 1, flags: ["config", "keep-process", "stop-process"] },
+  "config effective": { positionals: 2, flags: ["config", "redact"] },
+  "goal new": { positionals: 2, flags: ["config", "title", "prompt", "workspace", "background", "priority"] },
+  "goal list": { positionals: 2, flags: ["config", "state"] },
+  "goal show": { positionals: 3, flags: ["config"] },
+  "goal design": { positionals: 3, flags: ["config"] },
+  "goal message": { positionals: 3, flags: ["config", "message", "type", "work-item"] },
+  "goal core-save": { positionals: 3, flags: ["config", "file", "source"] },
+  "goal core-activate": { positionals: 4, flags: ["config", "sha256"] },
+  "goal pause": { positionals: 3, flags: ["config", "reason"] },
+  "goal resume": { positionals: 3, flags: ["config", "reason"] },
+  "goal abort": { positionals: 3, flags: ["config", "reason"] },
+  "goal abandon": { positionals: 3, flags: ["config", "reason"] },
+  "goal reopen": { positionals: 3, flags: ["config", "reason"] },
+  supervisor: { positionals: 2, flags: ["config", "message"] },
+  approvals: { positionals: 1, flags: ["config", "state", "goal"] },
+  "approval approve": { positionals: 3, flags: ["config", "comment"] },
+  "approval deny": { positionals: 3, flags: ["config", "comment"] },
+  "process status": { positionals: 2, flags: ["config"] },
+  "process start": { positionals: 2, flags: ["config", "file"] },
+  "process log": { positionals: 2, flags: ["config", "id", "stream", "lines"] },
+  "process stop": { positionals: 2, flags: ["config", "reason"] },
+  tui: { positionals: 2, flags: ["config"] },
+  logs: { positionals: 1, flags: ["config", "goal", "limit"] },
+  repair: { positionals: 1, flags: ["config", "json"] },
+  open: { positionals: 1, flags: ["config"] },
+  uninstall: { positionals: 1, flags: ["config", "pi", "pi-home", "pi-agent-dir", "prefix", "purge-data", "restore-pi-profile", "stop-process", "yes"] },
+});
 
 function parseArguments(argv) {
   const positional = [];
   const flags = {};
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
+    if (value === "--") { positional.push(...argv.slice(index + 1)); break; }
+    if (value === "-h") { flags.help = true; continue; }
+    if (value === "-V") { flags.version = true; continue; }
     if (!value.startsWith("--")) { positional.push(value); continue; }
     const separator = value.indexOf("=");
     if (separator > 2) {
@@ -28,6 +66,7 @@ function parseArguments(argv) {
       continue;
     }
     const name = value.slice(2);
+    if (BOOLEAN_FLAGS.has(name)) { flags[name] = true; continue; }
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("--")) { flags[name] = next; index += 1; }
     else flags[name] = true;
@@ -41,39 +80,45 @@ function print(value, json = false) {
 }
 
 function usage() {
-  return `Pi Workbench ${VERSION}
+  return helpFor([]).trimEnd();
+}
 
-Usage:
-  pi-work init
-  pi-work serve
-  pi-work uninstall [--purge-data --restore-pi-profile --yes] [--stop-process]
-  pi-work status [--json]
-  pi-work doctor [--json] [--quick]
-  pi-work stop [--keep-process|--stop-process]
-  pi-work config effective [--redact]
-  pi-work goal new [--title T --prompt P --workspace PATH]
-  pi-work goal list|show <goal-id>
-  pi-work goal design <goal-id>
-  pi-work goal message <goal-id> --message TEXT [--type GOAL_FEEDBACK]
-  pi-work goal pause|resume|abort|abandon|reopen <goal-id>
-  pi-work goal core-save <goal-id> --file FILE [--source USER_EDITED]
-  pi-work goal core-activate <goal-id> <revision> --sha256 HASH
-  pi-work supervisor <goal-id> [--message TEXT]
-  pi-work approvals [--state PENDING] [--goal GOAL_ID]
-  pi-work approval approve|deny <approval-id> [--comment TEXT]
-  pi-work process status|log|stop
-  pi-work process start --file SPEC.json
-  pi-work tui <goal-id|work-item-id|session-id>
-  pi-work logs [--goal GOAL_ID] [--limit N]
-  pi-work repair [--json]
-  pi-work open
+function commandPath(positional) {
+  if (COMMAND_GROUPS.has(positional[0]) && positional[1]) return positional.slice(0, 2);
+  return positional.slice(0, 1);
+}
 
-Global options: --config FILE, --json, --help, --version`;
+function validateInvocation(positional, flags) {
+  const path = commandPath(positional);
+  const key = path.join(" ");
+  const rule = INVOCATIONS[key];
+  if (!rule) {
+    if (COMMAND_GROUPS.has(positional[0])) throw new Error(`Unknown ${positional[0]} subcommand '${positional[1] ?? ""}'. ${usageHint(positional[0])}`);
+    throw new Error(`Unknown command '${positional[0]}'. Run 'pi-work help' to list commands.`);
+  }
+  if (positional.length !== rule.positionals) throw new Error(`Invalid positional arguments for '${key}'. ${usageHint(...path)}`);
+  const allowed = new Set(rule.flags);
+  const unknown = Object.keys(flags).filter((name) => !allowed.has(name));
+  if (unknown.length) throw new Error(`Unknown option(s) for '${key}': ${unknown.map((name) => `--${name}`).join(", ")}. ${usageHint(...path)}`);
+  return path;
+}
+
+function requireArgument(value, name, path) {
+  if (typeof value !== "string" || !value.length) throw new Error(`${name} is required. ${usageHint(...path)}`);
+  return value;
+}
+
+function optionValue(flags, name, path, options = {}) {
+  const value = flags[name];
+  if (value === true) throw new Error(`--${name} requires a value. ${usageHint(...path)}`);
+  if (value !== undefined && (typeof value !== "string" || (!value.length && !options.allowEmpty))) throw new Error(`--${name} requires a value. ${usageHint(...path)}`);
+  if (options.required && value === undefined) throw new Error(`--${name} is required. ${usageHint(...path)}`);
+  return value;
 }
 
 async function promptGoal(flags, config) {
   if (flags.title && flags.prompt && flags.workspace) return;
-  if (!input.isTTY) throw new Error("goal new requires --title, --prompt, and --workspace in non-interactive use");
+  if (!input.isTTY) throw new Error(`goal new requires --title, --prompt, and --workspace in non-interactive use. ${usageHint("goal", "new")}`);
   const terminal = createInterface({ input, output });
   try {
     flags.title ||= await terminal.question("Title: ");
@@ -109,6 +154,8 @@ async function resolveSession(store, selector) {
 async function handleGoal(args, flags, client, config) {
   const action = args[0];
   if (action === "new") {
+    for (const name of ["title", "prompt", "workspace", "priority"]) optionValue(flags, name, ["goal", "new"]);
+    optionValue(flags, "background", ["goal", "new"], { allowEmpty: true });
     await promptGoal(flags, config);
     return client.post("/api/v1/goals", {
       title: flags.title,
@@ -119,12 +166,13 @@ async function handleGoal(args, flags, client, config) {
     });
   }
   if (action === "list") {
+    optionValue(flags, "state", ["goal", "list"]);
     const query = flags.state ? `?state=${encodeURIComponent(flags.state)}` : "";
     return client.get(`/api/v1/goals${query}`);
   }
-  if (action === "show") return client.get(`/api/v1/goals/${encodeURIComponent(args[1])}`);
+  if (action === "show") return client.get(`/api/v1/goals/${encodeURIComponent(requireArgument(args[1], "<goal-id>", ["goal", "show"]))}`);
   if (action === "design") {
-    const goalId = encodeURIComponent(args[1]);
+    const goalId = encodeURIComponent(requireArgument(args[1], "<goal-id>", ["goal", "design"]));
     const [cycles, messages] = await Promise.all([
       client.get(`/api/v1/goals/${goalId}/cycles?type=GOAL_DESIGN`),
       client.get(`/api/v1/goals/${goalId}/messages`),
@@ -132,24 +180,35 @@ async function handleGoal(args, flags, client, config) {
     return { cycles: cycles.items, messages: messages.items };
   }
   if (action === "message") {
-    if (!flags.message) throw new Error("goal message requires --message TEXT");
-    return client.post(`/api/v1/goals/${encodeURIComponent(args[1])}/messages`, { type: flags.type ?? "GOAL_FEEDBACK", content: flags.message, targetWorkItemId: flags["work-item"] ?? null });
+    const goalId = requireArgument(args[1], "<goal-id>", ["goal", "message"]);
+    const message = optionValue(flags, "message", ["goal", "message"], { required: true });
+    optionValue(flags, "type", ["goal", "message"]);
+    optionValue(flags, "work-item", ["goal", "message"]);
+    return client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/messages`, { type: flags.type ?? "GOAL_FEEDBACK", content: message, targetWorkItemId: flags["work-item"] ?? null });
   }
   if (["pause", "resume", "abort", "abandon", "reopen"].includes(action)) {
-    return client.post(`/api/v1/goals/${encodeURIComponent(args[1])}/control`, { action, reason: flags.reason ?? `CLI ${action}` });
+    const goalId = requireArgument(args[1], "<goal-id>", ["goal", action]);
+    optionValue(flags, "reason", ["goal", action]);
+    return client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/control`, { action, reason: flags.reason ?? `CLI ${action}` });
   }
   if (action === "core-save") {
-    if (!flags.file) throw new Error("core-save requires --file FILE");
-    return client.post(`/api/v1/goals/${encodeURIComponent(args[1])}/core-goal/revisions`, { markdown: await readFile(resolve(flags.file), "utf8"), source: flags.source ?? "USER_EDITED" });
+    const goalId = requireArgument(args[1], "<goal-id>", ["goal", "core-save"]);
+    const file = optionValue(flags, "file", ["goal", "core-save"], { required: true });
+    optionValue(flags, "source", ["goal", "core-save"]);
+    return client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/core-goal/revisions`, { markdown: await readFile(resolve(file), "utf8"), source: flags.source ?? "USER_EDITED" });
   }
   if (action === "core-activate") {
-    if (!flags.sha256) throw new Error("core-activate requires --sha256 HASH");
-    return client.post(`/api/v1/goals/${encodeURIComponent(args[1])}/core-goal/revisions/${Number(args[2])}/activate`, { expectedSha256: flags.sha256 });
+    const goalId = requireArgument(args[1], "<goal-id>", ["goal", "core-activate"]);
+    const revision = Number(requireArgument(args[2], "<revision>", ["goal", "core-activate"]));
+    if (!Number.isInteger(revision) || revision < 1) throw new Error(`<revision> must be a positive integer. ${usageHint("goal", "core-activate")}`);
+    const sha256 = optionValue(flags, "sha256", ["goal", "core-activate"], { required: true });
+    return client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/core-goal/revisions/${revision}/activate`, { expectedSha256: sha256 });
   }
-  throw new Error("Unknown goal command");
+  throw new Error(`Unknown goal subcommand '${action ?? ""}'. ${usageHint("goal")}`);
 }
 
 async function stopService(config, client, flags) {
+  if (flags["keep-process"] && flags["stop-process"]) throw new Error(`--keep-process and --stop-process are mutually exclusive. ${usageHint("stop")}`);
   const runtimePath = join(config.paths.stateDir, "service.json");
   const runtime = await readJson(runtimePath, null);
   if (!runtime) return { stopped: false, reason: "service is not running" };
@@ -169,11 +228,13 @@ async function stopService(config, client, flags) {
 
 export async function runCli(argv = process.argv.slice(2)) {
   const { positional, flags } = parseArguments(argv);
-  if (flags.version || positional[0] === "version") { print(VERSION); return 0; }
-  if (flags.help || !positional.length || positional[0] === "help") { print(usage()); return 0; }
+  const requestedHelp = helpRequest(positional, flags);
+  if (requestedHelp !== null || !positional.length && !flags.version) { output.write(helpFor(requestedHelp ?? [])); return 0; }
+  if (flags.version || positional[0] === "version") { print(CLI_VERSION); return 0; }
   const command = positional[0];
+  const path = validateInvocation(positional, flags);
+  optionValue(flags, "config", path);
   if (command === "uninstall") {
-    if (positional.length !== 1) throw new Error("Usage: pi-work uninstall [options]");
     return runUninstall(flags);
   }
   if (command !== "stop" || process.env.PI_WORK_UNINSTALL_CONTROL !== "1") await assertPackageNotUninstalling(PROJECT_ROOT);
@@ -188,7 +249,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (command === "serve") {
     const application = await createApplication({ config });
     const address = await application.start();
-    print(`Pi Workbench ${VERSION} listening on ${address.url}`);
+    print(`Pi Workbench ${CLI_VERSION} listening on ${address.url}`);
     await new Promise((resolvePromise) => {
       let stopping = false;
       const stop = async () => {
@@ -207,9 +268,12 @@ export async function runCli(argv = process.argv.slice(2)) {
     print(flags.json ? report : formatDoctor(report), Boolean(flags.json));
     return report.overall === "FAIL" ? 1 : 0;
   }
-  if (command === "config" && positional[1] === "effective") {
-    print(flags.redact ? redactConfig(config) : config, true);
-    return 0;
+  if (command === "config") {
+    if (positional[1] === "effective") {
+      print(flags.redact ? redactConfig(config) : config, true);
+      return 0;
+    }
+    throw new Error(`Unknown config subcommand '${positional[1] ?? ""}'. ${usageHint("config")}`);
   }
   if (command === "status") {
     const status = await client.get("/api/v1/status");
@@ -219,11 +283,14 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (command === "stop") { print(await stopService(config, client, flags), true); return 0; }
   if (command === "goal") { print(await handleGoal(positional.slice(1), flags, client, config), true); return 0; }
   if (command === "supervisor") {
-    const goalId = positional[1];
+    const goalId = requireArgument(positional[1], "<goal-id>", ["supervisor"]);
+    optionValue(flags, "message", ["supervisor"]);
     print(await client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/messages`, { type: "GOAL_FEEDBACK", content: flags.message ?? "Run a Supervisor cycle using the latest authoritative state." }), true);
     return 0;
   }
   if (command === "approvals") {
+    optionValue(flags, "state", ["approvals"]);
+    optionValue(flags, "goal", ["approvals"]);
     const query = new URLSearchParams();
     if (flags.state) query.set("state", flags.state);
     if (flags.goal) query.set("goalId", flags.goal);
@@ -232,29 +299,38 @@ export async function runCli(argv = process.argv.slice(2)) {
   }
   if (command === "approval") {
     const decision = positional[1];
-    if (!["approve", "deny"].includes(decision) || !positional[2]) throw new Error("Usage: pi-work approval approve|deny <approval-id>");
-    print(await client.post(`/api/v1/approvals/${encodeURIComponent(positional[2])}/decision`, { decision, comment: flags.comment ?? "" }), true);
+    if (!["approve", "deny"].includes(decision)) throw new Error(`Unknown approval subcommand '${decision ?? ""}'. ${usageHint("approval")}`);
+    const approvalId = requireArgument(positional[2], "<approval-id>", ["approval", decision]);
+    optionValue(flags, "comment", ["approval", decision], { allowEmpty: true });
+    print(await client.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, { decision, comment: flags.comment ?? "" }), true);
     return 0;
   }
   if (command === "process") {
     const action = positional[1];
     if (action === "status") print(await client.get("/api/v1/process"), true);
     else if (action === "log") {
+      optionValue(flags, "id", ["process", "log"]);
+      const stream = optionValue(flags, "stream", ["process", "log"]);
+      const rawLines = optionValue(flags, "lines", ["process", "log"]);
+      if (stream !== undefined && !["stdout", "stderr"].includes(stream)) throw new Error(`--stream must be stdout or stderr. ${usageHint("process", "log")}`);
+      if (rawLines !== undefined && (!Number.isInteger(Number(rawLines)) || Number(rawLines) < 1)) throw new Error(`--lines must be a positive integer. ${usageHint("process", "log")}`);
       const query = new URLSearchParams({ stream: flags.stream ?? "stdout", tailLines: String(flags.lines ?? 200) });
       if (flags.id) query.set("processId", flags.id);
       print(await client.get(`/api/v1/process/log?${query}`), true);
-    } else if (action === "stop") print(await client.post("/api/v1/process/stop", { reason: flags.reason ?? "Stopped from CLI" }), true);
-    else if (action === "start") {
-      if (!flags.file) throw new Error("process start requires --file SPEC.json");
-      print(await client.post("/api/v1/process/start", JSON.parse(await readFile(resolve(flags.file), "utf8"))), true);
-    } else throw new Error("Unknown process command");
+    } else if (action === "stop") {
+      optionValue(flags, "reason", ["process", "stop"]);
+      print(await client.post("/api/v1/process/stop", { reason: flags.reason ?? "Stopped from CLI" }), true);
+    } else if (action === "start") {
+      const file = optionValue(flags, "file", ["process", "start"], { required: true });
+      print(await client.post("/api/v1/process/start", JSON.parse(await readFile(resolve(file), "utf8"))), true);
+    } else throw new Error(`Unknown process subcommand '${action ?? ""}'. ${usageHint("process")}`);
     return 0;
   }
   if (command === "tui") {
     const store = await new StateStore(config).initialize();
     const active = await store.activeAgentRun();
     if (active) throw new Error(`Agent Run ${active.id} is active; pause/abort it before TUI handoff`);
-    const target = await resolveSession(store, positional[1]);
+    const target = await resolveSession(store, requireArgument(positional[1], "<goal-id|work-item-id|session-id>", ["tui"]));
     if (target.goal.state !== "PAUSED" && target.goal.state !== "DESIGNING" && target.goal.state !== "WAITING_HUMAN") throw new Error(`Goal must be PAUSED, DESIGNING, or WAITING_HUMAN for TUI handoff (currently ${target.goal.state})`);
     const child = spawn(config.pi.executable, ["--session-dir", target.sessionDir, "--session-id", target.sessionId, "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--approve"], { cwd: target.goal.workspacePath, stdio: "inherit" });
     const ended = await waitForExit(child);
@@ -262,6 +338,9 @@ export async function runCli(argv = process.argv.slice(2)) {
     return 0;
   }
   if (command === "logs") {
+    optionValue(flags, "goal", ["logs"]);
+    const rawLimit = optionValue(flags, "limit", ["logs"]);
+    if (rawLimit !== undefined && (!Number.isInteger(Number(rawLimit)) || Number(rawLimit) < 1)) throw new Error(`--limit must be a positive integer. ${usageHint("logs")}`);
     const store = await new StateStore(config).initialize();
     print({ items: await store.readEvents({ goalId: flags.goal, limit: Number(flags.limit ?? 200) }) }, true);
     return 0;
@@ -275,7 +354,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     print(await client.endpoint());
     return 0;
   }
-  throw new Error(`Unknown command '${command}'. Run pi-work --help.`);
+  throw new Error(`Unknown command '${command}'. Run 'pi-work help' to list commands.`);
 }
 
 export async function main(argv) {
@@ -289,4 +368,4 @@ export async function main(argv) {
   }
 }
 
-export { parseArguments, resolveSession, usage };
+export { parseArguments, resolveSession, usage, validateInvocation };

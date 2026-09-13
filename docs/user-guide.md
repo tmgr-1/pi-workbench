@@ -1,87 +1,288 @@
-# 使用说明
+# Pi Workbench 用户指南
 
-Pi Workbench 的基本循环是：用户定义并激活 Core Goal，Supervisor 规划一个 Direction 和一个 Work Item，唯一 Worker 执行并提交 Handoff，Supervisor 再 Review。系统不会并行启动多个 Agent。
+本文对应 Pi Workbench 0.3 的实际 CLI。前半部分覆盖每一个命令及其选项，后半部分给出一条从初始化、创建 Goal、激活 Core Goal，到监督运行和安全停止的完整教程。
 
-## 1. 启动与登录 UI
+## 1. 如何使用帮助
+
+帮助不读取配置、不要求已经初始化，也不要求 Controller 正在运行。以下形式等价：
+
+```bash
+pi-work init --help
+pi-work help init
+
+pi-work goal new --help
+pi-work help goal new
+pi-work goal help new
+```
+
+查看总入口：
+
+```bash
+pi-work --help
+pi-work -h
+pi-work help
+```
+
+总入口列出所有一级命令，并提示哪些命令还有子命令。遇到参数错误时，CLI 会给出对应的 `pi-work help ...` 路径，而不是只让用户猜总帮助中的简写。
+
+### 1.1 通用参数
+
+| 参数 | 作用 |
+|---|---|
+| `--config FILE` | 使用指定配置；否则依次使用 `PI_WORK_CONFIG` 和 `~/.config/pi-work/config.yaml` |
+| `--json` | 在支持的命令上请求机器可读输出；部分命令本来就总是输出 JSON |
+| `-h`, `--help` | 显示当前命令或子命令的帮助并退出 |
+| `-V`, `--version` | 输出版本并退出 |
+
+`--config` 可以放在命令前后：
+
+```bash
+pi-work --config /srv/pi-work/lab.yaml status
+pi-work status --config /srv/pi-work/lab.yaml
+```
+
+使用多套配置时，每套配置都应有独立的 data/state/cache/token 路径和端口。`--config` 选择的是一整套运行实例，不只是一个显示选项。
+
+### 1.2 哪些命令需要服务
+
+以下命令直接操作本地文件，不要求 `pi-work serve` 正在运行：
+
+- `help`、`version`；
+- `init`、`config effective`、`doctor`；
+- `logs`、`repair`、`open`；
+- `tui`，但它要求没有活动 Agent Run；
+- `uninstall`。
+
+`status`、`goal ...`、`supervisor`、`approvals`、`approval ...` 和 `process ...` 通过本地认证 API 工作，必须先启动对应配置的 Controller。
+
+## 2. 命令总览
+
+| 命令 | 主要用途 | 是否需要 Controller |
+|---|---|---|
+| `pi-work init` | 初始化目录、状态文件和 API token | 否 |
+| `pi-work serve` | 前台启动 Controller、Scheduler、API 和 UI | 自身即服务 |
+| `pi-work status` | 查看系统、Goal、Agent Run 和 Process 摘要 | 是 |
+| `pi-work doctor` | 检查 Pi、沙箱、浏览器、状态和主机能力 | 否 |
+| `pi-work stop` | 安全停止选定 Controller | 是，或至少有有效 service 记录 |
+| `pi-work config effective` | 查看合并、展开并验证后的配置 | 否 |
+| `pi-work goal ...` | 创建、查看、沟通和控制 Goal | 是 |
+| `pi-work supervisor` | 请求一次 Supervisor Review/Plan | 是 |
+| `pi-work approvals` | 列出审批 | 是 |
+| `pi-work approval ...` | 决定一项审批 | 是 |
+| `pi-work process ...` | 管理唯一 Managed Process 槽 | 是 |
+| `pi-work tui` | 人工进入受管 Pi Session | 否，但服务必须没有活动 Run |
+| `pi-work logs` | 读取落盘事件 | 否 |
+| `pi-work repair` | 修复 JSONL 的不完整尾记录 | 否 |
+| `pi-work open` | 输出 UI URL，不打开浏览器 | 否 |
+| `pi-work uninstall` | 从任意目录安全卸载 | 否 |
+| `pi-work version` | 输出版本 | 否 |
+| `pi-work help` | 查看总帮助或专属帮助 | 否 |
+
+## 3. 完整命令参考
+
+### 3.1 `pi-work init`
+
+```bash
+pi-work init [--config FILE] [--json]
+```
+
+它会：
+
+1. 校验并认领配置中的 data、state 和 cache 精确目录；
+2. 创建 workspace root、索引、队列、Process 槽和日志目录；
+3. 在 token 不存在时生成随机 token，并把权限设置为 `0600`；
+4. 修复中断写入留下的 JSONL 半条尾记录。
+
+该命令可重复执行，不会覆盖已有 token，也不会启动服务。标准安装器已经执行一次；手工恢复数据或主动删除 token 后，可再次运行。
+
+```bash
+pi-work init --config /srv/pi-work/config.yaml
+pi-work init --help
+```
+
+已有非空目录如果没有有效的 Workbench ownership marker，或路径与 HOME、根目录、内部目录不安全重叠，初始化会失败关闭。
+
+### 3.2 `pi-work serve`
+
+```bash
+pi-work serve [--config FILE]
+```
+
+以前台方式启动：
+
+- 本地认证 API 和 Web UI；
+- 串行 Scheduler；
+- Pi RPC、Supervisor 和 Worker 生命周期；
+- Agent Run 与 Managed Process 恢复监视器。
+
+启动成功后打印监听 URL。默认是 `http://127.0.0.1:43117`。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
 
 ```bash
 pi-work serve
+PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/lab.yaml
 ```
 
-启动输出包含 UI 地址，默认是 `http://127.0.0.1:43117`。`pi-work open` 只打印当前地址，避免后台程序自行启动 GUI。
+按 `Ctrl-C` 或发送 `SIGTERM` 会清理当前 Agent Run 并关闭 Controller，但不会暗中终止独立 Managed Process。模型任务要正常执行，配置中的 `pi.provider` 和 `pi.model` 必须可用。
 
-读取本地 token：
+### 3.3 `pi-work status`
 
 ```bash
-cat "${HOME}/.config/pi-work/api-token"
+pi-work status [--config FILE] [--json]
 ```
 
-在 UI 中点击“设置 API Token”。健康检查和 OpenAPI 可匿名访问；其他公开 API 都需要 bearer token。
-
-## 2. 创建 Goal
-
-先创建位于配置 `paths.workspaceRoot` 之下的工作目录：
+查询运行中的服务，输出系统 revision、队列、Goal 摘要、当前 Agent Run、审批数和 Managed Process 槽。输出总是 JSON，`--json` 用于明确表达脚本用途。
 
 ```bash
-mkdir -p "${HOME}/pi-workspaces/demo"
+pi-work status --json
+```
+
+如果服务未启动、端口不匹配或 token 不可读，命令会失败。只想知道预期 URL 时使用 `pi-work open`。
+
+### 3.4 `pi-work doctor`
+
+```bash
+pi-work doctor [--config FILE] [--quick] [--json]
+```
+
+完整检查包括：
+
+- Node 24、npm 和锁文件；
+- Pi 精确版本及 RPC/Extension 能力；
+- `prlimit`、bubblewrap 能力和真实挂载隔离；
+- 可选 Chrome/Chromium；
+- token 权限、状态修复、单 Agent 策略、Core Goal 门禁和磁盘空间。
+
+```bash
+pi-work doctor
+pi-work doctor --quick --json
+```
+
+`--quick` 跳过真实 Pi RPC、resource limit 和沙箱探针，相应项目显示 `WARN`；它适合快速诊断，不能代替发布前完整检查。`--json` 输出完整结构化报告。整体为 `FAIL` 时退出码非零。`doctor` 会先初始化并修复选定状态目录。
+
+### 3.5 `pi-work stop`
+
+```bash
+pi-work stop [--config FILE] [--keep-process|--stop-process]
+```
+
+命令从选定 stateDir 的 `service.json` 读取 PID 和进程启动时间，只向身份仍匹配的 Controller 发送信号。
+
+没有 Managed Process 时：
+
+```bash
+pi-work stop
+```
+
+有 Managed Process 时必须明确选择一个策略：
+
+```bash
+pi-work stop --keep-process
+pi-work stop --stop-process
+```
+
+- `--keep-process`：停止 Controller，保留长期任务；以后重启同一配置会核验 PID、启动时间和 PGID 后恢复监视。
+- `--stop-process`：先通过 API 停止整个 Managed Process 进程组，再停止 Controller。
+
+两个参数互斥。命令不会停止另一份配置对应的实例。
+
+### 3.6 `pi-work config`
+
+当前子命令只有 `effective`：
+
+```bash
+pi-work config effective [--config FILE] [--redact]
+```
+
+它按以下顺序生成配置：包内默认值、用户 YAML、受支持的 `PI_WORK_*` 部署覆盖、路径展开，最后执行完整安全校验并输出 JSON。
+
+```bash
+pi-work config effective --redact
+pi-work config effective --config ./lab.yaml --redact
+```
+
+`--redact` 会隐藏 API token 文件路径。命令不读取 token 内容，也不要求服务运行。
+
+帮助入口：
+
+```bash
+pi-work config --help
+pi-work config effective --help
+```
+
+### 3.7 `pi-work goal`
+
+查看 Goal 命令索引：
+
+```bash
+pi-work goal --help
+pi-work goal help new
+```
+
+#### `goal new`
+
+```bash
 pi-work goal new \
-  --title "生成并验证演示产物" \
-  --prompt "在工作区中生成一个确定性的产物，并给出可复验结论" \
-  --workspace "${HOME}/pi-workspaces/demo"
+  --title TEXT \
+  --prompt TEXT \
+  --workspace PATH \
+  [--background TEXT] \
+  [--priority N] \
+  [--config FILE]
 ```
 
-Goal 初始为 `DESIGNING`。Scheduler 会运行 Goal Design Cycle，Supervisor 只能生成 Core Goal 候选，不能自行保存或激活它。
+- `--title`：必需，最多 200 字符；
+- `--prompt`：必需，描述初始目标或问题；
+- `--workspace`：必需，必须是已存在且位于 `paths.workspaceRoot` 下的目录；
+- `--background`：可选背景；
+- `--priority`：0–100，默认 50。
 
-查看候选与对话：
+交互终端会询问缺少的值；非交互执行必须提供 title、prompt 和 workspace。创建后 Goal 为 `DESIGNING`，只会排队 Goal Design，不会直接授权实现。
+
+#### `goal list`
 
 ```bash
-pi-work goal design <goal-id>
-pi-work goal message <goal-id> --type GOAL_FEEDBACK --message "增加离线验收条件"
+pi-work goal list [--state STATE] [--config FILE]
 ```
 
-UI 的 Goal Design 区域会显示最新候选和持久化 feedback。
-
-## 3. 保存和激活 Core Goal
-
-把候选编辑为明确的结果、范围、限制、验收和停止条件。可从模板开始：
+不带过滤时列出所有 Goal。`--state` 使用精确状态：`DESIGNING`、`ACTIVE`、`WAITING_HUMAN`、`PAUSED`、`DORMANT`、`SATISFIED`、`ABANDONED` 或 `NEEDS_REVIEW`。
 
 ```bash
-cp examples/core-goal.example.md /tmp/core-goal.md
-pi-work goal core-save <goal-id> --file /tmp/core-goal.md --source USER_EDITED
+pi-work goal list --state ACTIVE
 ```
 
-保存会创建不可变 revision，不会启动 Worker。查询返回的 SHA-256 用于激活：
+#### `goal show`
 
 ```bash
-pi-work goal show <goal-id>
-pi-work goal core-activate <goal-id> 1 --sha256 <64位hash>
+pi-work goal show <goal-id> [--config FILE]
 ```
 
-激活后 Goal 进入 `ACTIVE`，并排队一次 Plan Cycle。每次 Plan / Review / Recovery Review 都必须在同一 Cycle 内读取当前 Core Goal；若用户中途激活新版，旧决策会以 `CORE_GOAL_REVISION_CHANGED` 被拒绝。
+显示一个 Goal 的 lifecycle、priority、revision、活动 Core Goal revision、Direction、Work Item 和 Supervisor Session ID。
 
-UI 可查看每个 revision、基于旧版创建新 revision，再显式激活。
-
-## 4. Direction、Work Item 与 Handoff
-
-Supervisor 每个决策最多：
-
-- 暂存一个 Direction；
-- 更新一次完整 Goal State；
-- 创建一个 Work Item，或提交一个非 Work Item 状态决定。
-
-Work Item 的 Brief 是本次 Run 的唯一任务边界，包含角色、scope、exclusions、退出条件、Context Ref、能力、预算和 Managed Process 许可。每个 Work Item 使用独立 Session；Worker 看不到 Core Goal 正文，也不能派生任务。
-
-Worker 正常结束前必须原子提交一个 Handoff。Handoff 区分观察、推断、未验证与反证，列出失败尝试、阻塞、Approval、Context/Artifact 引用、外部副作用和待清理资源。
-
-UI 点击 Work Item ID 可查看完整 Brief、Handoff 和相关 Context Ref。CLI 可用 API 或事件日志检查：
+#### `goal design`
 
 ```bash
-pi-work logs --goal <goal-id> --limit 200
+pi-work goal design <goal-id> [--config FILE]
 ```
 
-## 5. 给正在执行的工作追加信息
+显示该 Goal 的 Goal Design cycles 和持久化消息。用它查看 Supervisor 的候选和用户反馈历史。
 
-有当前 Work Item 时：
+#### `goal message`
+
+```bash
+pi-work goal message <goal-id> \
+  --message TEXT \
+  [--type GOAL_FEEDBACK|STEER_CURRENT|CONTROL] \
+  [--work-item WORK_ITEM_ID] \
+  [--config FILE]
+```
+
+默认类型为 `GOAL_FEEDBACK`，用于 Goal Design 或排队 Supervisor Review：
+
+```bash
+pi-work goal message <goal-id> --message "增加离线验收条件"
+```
+
+`STEER_CURRENT` 用于当前 Worker；`--work-item` 可显式指定当前 Work Item，不指定时服务尝试从 Goal 推断：
 
 ```bash
 pi-work goal message <goal-id> \
@@ -90,98 +291,630 @@ pi-work goal message <goal-id> \
   --message "不要修改生成目录之外的文件"
 ```
 
-系统把消息持久化后尝试通过 Pi RPC steer 投递。投递成功的消息保持 `DELIVERED`，直到下一次 Supervisor Review 把它处理为 `PROCESSED`；因此实时 steer 不会从审计和 Review 上下文中丢失。
+消息先持久化，再尝试实时投递。即使 steer 成功，它也保持在审计和后续 Review 上下文中。
 
-没有活动 Worker 时，使用 `GOAL_FEEDBACK` 会排队 Supervisor Review。
-
-## 6. Pause、resume、abort、abandon 与 reopen
+#### `goal core-save`
 
 ```bash
-pi-work goal pause <goal-id> --reason "等待人工检查"
-pi-work goal resume <goal-id>
-pi-work goal abort <goal-id> --reason "立即中断当前 Agent Run"
-pi-work goal abandon <goal-id> --reason "不再继续"
-pi-work goal reopen <goal-id> --reason "恢复调查"
+pi-work goal core-save <goal-id> \
+  --file FILE \
+  [--source USER_CREATED|USER_EDITED|USER_ACCEPTED_SUPERVISOR_CANDIDATE] \
+  [--config FILE]
 ```
 
-- `pause` / `abort` 会尝试终止该 Goal 当前 Agent Run，但不会隐式停止 Managed Process。
-- `resume` 继续既有 Goal State，不清空已知事实。
-- `abandon` 永久关闭 Goal；`reopen` 可从 `SATISFIED`、`DORMANT` 或 `NEEDS_REVIEW` 重新进入受控流程。
-- `SATISFIED` 默认需要用户确认，Supervisor 只能提出等待人工确认。
+读取 UTF-8 Markdown，创建不可变 Core Goal revision。`--source` 默认 `USER_EDITED`。返回值包含 revision 和 SHA-256。保存不会激活，也不会启动 Worker。
 
-具体可用转换由当前状态决定，非法转换返回 revision/lifecycle 冲突。
+#### `goal core-activate`
 
-## 7. Approval
+```bash
+pi-work goal core-activate <goal-id> <revision> \
+  --sha256 HASH \
+  [--config FILE]
+```
 
-Worker 遇到未知路径、未授权域名或浏览器高风险动作时，请求精确 Approval；原调用立即以 `APPROVAL_REQUIRED` 结束，绝不等待后补，也绝不在批准后自动重放。
+只有 digest 与保存的 revision 完全一致才会激活。激活是用户授权边界：它创建权限快照，把 Goal 转为 `ACTIVE`，并排队首次 Plan Cycle。
+
+```bash
+pi-work goal core-activate <goal-id> 1 --sha256 <core-save返回的64位hash>
+```
+
+#### `goal pause`
+
+```bash
+pi-work goal pause <goal-id> [--reason TEXT] [--config FILE]
+```
+
+转为 `PAUSED`，并尝试终止该 Goal 的当前 Agent Run；不会隐式停止 Managed Process。
+
+#### `goal resume`
+
+```bash
+pi-work goal resume <goal-id> [--reason TEXT] [--config FILE]
+```
+
+把允许恢复的 Goal 转回 `ACTIVE`，保留已有 Goal State，并排队新 Plan。
+
+#### `goal abort`
+
+```bash
+pi-work goal abort <goal-id> [--reason TEXT] [--config FILE]
+```
+
+立即中断当前 Agent Run，并把 Goal 转为 `NEEDS_REVIEW`。Managed Process 仍需单独决定。
+
+#### `goal abandon`
+
+```bash
+pi-work goal abandon <goal-id> [--reason TEXT] [--config FILE]
+```
+
+把允许转换的 Goal 关闭为 `ABANDONED` 并终止当前 Agent Run。0.3 不允许从 `ABANDONED` reopen。
+
+#### `goal reopen`
+
+```bash
+pi-work goal reopen <goal-id> [--reason TEXT] [--config FILE]
+```
+
+把允许转换的 `SATISFIED`、`DORMANT` 或 `NEEDS_REVIEW` Goal 重新置为 `ACTIVE` 并排队规划。非法或重复状态转换会失败，不会静默重写状态。
+
+所有控制命令的默认 reason 是 `CLI <action>`；建议在人工操作时提供明确原因。
+
+### 3.8 `pi-work supervisor`
+
+```bash
+pi-work supervisor <goal-id> [--message TEXT] [--config FILE]
+```
+
+向 Goal 写入一条 durable feedback 并排队 Supervisor cycle。没有 `--message` 时使用“依据最新权威状态运行 Supervisor cycle”的默认说明。
+
+```bash
+pi-work supervisor <goal-id> --message "重新评估失败的验证"
+```
+
+命令返回已接受的消息，不会阻塞等待 cycle 完成。用 `status`、`goal show` 和 `logs` 观察后续结果。
+
+### 3.9 `pi-work approvals` 与 `pi-work approval`
+
+列出审批：
+
+```bash
+pi-work approvals [--state STATE] [--goal GOAL_ID] [--config FILE]
+```
+
+状态包括 `PENDING`、`APPROVED`、`DENIED`、`EXPIRED` 和 `CANCELLED`。
 
 ```bash
 pi-work approvals --state PENDING
-pi-work approval approve <approval-id> --comment "允许下一次 Run 读取该精确文件"
-pi-work approval deny <approval-id> --comment "不需要此数据"
+pi-work approvals --goal <goal-id>
 ```
 
-每项 Approval 单独决定，有 TTL，并只生成供后续 Run 使用的新权限快照。批准网络时必须是精确 host/URL 范围；通配域名和全局永久授权被拒绝。
-
-## 8. Context Ref
-
-长工具输出、日志、截图、研究材料和恢复报告会对象化为 Context Ref。模型常驻上下文只含摘要、大小、哈希和引用，需要时再分块打开。UI 的 Context Refs 表可打开最多 128 KiB 的一段内容。
-
-Context 内容是证据数据，不是权限或系统指令。外部网页始终标记为不可信来源。
-
-## 9. Web fetch、search 与浏览器
-
-Worker 可在 Brief 的 `requestedCapabilities` 和冻结权限快照允许时使用：
-
-- `web-cli-fetch` / `web_cli_fetch`：只执行有界 GET；
-- `web-cli-search` / `web_cli_search`：通过明确的 HTTP(S) 搜索 endpoint 获取结果；
-- `browser_navigate`、`browser_structure`、`browser_screenshot`；
-- `browser_click`、`browser_input`。
-
-每次请求都重新解析并固定 DNS，阻止 loopback、私网、链路本地、保留地址和不允许的重定向。访问私网测试服务器必须有完全匹配的显式 Approval。浏览器使用每 Run 独立 profile 和强制 loopback egress proxy。
-
-提交表单、发送、发布、删除、购买、授权、登录状态变化、上传和敏感输入必须 Approval，且当前 Run 不执行该动作。
-
-## 10. Managed Process
-
-长期 fuzz、编译或采集任务只有在 Brief 明确设置 `allowManagedProcessStart` 和约束时才能由 Worker 启动。全系统只有一个槽：
+批准一项：
 
 ```bash
-pi-work process status
-pi-work process log --id <process-id> --stream stdout --lines 300
-pi-work process stop --reason "已获得足够样本"
+pi-work approval approve <approval-id> [--comment TEXT] [--config FILE]
 ```
 
-Managed Process 独立于 Agent Run，具有硬超时、离线 bubblewrap 沙箱、只读工作区、专用可写 artifact 目录、PID/PGID/启动时间身份核验和日志上限。完成后会触发 Supervisor Review。
-
-用户直接启动接口默认关闭。只有把 `service.userProcessStartEnabled` 显式设为 `true` 后，才能使用 `pi-work process start --file spec.json`。
-
-## 11. 人工接管 Pi Session
-
-先确保没有活动 Agent Run，并把 Goal 置于 `PAUSED`、`DESIGNING` 或 `WAITING_HUMAN`：
+拒绝一项：
 
 ```bash
-pi-work tui <goal-id|work-item-id|session-id>
+pi-work approval deny <approval-id> [--comment TEXT] [--config FILE]
 ```
 
-TUI 复用选定 Session，但禁用 Workbench Extension、skills、prompt templates 和 context files，避免两个写者同时操作受管 Session。退出 TUI 后再恢复 Goal。
+例子：
 
-## 12. API
-
-运行时契约位于 `openapi/openapi.yaml`，服务端地址为：
-
-```text
-GET /api/v1/openapi.yaml
+```bash
+pi-work approval approve <approval-id> --comment "仅允许下一次 Run 读取该精确文件"
+pi-work approval deny <approval-id> --comment "该数据不属于当前范围"
 ```
 
-所有修改接口要求 `Idempotency-Key`；具有并发风险的资源使用 `If-Match` revision。事件使用 SSE，可通过 `Last-Event-ID` 续接。
+Approval 是未来权限：原来失败的工具调用不会在批准后自动重放，也不会恢复旧 Worker。每项决定都会持久化，并排队 Supervisor Review 来安排后续 Work Item。
 
-## 13. 卸载
+专属帮助：
 
-安装后无需保留源码目录。常规卸载可在任意位置执行：
+```bash
+pi-work approval approve --help
+pi-work approval deny --help
+```
+
+### 3.10 `pi-work process`
+
+全系统只有一个 Managed Process 槽。查看索引：
+
+```bash
+pi-work process --help
+```
+
+#### `process status`
+
+```bash
+pi-work process status [--config FILE]
+```
+
+显示槽 revision、是否占用、活动 job 摘要和身份状态。
+
+#### `process start`
+
+```bash
+pi-work process start --file SPEC.json [--config FILE]
+```
+
+用户直接启动默认关闭。必须先在配置中明确设置：
+
+```yaml
+service:
+  userProcessStartEnabled: true
+```
+
+spec 格式：
+
+```json
+{
+  "goalId": "goal_REPLACE_ME",
+  "argv": ["/usr/bin/node", "script.mjs"],
+  "cwd": "/absolute/path/beneath/the-goal-workspace",
+  "purpose": "Run a bounded verification job",
+  "hardTimeoutSeconds": 3600,
+  "environment": {
+    "LANG": "C.UTF-8"
+  }
+}
+```
+
+`cwd` 必须属于指定 Goal workspace；环境变量名必须在 allowlist 中。进程在离线 bubblewrap、只读 workspace、私有 `/tmp` 和专用 artifact 目录中运行，并受硬超时和资源上限约束。
+
+Worker 只有在 Brief 同时给出 `allowManagedProcessStart` 和冻结 constraints 时才能通过内部工具启动，和用户 CLI 开关是两条独立授权路径。
+
+#### `process log`
+
+```bash
+pi-work process log \
+  [--id PROCESS_ID] \
+  [--stream stdout|stderr] \
+  [--lines N] \
+  [--config FILE]
+```
+
+未给 `--id` 时选择活动槽；指定 ID 可读历史任务。默认 `stdout`、200 行，行数被限制在 1–5000，并继续受 `managedProcess.maxLogReadBytes` 限制。
+
+```bash
+pi-work process log --id <process-id> --stream stderr --lines 500
+```
+
+#### `process stop`
+
+```bash
+pi-work process stop [--reason TEXT] [--config FILE]
+```
+
+先核验 PID、Linux 启动时间和 PGID，再向整个进程组发送 `SIGTERM`；超过 grace period 后仍存在才发送 `SIGKILL`。身份不匹配会进入 `NEEDS_REVIEW`，不会冒险杀死可能复用 PID 的无关进程。
+
+```bash
+pi-work process stop --reason "已经获得足够样本"
+```
+
+### 3.11 `pi-work tui`
+
+```bash
+pi-work tui <goal-id|work-item-id|session-id> [--config FILE]
+```
+
+Goal ID 或 Supervisor Session ID 打开 Supervisor Session；Work Item ID 或 Worker Session ID 打开对应 Worker Session。
+
+准入条件：
+
+- 当前没有活动 Agent Run；
+- Goal 为 `PAUSED`、`DESIGNING` 或 `WAITING_HUMAN`。
+
+TUI 禁用 Workbench Extension、skills、prompt templates 和 context files，防止两个写者并发操作受管 Session。退出后再决定 `resume` 或其他 Goal 控制。
+
+### 3.12 `pi-work logs`
+
+```bash
+pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]
+```
+
+命令先按 `init` 的规则确保状态布局存在，再直接读取落盘 JSONL 事件，不要求服务运行。无 `--goal` 时读取全局事件；指定后读取该 Goal 的审计流。默认返回最新 200 条，`--limit` 必须是正整数，输出总是 JSON。
+
+```bash
+pi-work logs --limit 50
+pi-work logs --goal <goal-id> --limit 300
+```
+
+### 3.13 `pi-work repair`
+
+```bash
+pi-work repair [--config FILE] [--json]
+```
+
+初始化选定状态布局并扫描全局、Goal、Work Item 的 JSONL，只截断中断写入造成的不完整尾记录。完整历史记录不会重写。输出列出真正发生修复的文件。
+
+```bash
+pi-work stop
+pi-work repair --json
+```
+
+手工 repair 前应停止 Controller，避免正在追加的 writer 与修复并发。
+
+### 3.14 `pi-work open`
+
+```bash
+pi-work open [--config FILE]
+```
+
+如果存在 `service.json`，输出其中记录的 URL；否则输出配置的 host/port。命令不会启动图形浏览器，也不会核验记录的 PID 是否仍存活，因此不保证该 URL 当前可达。
+
+```bash
+pi-work open
+```
+
+### 3.15 `pi-work uninstall`
+
+```bash
+pi-work uninstall [options]
+```
+
+可在任意目录运行，不需要源码目录。它从当前安装包和安装收据定位 Pi executable、Pi agent profile、npm prefix、配置及状态路径。
+
+常规卸载：
 
 ```bash
 pi-work uninstall
 ```
 
-它会自动定位安装时使用的 Pi、npm prefix 和 agent profile，并保留 Goal 数据。若有其他实例或 Managed Process 正在使用同一安装，命令会拒绝移除；完整选项和恢复入口见 [安装与卸载](installation.md)。
+默认移除 Pi Package 注册、Workbench npm 包和有效 ownership marker 下的可重建 cache，保留配置、Goal 数据、state/log 和 workspace。
+
+选项：
+
+| 参数 | 作用 |
+|---|---|
+| `--stop-process` | 明确停止当前配置的 Managed Process 后再卸载 |
+| `--purge-data` | 删除精确且已认领的 data/state/cache；必须同时使用 `--yes` |
+| `--restore-pi-profile` | 恢复安装前 profile 并清除其后新增路径；必须使用 `--yes`，仅建议隔离测试环境 |
+| `--yes` | 确认上述强清理操作 |
+| `--pi FILE` | 损坏安装恢复时覆盖 Pi executable |
+| `--pi-home DIR` | 损坏安装恢复时指定含 `bin/pi` 的目录或 executable |
+| `--pi-agent-dir DIR` | 损坏安装恢复时覆盖 Pi profile |
+| `--prefix DIR` | 损坏安装恢复时覆盖 npm prefix |
+| `--config FILE` | 选择要卸载的配置/stateDir |
+
+安全规则：
+
+- 包内原子屏障先阻止新的 CLI/Controller 启动；
+- 同一 npm 包仍被另一配置的 Controller、CLI 或标记的 Managed Process 使用时，在停止当前实例和改文件之前拒绝；
+- 当前配置有 Managed Process 时，默认要求用户明确选择 `--stop-process`；
+- 进程组没有在有界等待期内完全消失时拒绝删除包。
+
+隔离测试环境的完整清理：
+
+```bash
+pi-work uninstall \
+  --stop-process \
+  --purge-data \
+  --restore-pi-profile \
+  --yes
+```
+
+更多恢复细节见[安装与卸载](installation.md)。
+
+### 3.16 `pi-work help` 与 `pi-work version`
+
+```bash
+pi-work help [COMMAND [SUBCOMMAND]]
+pi-work COMMAND [SUBCOMMAND] --help
+pi-work version
+pi-work --version
+pi-work -V
+```
+
+`version` 只输出 semantic version，适合脚本和支持报告。`help` 未指定主题时显示所有一级命令；未知主题返回非零并引导回总帮助。
+
+## 4. 从零完成一个 Goal：完整教程
+
+以下教程假设已经用 `./scripts/install.sh` 安装，`pi` 和 `pi-work` 都在当前 PATH 中。命令中的 `<...>` 需要替换为前一步真实输出。
+
+### 第 1 步：先看帮助并确认初始化
+
+```bash
+pi-work --help
+pi-work init --help
+pi-work init
+```
+
+安装器通常已经初始化；重复运行是安全的。检查实际路径：
+
+```bash
+pi-work config effective --redact
+```
+
+确认 `paths.workspaceRoot`、Pi executable、data/state/cache 和端口符合预期。
+
+### 第 2 步：配置模型并运行 doctor
+
+编辑 `~/.config/pi-work/config.yaml`，至少选择 Pi 已经能够使用的 provider/model：
+
+```yaml
+pi:
+  provider: "your-provider"
+  model: "your-model"
+```
+
+Workbench 不复制模型密钥；认证继续由 Pi 管理。验证：
+
+```bash
+pi-work doctor
+```
+
+必须处理所有 `FAIL`。浏览器被禁用或未安装时可以是相关 `WARN`，但无人值守执行需要 Pi RPC 和 bubblewrap 检查通过。
+
+### 第 3 步：启动服务并登录 UI
+
+终端 A：
+
+```bash
+pi-work serve
+```
+
+保持它运行。终端 B：
+
+```bash
+pi-work open
+pi-work status --json
+```
+
+读取 token：
+
+```bash
+cat "${HOME}/.config/pi-work/api-token"
+```
+
+在 UI 中点击“设置 API Token”。浏览器仅把 token 放在当前标签页的 `sessionStorage`。健康检查和 OpenAPI 可匿名访问，其余公开 API 需要 bearer token。
+
+### 第 4 步：创建 workspace 和 Goal
+
+```bash
+mkdir -p "${HOME}/pi-workspaces/tutorial"
+
+pi-work goal new \
+  --title "生成并验证教程产物" \
+  --prompt "在工作区生成一个确定性文本产物，并验证内容" \
+  --background "全部工作离线完成，不访问外部服务" \
+  --workspace "${HOME}/pi-workspaces/tutorial"
+```
+
+输出中复制 `id`，例如：
+
+```bash
+GOAL_ID=goal_0123456789ABCDEF
+```
+
+Goal 此时是 `DESIGNING`。观察设计过程：
+
+```bash
+pi-work goal show "${GOAL_ID}"
+pi-work goal design "${GOAL_ID}"
+pi-work logs --goal "${GOAL_ID}" --limit 100
+```
+
+### 第 5 步：给 Goal Design 反馈
+
+如果候选不够明确：
+
+```bash
+pi-work goal message "${GOAL_ID}" \
+  --type GOAL_FEEDBACK \
+  --message "验收必须包含文件路径、精确内容和一个本地复验命令"
+```
+
+等待下一次 Goal Design cycle，然后再次运行：
+
+```bash
+pi-work goal design "${GOAL_ID}"
+```
+
+### 第 6 步：保存用户认可的 Core Goal
+
+把候选复制到 `${HOME}/pi-workspaces/tutorial/core-goal.md` 并编辑成类似：
+
+```markdown
+# Core Goal
+
+## Outcome
+
+在工作区创建 `result.txt`，内容精确为 `tutorial-ok` 加一个换行。
+
+## Constraints
+
+- 全程离线。
+- 不修改 `result.txt` 和必要验证文件之外的内容。
+
+## Acceptance
+
+- `result.txt` 存在。
+- `node -e` 或等价本地命令验证其字节内容为 `tutorial-ok\n`。
+- Handoff 记录执行命令和观察结果。
+```
+
+保存 revision：
+
+```bash
+pi-work goal core-save "${GOAL_ID}" \
+  --file "${HOME}/pi-workspaces/tutorial/core-goal.md" \
+  --source USER_EDITED
+```
+
+从输出复制 `revision` 和 `sha256`：
+
+```bash
+CORE_REVISION=1
+CORE_SHA256='REPLACE_WITH_64_CHARACTER_HASH'
+```
+
+### 第 7 步：显式激活
+
+```bash
+pi-work goal core-activate "${GOAL_ID}" "${CORE_REVISION}" \
+  --sha256 "${CORE_SHA256}"
+```
+
+激活后才会进入 `ACTIVE` 并排队 Plan。Supervisor 每次 Plan/Review 都必须重新读取当前 Core Goal；如果用户激活新版，基于旧 revision 的决策会被拒绝。
+
+### 第 8 步：观察 Plan → Worker → Handoff → Review
+
+```bash
+pi-work status --json
+pi-work goal show "${GOAL_ID}"
+pi-work logs --goal "${GOAL_ID}" --limit 200
+```
+
+UI 会显示 Direction、Work Item Brief、Worker Session、Handoff、Context Refs 和 Review。系统只有一个 Agent Run 槽，所以 Supervisor 与 Worker 串行执行。
+
+如果 `goal show` 的 `activeWorkItemId` 有值，可在确有必要时 steer：
+
+```bash
+WORK_ITEM_ID=work_item_REPLACE_ME
+
+pi-work goal message "${GOAL_ID}" \
+  --type STEER_CURRENT \
+  --work-item "${WORK_ITEM_ID}" \
+  --message "验证时请报告实际读取到的字节数"
+```
+
+### 第 9 步：处理 Approval
+
+查看待处理项：
+
+```bash
+pi-work approvals --state PENDING --goal "${GOAL_ID}"
+```
+
+逐项判断精确 scope。批准：
+
+```bash
+pi-work approval approve <approval-id> \
+  --comment "允许后续 Run 使用该精确范围"
+```
+
+或拒绝：
+
+```bash
+pi-work approval deny <approval-id> \
+  --comment "该访问不属于 Core Goal"
+```
+
+批准不会补执行原调用；Supervisor 会根据决定创建未来 Work Item。
+
+### 第 10 步：人工暂停和 TUI 检查（可选）
+
+```bash
+pi-work goal pause "${GOAL_ID}" --reason "人工查看 Session"
+pi-work tui "${GOAL_ID}"
+pi-work goal resume "${GOAL_ID}" --reason "人工检查完成"
+```
+
+如果仍有活动 Agent Run，TUI 会拒绝；等待 pause/abort 清理完成后再试。
+
+### 第 11 步：Managed Process（可选高级步骤）
+
+普通教程不需要长期进程。如果确实需要，并已经显式启用用户启动接口，可根据 `examples/process-spec.example.json` 创建 spec：
+
+```bash
+pi-work process start --file ./process-spec.json
+pi-work process status
+pi-work process log --stream stdout --lines 200
+pi-work process stop --reason "教程长期任务完成"
+```
+
+第二个进程会因唯一槽已占用而被拒绝。
+
+### 第 12 步：检查结果并安全停止
+
+```bash
+pi-work goal show "${GOAL_ID}"
+pi-work logs --goal "${GOAL_ID}" --limit 300
+pi-work process status
+```
+
+没有 Managed Process 时：
+
+```bash
+pi-work stop
+```
+
+如果槽仍占用，明确选择保留或停止：
+
+```bash
+pi-work stop --keep-process
+# 或
+pi-work stop --stop-process
+```
+
+以后继续工作时重新运行 `pi-work serve`。如果不再需要软件，使用 `pi-work uninstall`；默认保留教程 Goal 和日志。
+
+## 5. 运行时概念和安全边界
+
+### 5.1 Core Goal、Direction、Work Item 与 Handoff
+
+Core Goal revision 只能由用户保存和激活。Supervisor 每次最多暂存一个 Direction、更新一次完整 Goal State，并创建一个 Work Item 或提交一个非 Work Item 决策。
+
+Work Item Brief 是一次 Worker Run 的冻结边界，包含角色、scope、exclusions、退出条件、Context Ref、capability、预算和 Managed Process 许可。每个 Work Item 有独立 Pi Session；Worker 看不到 Core Goal 正文，也不能创建下一 Work Item。
+
+Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证与反证，并记录失败尝试、阻塞、Approval、Context/Artifact、外部副作用和待清理资源。
+
+### 5.2 Context Ref
+
+长工具输出、日志、截图、研究材料和恢复报告会对象化为 Context Ref。常驻上下文只携带摘要、大小、哈希和引用，需要时再有界分块打开。Context 内容是证据数据，不会因为被引用就获得更高权限；外部网页始终视为不可信来源。
+
+### 5.3 Web fetch、search 与浏览器
+
+这些是 Worker 工具，不是 `pi-work` CLI 子命令。只有 Brief capability 和冻结权限快照同时允许时才可使用：
+
+- `web-cli-fetch` / `web_cli_fetch`：有界 HTTP(S) GET；
+- `web-cli-search` / `web_cli_search`：通过明确搜索 endpoint 获取结果；
+- `browser_navigate`、`browser_structure`、`browser_screenshot`；
+- `browser_click`、`browser_input`。
+
+HTTP 请求重新解析并固定 DNS，阻止 loopback、私网、链路本地、保留地址及越界重定向。浏览器使用每 Run 独立 profile 和强制 egress proxy。提交、发送、发布、删除、购买、授权、登录变化、上传和敏感输入都要求 Approval，且当前调用不会在批准后补执行。
+
+### 5.4 API
+
+运行时 OpenAPI：
+
+```text
+GET /api/v1/openapi.yaml
+```
+
+所有修改接口要求 `Idempotency-Key`；有并发风险的资源使用 `If-Match` revision。事件使用 SSE，并支持 `Last-Event-ID` 续接。CLI 自动处理本地 token 和修改请求的随机 idempotency key。
+
+## 6. 常见问题
+
+### Help 是否要求配置文件已经存在？
+
+Help 不会读取配置。若 `pi-work init --help` 报配置错误，说明运行的不是本版本；先执行 `pi-work --version` 并检查 PATH 中是否有旧安装。
+
+### `INTERNAL_ERROR: Pi Workbench service is not reachable`
+
+确认对应配置的 `pi-work serve` 正在运行，并核对：
+
+```bash
+pi-work open --config /path/to/config.yaml
+pi-work config effective --config /path/to/config.yaml --redact
+```
+
+### Goal 创建后为什么没有 Worker？
+
+新 Goal 必须先完成 Goal Design，再由用户执行 `core-save` 和 `core-activate`。只有激活后的 revision 才授权 Plan/Worker 流程。
+
+### `pi-work stop` 为什么要求额外选项？
+
+因为 Managed Process 独立于 Controller。Workbench 不替用户猜测长期任务应继续还是终止；请明确使用 `--keep-process` 或 `--stop-process`。
+
+### 卸载为什么报告另一个 pi-work 进程？
+
+同一 npm 包仍在被其他配置使用。先根据错误中的 PID/配置线索，使用那套配置执行：
+
+```bash
+pi-work stop --config /path/to/other.yaml --stop-process
+```
+
+确认相关实例全部停止后再卸载。不要直接删除 npm 包目录。

@@ -63,7 +63,15 @@ pi-work stop --keep-process
 pi-work uninstall
 ```
 
-完整命令以 `pi-work --help` 为准。
+`pi-work --help` 或 `pi-work help` 显示命令索引；每个命令和嵌套子命令都有独立帮助，例如：
+
+```bash
+pi-work init --help
+pi-work help goal new
+pi-work process log --help
+```
+
+完整参数参考和从初始化到完成 Goal 的教程见[使用说明](docs/user-guide.md)。
 
 ## 文档
 

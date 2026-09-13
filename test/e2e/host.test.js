@@ -140,7 +140,13 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     assert.match(install.stdout, /Installed Pi Workbench 0\.3\.0/);
     installed = true;
     const packageRoot = join(prefix, "lib", "node_modules", "pi-workbench");
+    const cli = join(prefix, "bin", "pi-work");
     await access(join(packageRoot, "extensions", "index.ts"));
+    const helpEnvironment = { ...environment, PI_WORK_CONFIG: join(root, "missing-help-config.yaml") };
+    const { stdout: initHelp } = await execFileAsync(cli, ["init", "--help"], { cwd: root, env: helpEnvironment, timeout: 10000 });
+    assert.match(initHelp, /pi-work init - initialize or repair/);
+    const { stdout: nestedHelp } = await execFileAsync(cli, ["help", "goal", "new"], { cwd: root, env: helpEnvironment, timeout: 10000 });
+    assert.match(nestedHelp, /pi-work goal new - create a Goal/);
     const { stdout: packageList } = await execFileAsync(piExecutable, ["list"], { env: environment, timeout: 10000 });
     assert.match(packageList, /pi-workbench/);
 
@@ -161,7 +167,6 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
       .replace("extraExtensions: []", `extraExtensions: [${JSON.stringify(mockProvider)}]`);
     await writeFile(configPath, configText, { mode: 0o600 });
 
-    const cli = join(prefix, "bin", "pi-work");
     service = spawn(cli, ["serve", "--config", configPath], { cwd: workspace, env: environment, stdio: ["ignore", "pipe", "pipe"] });
     service.stdout.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
