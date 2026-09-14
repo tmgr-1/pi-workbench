@@ -72,12 +72,15 @@ export class HttpController {
     this.contextManager = services.contextManager;
     this.idempotency = new IdempotencyStore(config.paths.stateDir);
     this.server = null;
+    this.closing = false;
+    this.closePromise = null;
     this.sse = new Map();
     this.boundEvent = (event) => this.broadcast(event);
   }
 
   async start() {
     if (this.server) return this.address();
+    this.closing = false;
     await this.store.initialize();
     await this.processManager.initialize();
     this.server = createServer((request, response) => this.handle(request, response).catch((error) => this.handleError(error, response)));
@@ -101,14 +104,34 @@ export class HttpController {
   }
 
   async close(options = {}) {
-    this.store.off("event", this.boundEvent);
-    for (const client of this.sse.keys()) client.end();
-    this.sse.clear();
-    await this.scheduler?.stop({ abortCurrent: options.abortCurrent ?? false });
-    await this.processManager.close({ stopActive: options.stopManagedProcess ?? false });
-    if (!this.server) return;
-    await new Promise((resolvePromise) => this.server.close(resolvePromise));
-    this.server = null;
+    if (this.closePromise) return this.closePromise;
+    this.closing = true;
+    const server = this.server;
+    const serverClosed = server ? new Promise((resolvePromise, reject) => {
+      server.close((error) => error ? reject(error) : resolvePromise());
+    }) : Promise.resolve();
+    this.closePromise = (async () => {
+      try {
+        this.store.off("event", this.boundEvent);
+        for (const client of this.sse.keys()) client.end();
+        this.sse.clear();
+        server?.closeAllConnections?.();
+        await this.scheduler?.stop({ abortCurrent: options.abortCurrent ?? false });
+        await this.processManager.close({ stopActive: options.stopManagedProcess ?? false });
+      } finally {
+        for (const client of this.sse.keys()) client.end();
+        this.sse.clear();
+        server?.closeAllConnections?.();
+        try {
+          await serverClosed;
+        } finally {
+          if (this.server === server) this.server = null;
+          this.closing = false;
+          this.closePromise = null;
+        }
+      }
+    })();
+    return this.closePromise;
   }
 
   async authenticatePublic(request) {
@@ -326,10 +349,15 @@ export class HttpController {
   }
 
   async eventStream(request, response, filter) {
+    if (this.closing) throw new PiWorkError("INTERNAL_ERROR", "Controller is shutting down", { status: 503, retryable: true });
     const afterId = request.headers["last-event-id"] ?? "";
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
     response.write(": pi-work events\n\n");
     for (const event of await this.store.readEvents({ ...filter, afterId })) this.writeEvent(response, event);
+    if (this.closing) {
+      response.end();
+      return null;
+    }
     const client = { response, filter };
     this.sse.set(response, filter);
     const keepAlive = setInterval(() => response.write(": keep-alive\n\n"), 15000);

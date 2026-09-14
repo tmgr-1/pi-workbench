@@ -899,13 +899,16 @@ components:
             active: {type: integer, minimum: 0}
         runtime:
           type: object
-          required: [version, node, piRequiredVersion, sandboxBackend, browserEnabled]
+          required: [version, node, piRequiredVersion, sandboxBackend, browserEnabled, workspaceRoot]
           properties:
             version: {type: string}
             node: {type: string}
             piRequiredVersion: {type: string}
             sandboxBackend: {type: string}
             browserEnabled: {type: boolean}
+            workspaceRoot:
+              type: string
+              description: Absolute configured root inside which Goal workspaces must reside.
         now: {$ref: '#/components/schemas/Timestamp'}
     GoalLifecycleState:
       type: string
@@ -941,12 +944,24 @@ components:
     CreateGoalRequest:
       type: object
       additionalProperties: false
-      required: [title, initialPrompt, workspacePath]
+      required: [title, initialPrompt]
+      oneOf:
+        - required: [workspacePath]
+        - required: [workspaceSubpath]
       properties:
         title: {type: string, minLength: 1, maxLength: 200}
         initialPrompt: {type: string, minLength: 1}
         background: {type: string}
-        workspacePath: {type: string, minLength: 1}
+        workspacePath:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Existing absolute path inside workspaceRoot; retained for CLI and API compatibility.
+        workspaceSubpath:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Relative child path inside workspaceRoot, without dot, empty, or backslash segments. Missing directories are created securely.
         priority: {type: integer, minimum: 0, maximum: 100, default: 50}
 
     CoreGoalSource:

@@ -115,6 +115,8 @@ pi-work serve [--config FILE]
 - Pi RPC、Supervisor 和 Worker 生命周期；
 - Agent Run 与 Managed Process 恢复监视器。
 
+Web UI 新建 Goal 时会从认证后的系统状态读取并显示 `paths.workspaceRoot`。路径输入框只接收该根目录下的相对子目录，例如 `tutorial` 或 `team/tutorial`；目录不存在时由 Controller 安全创建。绝对路径、`.`、`..`、连续 `/` 和反斜杠会被拒绝。CLI 的路径规则见 `goal new`，两种入口最终都受同一个 workspace root 边界约束。
+
 启动成功后打印监听 URL。默认是 `http://127.0.0.1:43117`。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
 
 ```bash
@@ -237,6 +239,8 @@ pi-work goal new \
 - `--priority`：0–100，默认 50。
 
 交互终端会询问缺少的值；非交互执行必须提供 title、prompt 和 workspace。创建后 Goal 为 `DESIGNING`，只会排队 Goal Design，不会直接授权实现。
+
+这里的 `--workspace` 是 CLI/API 兼容入口，所以使用绝对路径且不会自动创建。若希望按配置的根目录自动创建子目录，使用 Web UI 的“新建 Goal”：页面在输入框外显示完整根目录，输入框中只写相对子目录。
 
 #### `goal list`
 
@@ -671,6 +675,10 @@ cat "${HOME}/.config/pi-work/api-token"
 在 UI 中点击“设置 API Token”。浏览器仅把 token 放在当前标签页的 `sessionStorage`。健康检查和 OpenAPI 可匿名访问，其余公开 API 需要 bearer token。
 
 ### 第 4 步：创建 workspace 和 Goal
+
+使用 Web UI 时，点击“新建 Goal”。页面会显示类似 `/home/alice/pi-workspaces` 的工作区根目录；“项目子目录”填写 `tutorial`。最终目录是 `/home/alice/pi-workspaces/tutorial`，不存在时会自动创建。输入 `/tmp/tutorial`、`../tutorial`、`team//tutorial` 都会被拒绝。
+
+也可以使用 CLI。CLI 保持显式绝对路径语义，所以先创建目录：
 
 ```bash
 mkdir -p "${HOME}/pi-workspaces/tutorial"

@@ -65,6 +65,8 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
 | 缓存 | `~/.cache/pi-work` |
 | 工作区根 | `~/pi-workspaces` |
 
+`workspaceRoot` 会在初始化时创建。Web UI 在新建 Goal 的窗口中显示其展开后的绝对路径，用户只填写根目录下的子目录，缺失的目录会自动创建；CLI 的 `pi-work goal new --workspace` 则要求提供已存在的绝对目录。
+
 自定义安装示例：
 
 ```bash

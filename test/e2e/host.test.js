@@ -113,7 +113,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
   let serviceOutput = "";
 
   await mkdir(piAgentDir, { recursive: true });
-  await mkdir(workspace, { recursive: true });
+  await mkdir(workspaceRoot, { recursive: true });
   const cleanSettings = '{\n  "lastChangelogVersion": "0.85.1"\n}\n';
   await writeFile(join(piAgentDir, "settings.json"), cleanSettings, { mode: 0o600 });
   const cleanPiDigest = await treeDigest(piAgentDir);
@@ -151,7 +151,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     assert.match(packageList, /pi-workbench/);
 
     // Installed but unmanaged Extension must have no effect on ordinary Pi RPC sessions.
-    const ordinary = await new RpcClient(piExecutable, ["--mode", "rpc", "--no-session", "--offline", "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files"], { cwd: workspace, env: environment }).start();
+    const ordinary = await new RpcClient(piExecutable, ["--mode", "rpc", "--no-session", "--offline", "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files"], { cwd: workspaceRoot, env: environment }).start();
     try {
       const ordinaryState = await ordinary.command("get_state");
       assert.equal(ordinaryState.isStreaming, false);
@@ -167,7 +167,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
       .replace("extraExtensions: []", `extraExtensions: [${JSON.stringify(mockProvider)}]`);
     await writeFile(configPath, configText, { mode: 0o600 });
 
-    service = spawn(cli, ["serve", "--config", configPath], { cwd: workspace, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    service = spawn(cli, ["serve", "--config", configPath], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
     service.stdout.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -177,7 +177,10 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     assert.match(await openApiResponse.text(), /version: 0\.3\.0/);
     const uiResponse = await fetch(`${baseUrl}/`);
     assert.equal(uiResponse.status, 200);
-    assert.match(await uiResponse.text(), /id="process-history"/);
+    const uiHtml = await uiResponse.text();
+    assert.match(uiHtml, /id="process-history"/);
+    assert.match(uiHtml, /name="workspaceSubpath"/);
+    assert.match(uiHtml, /id="toast" popover="manual"/);
     const token = (await readFile(tokenFile, "utf8")).trim();
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const api = async (method, path, body) => {
@@ -187,7 +190,10 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
       return payload;
     };
 
-    const goal = await api("POST", "/api/v1/goals", { title: "Host E2E", initialPrompt: "Create one deterministic verified artifact", background: "No external dependencies", workspacePath: workspace, priority: 50 });
+    assert.equal((await api("GET", "/api/v1/status")).runtime.workspaceRoot, workspaceRoot);
+    const goal = await api("POST", "/api/v1/goals", { title: "Host E2E", initialPrompt: "Create one deterministic verified artifact", background: "No external dependencies", workspaceSubpath: "goal-workspace", priority: 50 });
+    assert.equal(goal.workspacePath, workspace);
+    assert.equal((await stat(workspace)).isDirectory(), true);
     await waitUntil(async () => {
       const events = (await readFile(join(dataDir, "events.jsonl"), "utf8")).split("\n").filter(Boolean).map(JSON.parse);
       const completed = events.find((event) => event.goalId === goal.id && event.type === "supervisor.decision_committed" && event.data.decision === "CORE_GOAL_CANDIDATE");
@@ -269,6 +275,46 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     } finally {
       await new Promise((resolvePromise) => pageServer.close(resolvePromise));
     }
+
+    // A Web UI-style reconnecting SSE client must not keep shutdown alive, and
+    // the same installed instance must be able to start again immediately.
+    const eventAbort = new AbortController();
+    let eventConnections = 0;
+    const reconnectingEvents = (async () => {
+      while (!eventAbort.signal.aborted) {
+        try {
+          const response = await fetch(`${baseUrl}/api/v1/events`, { headers, signal: eventAbort.signal });
+          if (!response.ok || !response.body) throw new Error(`event stream HTTP ${response.status}`);
+          eventConnections += 1;
+          const reader = response.body.getReader();
+          while (!eventAbort.signal.aborted) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+        } catch (error) {
+          if (eventAbort.signal.aborted) break;
+          await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+        }
+      }
+    })();
+    try {
+      await waitUntil(() => eventConnections > 0);
+      const stopStartedAt = Date.now();
+      const stopped = await execFileAsync(cli, ["stop", "--config", configPath], { cwd: root, env: environment, timeout: 10000 });
+      assert.equal(JSON.parse(stopped.stdout).stopped, true);
+      assert.ok(Date.now() - stopStartedAt < 5000, "reconnecting SSE delayed Controller shutdown");
+    } finally {
+      eventAbort.abort();
+      await reconnectingEvents;
+    }
+    if (service.exitCode === null) await new Promise((resolvePromise) => service.once("exit", resolvePromise));
+    service = null;
+    serviceOutput = "";
+    service = spawn(cli, ["serve", "--config", configPath], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    service.stdout.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
+    service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
+    await waitUntil(async () => (await fetch(`${baseUrl}/api/v1/health`)).ok, { message: `restarted service did not become reachable: ${serviceOutput}` });
+    assert.equal((await api("GET", `/api/v1/goals/${goal.id}`)).workspacePath, workspace);
 
     const uninstallProcess = await api("POST", "/api/v1/process/start", { goalId: goal.id, argv: ["/bin/sh", "-c", "sleep 30"], cwd: workspace, purpose: "E2E uninstall guard", hardTimeoutSeconds: 40, environment: {} });
     assert.equal(uninstallProcess.state, "RUNNING");

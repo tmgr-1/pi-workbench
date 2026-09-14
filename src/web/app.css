@@ -98,8 +98,10 @@ input, textarea, select { width: 100%; border: 1px solid var(--line); border-rad
 input:focus, textarea:focus, select:focus { outline: 2px solid #6e8939; border-color: var(--lime); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .hint { font-size: 12px; margin: 0; }
-#toast { position: fixed; right: 24px; bottom: 24px; max-width: 420px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 10px; background: #232724; box-shadow: 0 14px 60px #000a; opacity: 0; transform: translateY(10px); pointer-events: none; transition: .2s; }
-#toast.show { opacity: 1; transform: translateY(0); }
+.workspace-root { display: grid; gap: 7px; color: #c8cbc8; font-size: 12px; }
+.workspace-root code { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #141615; color: var(--lime); }
+#toast { position: fixed; inset: auto 24px 24px auto; margin: 0; max-width: 420px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: #232724; box-shadow: 0 14px 60px #000a; opacity: 0; transform: translateY(10px); pointer-events: none; transition: .2s; }
+#toast:popover-open, #toast.show { opacity: 1; transform: translateY(0); }
 #toast.error { color: var(--red); border-color: #663b39; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }

@@ -173,7 +173,7 @@ const topics = {
     options: [
       ["--title TEXT", "Required title, at most 200 characters."],
       ["--prompt TEXT", "Required initial outcome or problem statement."],
-      ["--workspace PATH", "Required existing directory beneath configured paths.workspaceRoot."],
+      ["--workspace PATH", "Required existing absolute directory inside configured paths.workspaceRoot."],
       ["--background TEXT", "Optional context supplied to Goal Design."],
       ["--priority N", "Scheduling priority from 0 through 100; default 50."],
       CONFIG_OPTION,

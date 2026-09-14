@@ -45,12 +45,23 @@ export function integer(value, name, options = {}) {
 
 export function validateCreateGoal(input) {
   object(input, "request");
-  rejectUnknownKeys(input, ["title", "initialPrompt", "background", "workspacePath", "priority"]);
+  rejectUnknownKeys(input, ["title", "initialPrompt", "background", "workspacePath", "workspaceSubpath", "priority"]);
+  const workspacePath = optionalString(input.workspacePath, "workspacePath", { max: 4096 });
+  const workspaceSubpath = optionalString(input.workspaceSubpath, "workspaceSubpath", { max: 4096 });
+  invariant((workspacePath === null) !== (workspaceSubpath === null), "VALIDATION_FAILED", "Exactly one of workspacePath or workspaceSubpath is required");
+  if (workspaceSubpath !== null) {
+    invariant(!isAbsolute(workspaceSubpath), "VALIDATION_FAILED", "workspaceSubpath must be relative");
+    invariant(!workspaceSubpath.includes("\\"), "VALIDATION_FAILED", "workspaceSubpath must use '/' as its separator");
+    invariant(!/[\0-\x1f\x7f]/.test(workspaceSubpath), "VALIDATION_FAILED", "workspaceSubpath cannot contain control characters");
+    const segments = workspaceSubpath.split("/");
+    invariant(segments.every((segment) => segment !== "" && segment !== "." && segment !== ".."), "VALIDATION_FAILED", "workspaceSubpath must name child directories without '.', '..', or empty segments");
+  }
   return {
     title: string(input.title, "title", { max: 200 }),
     initialPrompt: string(input.initialPrompt, "initialPrompt"),
     background: optionalString(input.background, "background", { empty: true }) ?? "",
-    workspacePath: string(input.workspacePath, "workspacePath"),
+    workspacePath,
+    workspaceSubpath,
     priority: input.priority === undefined ? 50 : integer(input.priority, "priority", { min: 0, max: 100 }),
   };
 }

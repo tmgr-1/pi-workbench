@@ -76,7 +76,9 @@
       <label>标题<input name="title" maxlength="200" required></label>
       <label>初始目标<textarea name="initialPrompt" rows="5" required></textarea></label>
       <label>背景<textarea name="background" rows="3"></textarea></label>
-      <label>绝对工作区路径<input name="workspacePath" placeholder="/home/me/project" required></label>
+      <div class="workspace-root"><span>工作区根目录</span><code id="workspace-root">连接后显示</code></div>
+      <label>项目子目录<input name="workspaceSubpath" placeholder="my-project 或 team/my-project" required></label>
+      <p class="hint">只填写根目录下的相对位置；目录不存在时会自动创建。不允许绝对路径、反斜杠、<code>.</code>、<code>..</code> 或空路径段。</p>
       <label>优先级（0–100）<input name="priority" type="number" min="0" max="100" value="50" required></label>
       <div class="dialog-actions"><button type="button" data-close="goal-dialog" class="quiet">取消</button><button class="primary">创建</button></div>
     </form>
@@ -97,7 +99,7 @@
     <pre id="detail-content" class="markdown-preview detail-content"></pre>
   </dialog>
 
-  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="toast" popover="manual" role="status" aria-live="polite"></div>
   <script type="module" src="/ui/app.js"></script>
 </body>
 </html>

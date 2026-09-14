@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, stat, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { StateStore } from "../../src/store/state-store.js";
 import { sha256 } from "../../src/core/fs.js";
@@ -16,6 +17,28 @@ async function activeGoal(fx) {
   await store.activateCoreGoalRevision(goal.id, revision.revision, revision.sha256, goal.revision);
   return { store, goal: await store.readGoal(goal.id), revision };
 }
+
+test("Goal workspace subpaths are created without permitting path traversal", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const input = { title: "Workspace", initialPrompt: "test", background: "", priority: 50 };
+  const created = await store.createGoal({ ...input, workspaceSubpath: "team/new-project" });
+  const expected = join(fx.config.paths.workspaceRoot, "team", "new-project");
+  assert.equal(created.workspacePath, expected);
+  assert.equal((await stat(expected)).isDirectory(), true);
+
+  for (const workspaceSubpath of ["../escape", "team/../escape", "team//escape", "team/./escape", ".", fx.workspace, "team\\escape"]) {
+    await assert.rejects(store.createGoal({ ...input, workspaceSubpath }), { code: "VALIDATION_FAILED" });
+  }
+  await assert.rejects(store.createGoal(input), { code: "VALIDATION_FAILED" });
+  await assert.rejects(store.createGoal({ ...input, workspacePath: fx.workspace, workspaceSubpath: "duplicate" }), { code: "VALIDATION_FAILED" });
+
+  const outside = join(fx.root, "outside");
+  await mkdir(outside);
+  await symlink(outside, join(fx.config.paths.workspaceRoot, "outside-link"), "dir");
+  await assert.rejects(store.createGoal({ ...input, workspaceSubpath: "outside-link/must-not-exist" }), { code: "PERMISSION_DENIED" });
+  await assert.rejects(stat(join(outside, "must-not-exist")), { code: "ENOENT" });
+});
 
 test("Core Goal activation, read gate, Work Item, Handoff, and Review form a closed loop", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());

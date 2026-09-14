@@ -68,6 +68,28 @@ function isInside(root, candidate) {
   return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
 
+async function createWorkspaceSubpath(workspaceRoot, workspaceSubpath) {
+  let current = workspaceRoot;
+  for (const segment of workspaceSubpath.split("/")) {
+    const candidate = join(current, segment);
+    try {
+      await mkdir(candidate, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        throw new PiWorkError("VALIDATION_FAILED", "workspaceSubpath could not be created", { cause: error, details: { workspaceSubpath } });
+      }
+    }
+    const canonical = await realpath(candidate).catch((error) => {
+      throw new PiWorkError("VALIDATION_FAILED", "workspaceSubpath could not be resolved", { cause: error, details: { workspaceSubpath } });
+    });
+    invariant(isInside(workspaceRoot, canonical), "PERMISSION_DENIED", "Goal workspace must be inside the configured workspace root", { details: { workspaceRoot } });
+    const candidateStat = await stat(canonical);
+    invariant(candidateStat.isDirectory(), "VALIDATION_FAILED", "workspaceSubpath must identify directories", { details: { workspaceSubpath } });
+    current = canonical;
+  }
+  return current;
+}
+
 async function listDirectories(path) {
   try {
     return (await readdir(path, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
@@ -242,15 +264,21 @@ export class StateStore extends EventEmitter {
 
   async createGoal(input) {
     const value = validateCreateGoal(input);
-    invariant(isAbsolute(value.workspacePath), "VALIDATION_FAILED", "workspacePath must be absolute");
-    const workspace = await realpath(value.workspacePath).catch((error) => {
-      throw new PiWorkError("VALIDATION_FAILED", "workspacePath must exist", { cause: error, details: { workspacePath: value.workspacePath } });
-    });
+    const workspaceRoot = await realpath(this.config.paths.workspaceRoot);
+    let workspace;
+    if (value.workspacePath !== null) {
+      invariant(isAbsolute(value.workspacePath), "VALIDATION_FAILED", "workspacePath must be absolute");
+      workspace = await realpath(value.workspacePath).catch((error) => {
+        throw new PiWorkError("VALIDATION_FAILED", "workspacePath must exist", { cause: error, details: { workspacePath: value.workspacePath } });
+      });
+    } else {
+      workspace = await createWorkspaceSubpath(workspaceRoot, value.workspaceSubpath);
+      invariant(workspace !== workspaceRoot, "VALIDATION_FAILED", "workspaceSubpath must identify a child of the configured workspace root");
+    }
     const workspaceStat = await stat(workspace);
     invariant(workspaceStat.isDirectory(), "VALIDATION_FAILED", "workspacePath must be a directory");
     invariant(workspace !== "/", "VALIDATION_FAILED", "The filesystem root cannot be used as a Goal workspace");
-    const workspaceRoot = await realpath(this.config.paths.workspaceRoot);
-    invariant(isInside(workspaceRoot, workspace), "PERMISSION_DENIED", "Goal workspace must be beneath paths.workspaceRoot");
+    invariant(isInside(workspaceRoot, workspace), "PERMISSION_DENIED", "Goal workspace must be inside the configured workspace root", { details: { workspaceRoot } });
     for (const internal of [this.dataDir, this.stateDir, this.config.paths.cacheDir]) {
       const resolvedInternal = resolve(internal);
       invariant(!isInside(workspace, resolvedInternal) && !isInside(resolvedInternal, workspace), "VALIDATION_FAILED", "Goal workspace and Pi Workbench internal directories must not overlap");
@@ -1441,6 +1469,7 @@ export class StateStore extends EventEmitter {
         piRequiredVersion: this.config.pi.requiredVersion,
         sandboxBackend: this.config.sandbox.linuxBackend,
         browserEnabled: this.config.browser.enabled,
+        workspaceRoot: this.config.paths.workspaceRoot,
       },
       now: now(),
     };

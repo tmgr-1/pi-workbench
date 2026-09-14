@@ -35,6 +35,8 @@ cat "${HOME}/.config/pi-work/api-token"
 
 浏览器只把 token 保存在当前标签页的 `sessionStorage` 中。服务默认只监听 `127.0.0.1:43117`。
 
+在 Web UI 新建 Goal 时，页面会显示配置展开后的工作区根目录（默认 `${HOME}/pi-workspaces`）。输入框只填写根目录下的子目录，例如 `tutorial` 或 `team/demo`；不存在的目录由服务自动创建，绝对路径和路径穿越会被拒绝。CLI 的 `goal new --workspace` 继续接收已存在的绝对路径，便于兼容脚本。
+
 ## 核心保证
 
 - 全局最多一个 Agent Run、一个 Worker；Supervisor 与 Worker不会并行。

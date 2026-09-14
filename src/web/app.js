@@ -27,10 +27,24 @@ function code(value) { return element("code", { text: value ?? "—" }); }
 
 function toast(message, isError = false) {
   const target = $("#toast");
+  const modal = isError ? $$("dialog").find((dialog) => dialog.open) : null;
+  const host = modal ?? document.body;
+  if (target.parentElement !== host) {
+    if (typeof target.hidePopover === "function" && target.matches(":popover-open")) target.hidePopover();
+    host.append(target);
+  }
   target.textContent = message;
-  target.className = `show${isError ? " error" : ""}`;
+  target.classList.toggle("error", isError);
+  if (typeof target.showPopover === "function") {
+    if (!target.matches(":popover-open")) target.showPopover();
+  } else {
+    target.classList.add("show");
+  }
   clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => { target.className = ""; }, 4200);
+  state.toastTimer = setTimeout(() => {
+    if (typeof target.hidePopover === "function" && target.matches(":popover-open")) target.hidePopover();
+    target.classList.remove("show", "error");
+  }, 4200);
 }
 
 async function api(path, options = {}) {
@@ -361,6 +375,7 @@ async function loadProcess() {
 
 async function refreshSystem() {
   const status = await api("/api/v1/status");
+  $("#workspace-root").textContent = status.runtime.workspaceRoot;
   const grid = $("#system-grid");
   grid.replaceChildren();
   const metrics = [
@@ -426,8 +441,8 @@ $("#token-form").addEventListener("submit", async (event) => {
 });
 $("#new-goal-button").addEventListener("click", () => $("#goal-dialog").showModal());
 $("#goal-form").addEventListener("submit", async (event) => {
-  event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); data.priority = Number(data.priority);
-  try { const goal = await mutate("/api/v1/goals", data); event.currentTarget.reset(); $("#goal-dialog").close(); state.selectedGoalId = goal.id; await loadGoals(); } catch (error) { toast(`${error.code || "ERROR"}: ${error.message}`, true); }
+  event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form)); data.priority = Number(data.priority);
+  try { const goal = await mutate("/api/v1/goals", data); form.reset(); $("#goal-dialog").close(); state.selectedGoalId = goal.id; await loadGoals(); } catch (error) { toast(`${error.code || "ERROR"}: ${error.message}`, true); }
 });
 $("#core-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); const goalId = data.goalId; delete data.goalId;

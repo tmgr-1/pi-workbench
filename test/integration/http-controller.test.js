@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
+import { join } from "node:path";
 import { StateStore } from "../../src/store/state-store.js";
 import { HttpController } from "../../src/controller/http-server.js";
 import { fixture, CORE_GOAL } from "../helpers.js";
@@ -40,6 +41,20 @@ test("HTTP API authenticates, applies idempotency, ETags, controls, and static C
 
   assert.equal((await invoke(controller, "GET", "/api/v1/health")).statusCode, 200);
   assert.equal((await invoke(controller, "GET", "/api/v1/status")).statusCode, 401);
+  const status = await invoke(controller, "GET", "/api/v1/status", { headers });
+  assert.equal(status.json().runtime.workspaceRoot, fx.config.paths.workspaceRoot);
+  const relativeCreate = await invoke(controller, "POST", "/api/v1/goals", {
+    headers: { ...headers, "idempotency-key": "relative-create-key" },
+    body: { title: "Relative API Goal", initialPrompt: "Exercise creation", background: "", workspaceSubpath: "web/new-project", priority: 50 },
+  });
+  assert.equal(relativeCreate.statusCode, 201);
+  assert.equal(relativeCreate.json().workspacePath, join(fx.config.paths.workspaceRoot, "web", "new-project"));
+  const traversal = await invoke(controller, "POST", "/api/v1/goals", {
+    headers: { ...headers, "idempotency-key": "traversal-create-key" },
+    body: { title: "Traversal", initialPrompt: "Must fail", workspaceSubpath: "../escape" },
+  });
+  assert.equal(traversal.statusCode, 422);
+  assert.equal(traversal.json().error.code, "VALIDATION_FAILED");
   const createBody = { title: "API Goal", initialPrompt: "Exercise API", background: "", workspacePath: fx.workspace, priority: 50 };
   const create = () => invoke(controller, "POST", "/api/v1/goals", { headers: { ...headers, "idempotency-key": "same-create-key" }, body: createBody });
   const first = await create(); const goal = first.json();
@@ -78,4 +93,31 @@ test("SSE broadcast honors Goal and Work Item filters", async (t) => {
   controller.broadcast({ id: "3", type: "x", goalId: "goal_A", workItemId: "work_A" });
   assert.equal(writes.length, 1);
   assert.match(writes[0], /id: 3/);
+});
+
+test("HTTP shutdown stops accepting connections before ending SSE clients", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const order = [];
+  const controller = new HttpController(fx.config, {
+    store,
+    scheduler: { async stop() { order.push("scheduler.stop"); } },
+    processManager: { async close() { order.push("process.close"); } },
+    agentTools: {},
+    contextManager: {},
+  });
+  controller.server = {
+    close(callback) {
+      order.push("server.close");
+      queueMicrotask(() => callback());
+    },
+    closeAllConnections() { order.push("server.closeAllConnections"); },
+  };
+  controller.sse.set({ end() { order.push("sse.end"); } }, {});
+
+  await controller.close();
+
+  assert.deepEqual(order, ["server.close", "sse.end", "server.closeAllConnections", "scheduler.stop", "process.close", "server.closeAllConnections"]);
+  assert.equal(controller.server, null);
+  assert.equal(controller.closing, false);
 });
