@@ -52,7 +52,7 @@ npm run test:e2e
 - config/data/state/cache/workspace；
 - Controller port 与 Chrome profile。
 
-覆盖 PATH/npm Pi 自动探测、安装器、普通 Pi 不受影响、真实 Pi RPC/Extension、Goal Design → Plan → Worker → Handoff → Review、唯一 Agent slot、真实 bubblewrap 挂载与子进程清理、Managed Process 日志/停止、DNS 固定 web fetch、Chrome/CDP/egress proxy、Approval、同一安装包双 Controller 的卸载拒绝、`pi-work uninstall` 和逐字节 profile 复原。测试开始与结束都核验实际 `~/.pi/agent` hash，且 `finally` 中执行清理。
+覆盖 PATH/npm Pi 自动探测、安装器、普通 Pi 不受影响、继承 Pi 默认模型、真实 Pi RPC/Extension、多轮 Goal Design → 手动定稿 → Plan → Worker → Handoff → Review、唯一 Agent slot、真实 bubblewrap 挂载与子进程清理、Managed Process 日志/停止、DNS 固定 web fetch、Chrome/CDP/egress proxy、Approval、同一安装包双 Controller 未授权卸载拒绝/授权后安全停止、旧版替换、`pi-work uninstall` 和连续重装后的逐字节 profile 复原。测试开始与结束都核验实际 `~/.pi/agent` hash，且 `finally` 中执行清理。
 
 E2E 会派生真实进程、打开 loopback 端口并启动 Chrome，应在受控开发主机运行。不要设置测试路径为真实配置目录。
 

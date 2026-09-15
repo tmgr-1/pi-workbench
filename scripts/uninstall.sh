@@ -17,9 +17,12 @@ PURGE_DATA=0
 CONFIRMED=0
 RESTORE_PI_PROFILE=0
 STOP_PROCESS=0
+STOP_SERVICE=0
+PREFIX_EXPLICIT=0
 
 usage() {
-  printf '%s\n' "Usage: pi-work uninstall [--config FILE] [--purge-data] [--restore-pi-profile] [--stop-process] [--yes]"
+  printf '%s\n' "Usage: pi-work uninstall [--config FILE] [--purge-data] [--restore-pi-profile] [--stop-service] [--stop-process] [--yes]"
+  printf '%s\n' "Running services require interactive safe-stop approval or --stop-service. --stop-process also authorizes stopping managed processes and their services. --yes alone never authorizes a stop."
   printf '%s\n' "The script form remains available for recovery and accepts --pi, --pi-home, --pi-agent-dir, and --prefix overrides."
 }
 
@@ -32,11 +35,12 @@ while (($#)); do
       else printf 'No executable Pi found beneath: %s\n' "$2" >&2; exit 2; fi
       shift 2 ;;
     --pi-agent-dir) PI_AGENT_DIRECTORY="$2"; shift 2 ;;
-    --prefix) INSTALL_PREFIX="$2"; shift 2 ;;
+    --prefix) INSTALL_PREFIX="$2"; PREFIX_EXPLICIT=1; shift 2 ;;
     --config) CONFIG_PATH="$2"; shift 2 ;;
     --purge-data) PURGE_DATA=1; shift ;;
     --restore-pi-profile) RESTORE_PI_PROFILE=1; shift ;;
     --stop-process) STOP_PROCESS=1; shift ;;
+    --stop-service) STOP_SERVICE=1; shift ;;
     --yes) CONFIRMED=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -55,7 +59,12 @@ STATE_DIRECTORY="${PATH_VALUES[1]}"
 CACHE_DIRECTORY="${PATH_VALUES[2]}"
 
 RECEIPT_DIRECTORY="$STATE_DIRECTORY/install"
-if [[ -s "$RECEIPT_DIRECTORY/prefix.txt" ]]; then INSTALL_PREFIX="$(realpath -m -- "$(<"$RECEIPT_DIRECTORY/prefix.txt")")"; fi
+if [[ -s "$RECEIPT_DIRECTORY/prefix.txt" ]]; then
+  RECORDED_PREFIX="$(realpath -m -- "$(<"$RECEIPT_DIRECTORY/prefix.txt")")"
+  if ((PREFIX_EXPLICIT)) && [[ "$INSTALL_PREFIX" != "$RECORDED_PREFIX" ]]; then printf '%s\n' "Explicit prefix differs from this configuration's install receipt; refusing to remove another installation" >&2; exit 2; fi
+  INSTALL_PREFIX="$RECORDED_PREFIX"
+fi
+if [[ -d "$INSTALL_PREFIX/.pi-workbench-installing" && "${PI_WORK_INSTALL_CONTROL:-}" != "1" ]]; then printf '%s\n' "Installation is in progress at this prefix; refusing concurrent uninstall" >&2; exit 1; fi
 PACKAGE_ROOT="$INSTALL_PREFIX/lib/node_modules/pi-workbench"
 if [[ -s "$RECEIPT_DIRECTORY/package-source.txt" ]]; then PACKAGE_ROOT="$(realpath -m -- "$(<"$RECEIPT_DIRECTORY/package-source.txt")")"; fi
 [[ "$PACKAGE_ROOT" == "$INSTALL_PREFIX/lib/node_modules/pi-workbench" ]] || { printf 'Refusing inconsistent recorded package path: %s\n' "$PACKAGE_ROOT" >&2; exit 2; }
@@ -73,6 +82,20 @@ printf 'Using Pi executable: %s\nUsing Pi agent profile: %s\n' "$PI_EXECUTABLE" 
 if ((RESTORE_PI_PROFILE && !CONFIRMED)); then
   printf '%s\n' "--restore-pi-profile removes paths created in the Pi profile after installation and requires --yes" >&2
   exit 2
+fi
+if ((RESTORE_PI_PROFILE)); then
+  RESTORE_PROFILE="$RECEIPT_DIRECTORY/pi-profile-before.json"
+  RESTORE_SETTINGS="$RECEIPT_DIRECTORY/settings.before"
+  RESTORE_EXISTED="$RECEIPT_DIRECTORY/settings-before-existed.txt"
+  if [[ -f "$RECEIPT_DIRECTORY/pi-profile-initial.json" ]]; then
+    RESTORE_PROFILE="$RECEIPT_DIRECTORY/pi-profile-initial.json"
+    RESTORE_SETTINGS="$RECEIPT_DIRECTORY/settings.initial"
+    RESTORE_EXISTED="$RECEIPT_DIRECTORY/settings-initial-existed.txt"
+  fi
+  [[ -f "$RESTORE_PROFILE" && -f "$RESTORE_EXISTED" ]] || { printf '%s\n' "Pi profile restoration receipt is missing; refusing to stop services or remove packages" >&2; exit 2; }
+  RESTORE_SETTINGS_EXISTED="$(<"$RESTORE_EXISTED")"
+  [[ "$RESTORE_SETTINGS_EXISTED" == "no" || "$RESTORE_SETTINGS_EXISTED" == "yes" && -f "$RESTORE_SETTINGS" ]] || { printf '%s\n' "Pi settings restoration receipt is invalid; uninstall refused" >&2; exit 2; }
+  node "$SCRIPT_DIR/pi-profile.mjs" validate "$PI_PROFILE_DIRECTORY" "$RESTORE_PROFILE"
 fi
 
 if ((PURGE_DATA)); then
@@ -95,13 +118,11 @@ if [[ -d "$PACKAGE_ROOT" ]]; then
   UNINSTALL_BARRIER="$PACKAGE_ROOT/.pi-workbench-uninstalling"
   mkdir -- "$UNINSTALL_BARRIER" || { printf '%s\n' "Another uninstall is already in progress" >&2; exit 1; }
   trap cleanup EXIT
-  node "$SCRIPT_DIR/process-scan.mjs" assert-no-other "$PACKAGE_ROOT" "$STATE_DIRECTORY/service.json" "$PPID"
-fi
-
-if [[ -f "$PACKAGE_ROOT/bin/pi-work.js" && -e "$STATE_DIRECTORY/service.json" ]]; then
-  STOP_ARGUMENTS=(stop)
-  if ((STOP_PROCESS)); then STOP_ARGUMENTS+=(--stop-process); fi
-  PI_WORK_UNINSTALL_CONTROL=1 PI_WORK_CONFIG="$CONFIG_PATH" node "$PACKAGE_ROOT/bin/pi-work.js" "${STOP_ARGUMENTS[@]}"
+  node "$SCRIPT_DIR/package-bin.mjs" check "$INSTALL_PREFIX"
+  PREFLIGHT_ARGUMENTS=("$PACKAGE_ROOT" "$PPID")
+  if ((STOP_SERVICE)); then PREFLIGHT_ARGUMENTS+=(--stop-service); fi
+  if ((STOP_PROCESS)); then PREFLIGHT_ARGUMENTS+=(--stop-process); fi
+  node "$SCRIPT_DIR/uninstall-preflight.mjs" "${PREFLIGHT_ARGUMENTS[@]}"
 fi
 
 if [[ -d "$PACKAGE_ROOT" ]]; then
@@ -128,13 +149,13 @@ if [[ -e "$PACKAGE_ROOT" ]]; then
 fi
 
 if ((RESTORE_PI_PROFILE)); then
-  if [[ "$(<"$RECEIPT_DIRECTORY/settings-before-existed.txt")" == "yes" ]]; then
+  if [[ "$RESTORE_SETTINGS_EXISTED" == "yes" ]]; then
     mkdir -p -- "$(dirname -- "$SETTINGS_PATH")"
-    cp -p -- "$RECEIPT_DIRECTORY/settings.before" "$SETTINGS_PATH"
+    cp -p -- "$RESTORE_SETTINGS" "$SETTINGS_PATH"
   else
     rm -f -- "$SETTINGS_PATH"
   fi
-  node "$SCRIPT_DIR/pi-profile.mjs" remove-extras "$PI_PROFILE_DIRECTORY" "$RECEIPT_DIRECTORY/pi-profile-before.json"
+  node "$SCRIPT_DIR/pi-profile.mjs" remove-extras "$PI_PROFILE_DIRECTORY" "$RESTORE_PROFILE"
   SAFE_RESTORE=1
 elif ((SAFE_RESTORE)); then
   if [[ "$(<"$RECEIPT_DIRECTORY/settings-before-existed.txt")" == "yes" ]]; then
@@ -144,7 +165,7 @@ elif ((SAFE_RESTORE)); then
   fi
 fi
 
-npm uninstall --global --prefix "$INSTALL_PREFIX" pi-workbench >/dev/null
+node "$SCRIPT_DIR/remove-package.mjs" "$INSTALL_PREFIX"
 [[ ! -e "$PACKAGE_ROOT" ]] || { printf 'npm did not remove the package directory: %s\n' "$PACKAGE_ROOT" >&2; exit 1; }
 
 if ((PURGE_DATA)); then
@@ -154,6 +175,7 @@ if ((PURGE_DATA)); then
   printf '%s\n' "Removed Pi Workbench data, state, and cache from the three exact configured paths."
 else
   rm -f -- "$RECEIPT_DIRECTORY/settings.before" "$RECEIPT_DIRECTORY/settings-before-existed.txt" "$RECEIPT_DIRECTORY/settings-before.sha256" "$RECEIPT_DIRECTORY/settings-after.sha256" "$RECEIPT_DIRECTORY/settings-path.txt" "$RECEIPT_DIRECTORY/package-source.txt" "$RECEIPT_DIRECTORY/prefix.txt" "$RECEIPT_DIRECTORY/pi-profile-before.json" "$RECEIPT_DIRECTORY/pi-executable.txt" "$RECEIPT_DIRECTORY/pi-package-root.txt" "$RECEIPT_DIRECTORY/pi-agent-directory.txt"
+  rm -f -- "$RECEIPT_DIRECTORY/settings.initial" "$RECEIPT_DIRECTORY/settings-initial-existed.txt" "$RECEIPT_DIRECTORY/pi-profile-initial.json"
   rmdir -- "$RECEIPT_DIRECTORY" 2>/dev/null || true
   if ((CACHE_OWNED)); then rm -rf -- "$CACHE_DIRECTORY"; fi
   printf 'Pi Workbench package removed. Preserved:\n  %s\n  %s\n  %s\n' "$CONFIG_PATH" "$DATA_DIRECTORY" "$STATE_DIRECTORY"

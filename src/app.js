@@ -57,11 +57,12 @@ export async function createApplication(options = {}) {
           }
         }
         await store.forceRecoverAgentSlot();
+        await assertPackageNotUninstalling(config.meta.projectRoot);
         const address = await controller.start();
         const identity = await processIdentity(process.pid);
         await atomicJson(runtimePath, {
           schemaVersion: 1,
-          version: "0.3.0",
+          version: "0.3.1",
           pid: process.pid,
           processStartTime: identity?.startTimeTicks ?? null,
           url: address.url,

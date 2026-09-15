@@ -108,7 +108,6 @@ export class PiAdapter {
   }
 
   async run(run) {
-    invariant(run.model ?? this.config.pi.model, "VALIDATION_FAILED", "pi.model must be configured before an Agent Run can start");
     await ensureDir(run.sessionDir);
     const client = await new RpcClient(this.executable, this.argumentsFor(run), {
       cwd: run.cwd,
@@ -122,9 +121,8 @@ export class PiAdapter {
         PI_TELEMETRY: "0",
       }),
     }).start();
-    const identity = await processIdentity(client.child.pid);
-    await run.onSpawn?.({ pid: client.child.pid, processStartTime: identity?.startTimeTicks ?? null, client });
     let budgetError = null;
+    let providerError = null;
     let turns = 0;
     let completedTokens = 0;
     let currentTokens = 0;
@@ -139,6 +137,7 @@ export class PiAdapter {
       }
     };
     const onMessage = (message) => {
+      if (message.type === "message_end" && message.message?.role === "assistant" && message.message.stopReason === "error") providerError = message.message.errorMessage || "Pi provider failed to generate a response";
       if (!run.budget) return;
       if (message.type === "turn_start") {
         turns += 1;
@@ -157,6 +156,10 @@ export class PiAdapter {
     };
     client.on("message", onMessage);
     try {
+      const identity = await processIdentity(client.child.pid);
+      await run.onSpawn?.({ pid: client.child.pid, processStartTime: identity?.startTimeTicks ?? null, client });
+      const initialState = await client.command("get_state");
+      invariant(initialState?.model, "VALIDATION_FAILED", "Pi has no default model. Select a model in ordinary Pi, or configure pi.provider and pi.model in the workbench config, then retry Goal Design");
       await client.command("set_auto_compaction", { enabled: false });
       await client.command("set_steering_mode", { mode: "one-at-a-time" });
       await client.command("set_follow_up_mode", { mode: "one-at-a-time" });
@@ -164,6 +167,7 @@ export class PiAdapter {
       await client.command("prompt", { message: run.prompt }, 15000);
       await settled;
       if (budgetError) throw budgetError;
+      if (providerError) throw new PiWorkError("INTERNAL_ERROR", providerError);
       const [assistant, stats, state] = await Promise.all([
         client.command("get_last_assistant_text").catch(() => ({ text: null })),
         client.command("get_session_stats").catch(() => null),

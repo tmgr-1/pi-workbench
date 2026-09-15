@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { access, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -92,7 +92,7 @@ async function stopChild(child) {
   if (child.exitCode === null) { try { child.kill("SIGKILL"); } catch {} }
 }
 
-test("auto-detected Pi install, real runtime loop, concurrent-instance guard, and CLI uninstall", { timeout: 120000 }, async () => {
+test("auto-detected Pi install, real runtime loop, approved replacement, and complete CLI uninstall", { timeout: 180000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-workbench-host-e2e-"));
   const piExecutable = await findPi();
   const originalPiDirectory = join(process.env.HOME, ".pi", "agent");
@@ -114,7 +114,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
 
   await mkdir(piAgentDir, { recursive: true });
   await mkdir(workspaceRoot, { recursive: true });
-  const cleanSettings = '{\n  "lastChangelogVersion": "0.85.1"\n}\n';
+  const cleanSettings = '{\n  "lastChangelogVersion": "0.85.1",\n  "defaultProvider": "pi-work-mock",\n  "defaultModel": "deterministic"\n}\n';
   await writeFile(join(piAgentDir, "settings.json"), cleanSettings, { mode: 0o600 });
   const cleanPiDigest = await treeDigest(piAgentDir);
   const environment = {
@@ -137,7 +137,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     const install = await execFileAsync(join(projectRoot, "scripts", "install.sh"), [], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
     assert.match(install.stdout, new RegExp(`executable: ${piExecutable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     assert.match(install.stdout, /npm package: .*@earendil-works\/pi-coding-agent/);
-    assert.match(install.stdout, /Installed Pi Workbench 0\.3\.0/);
+    assert.match(install.stdout, /Installed Pi Workbench 0\.3\.1/);
     installed = true;
     const packageRoot = join(prefix, "lib", "node_modules", "pi-workbench");
     const cli = join(prefix, "bin", "pi-work");
@@ -162,8 +162,6 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     configText = configText
       .replace("port: 43117", `port: ${port}`)
       .replace("userProcessStartEnabled: false", "userProcessStartEnabled: true")
-      .replace("model: null", 'model: "deterministic"')
-      .replace("provider: null", 'provider: "pi-work-mock"')
       .replace("extraExtensions: []", `extraExtensions: [${JSON.stringify(mockProvider)}]`);
     await writeFile(configPath, configText, { mode: 0o600 });
 
@@ -174,7 +172,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     await waitUntil(async () => (await fetch(`${baseUrl}/api/v1/health`)).ok, { message: `service did not start: ${serviceOutput}` });
     const openApiResponse = await fetch(`${baseUrl}/api/v1/openapi.yaml`);
     assert.equal(openApiResponse.status, 200);
-    assert.match(await openApiResponse.text(), /version: 0\.3\.0/);
+    assert.match(await openApiResponse.text(), /version: 0\.3\.1/);
     const uiResponse = await fetch(`${baseUrl}/`);
     assert.equal(uiResponse.status, 200);
     const uiHtml = await uiResponse.text();
@@ -182,9 +180,10 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     assert.match(uiHtml, /name="workspaceSubpath"/);
     assert.match(uiHtml, /id="toast" popover="manual"/);
     const token = (await readFile(tokenFile, "utf8")).trim();
+    await waitUntil(() => serviceOutput.includes(`API Token: ${token}`));
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-    const api = async (method, path, body) => {
-      const response = await fetch(`${baseUrl}${path}`, { method, headers: { ...headers, ...(method === "POST" ? { "idempotency-key": randomUUID() } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const api = async (method, path, body, extraHeaders = {}) => {
+      const response = await fetch(`${baseUrl}${path}`, { method, headers: { ...headers, ...(method === "POST" ? { "idempotency-key": randomUUID() } : {}), ...extraHeaders }, body: body === undefined ? undefined : JSON.stringify(body) });
       const payload = await response.json();
       if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(payload)}\nService output:\n${serviceOutput}`);
       return payload;
@@ -203,9 +202,20 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
       if (failed) throw new Error(`Goal Design failed: ${JSON.stringify(failed)}\n${serviceOutput}`);
       return null;
     }, { message: `Goal Design did not finish: ${serviceOutput}` });
+    const firstDesign = await api("GET", `/api/v1/goals/${goal.id}/design`);
+    assert.match(firstDesign.draft.markdown, /mock-result/);
+    assert.match(firstDesign.cycles[0].decision.assistantMessage, /第一版草稿/);
+    await api("POST", `/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "Include a checksum" });
+    const secondDesign = await waitUntil(async () => {
+      const design = await api("GET", `/api/v1/goals/${goal.id}/design`);
+      return design.status === "READY" && design.cycles.filter((cycle) => cycle.state === "DECIDED").length === 2 ? design : null;
+    });
+    assert.match(secondDesign.draft.markdown, /checksum/);
+    assert.equal(secondDesign.messages[0].state, "PROCESSED");
+    assert.equal((await api("GET", `/api/v1/goals/${goal.id}`)).state, "DESIGNING");
     const coreMarkdown = "# Core Goal\n\n## Outcome\n\nCreate a deterministic verified artifact.\n\n## Constraints\n\n- Stay inside the workspace.\n\n## Acceptance\n\n- mock-result.txt exists and is reviewed.\n";
-    const core = await api("POST", `/api/v1/goals/${goal.id}/core-goal/revisions`, { markdown: coreMarkdown, source: "USER_CREATED" });
-    await api("POST", `/api/v1/goals/${goal.id}/core-goal/revisions/${core.revision}/activate`, { expectedSha256: core.sha256 });
+    const savedDraft = await api("POST", `/api/v1/goals/${goal.id}/design/draft`, { markdown: coreMarkdown }, { "if-match": `"${secondDesign.draft.revision}"` });
+    await api("POST", `/api/v1/goals/${goal.id}/design/complete`, { expectedDraftRevision: savedDraft.revision });
     const reviewed = await waitUntil(async () => {
       const payload = await api("GET", `/api/v1/goals/${goal.id}/work-items`);
       const item = payload.items.find((candidate) => candidate.state === "REVIEWED");
@@ -302,7 +312,7 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
       const stopStartedAt = Date.now();
       const stopped = await execFileAsync(cli, ["stop", "--config", configPath], { cwd: root, env: environment, timeout: 10000 });
       assert.equal(JSON.parse(stopped.stdout).stopped, true);
-      assert.ok(Date.now() - stopStartedAt < 5000, "reconnecting SSE delayed Controller shutdown");
+      assert.ok(Date.now() - stopStartedAt < 5000, `reconnecting SSE delayed Controller shutdown (${Date.now() - stopStartedAt} ms, CLI elapsed)`);
     } finally {
       eventAbort.abort();
       await reconnectingEvents;
@@ -334,23 +344,39 @@ test("auto-detected Pi install, real runtime loop, concurrent-instance guard, an
     await waitUntil(async () => (await fetch(`http://127.0.0.1:${otherPort}/api/v1/health`)).ok, { message: "second service did not start" });
     await assert.rejects(
       execFileAsync(cli, ["uninstall", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }),
-      (error) => { assert.match(error.stderr, /another Pi Workbench process uses this package/); return true; },
+      (error) => { assert.match(error.stderr, /Managed Process is active/); return true; },
     );
     assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "refused uninstall stopped the selected service");
     await access(join(packageRoot, "bin", "pi-work.js"));
 
-    await stopChild(otherService); otherService = null;
     await assert.rejects(
       execFileAsync(cli, ["uninstall", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }),
       (error) => { assert.match(error.stderr, /Managed Process is active/); return true; },
     );
     assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "Managed Process guard stopped the service");
+    await assert.rejects(execFileAsync(join(projectRoot, "scripts", "install.sh"), [], { cwd: projectRoot, env: environment, timeout: 10000 }), (error) => { assert.match(error.stderr, /uninstall first|pi-work uninstall first/); return true; });
+    await assert.rejects(execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--replace", "--skip-checks"], { cwd: projectRoot, env: environment, timeout: 30000 }), (error) => { assert.match(error.stderr, /Managed Process is active/); return true; });
+    assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "unapproved replacement stopped the service");
+    assert.equal((await fetch(`http://127.0.0.1:${otherPort}/api/v1/health`)).status, 200, "unapproved replacement stopped another instance");
+    const reinstall = await execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--replace", "--stop-process", "--skip-checks"], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    assert.match(reinstall.stdout, /Safely stopped 2 Pi Workbench service/);
+    service = null; otherService = null;
+    assert.equal((await readFile(tokenFile, "utf8")).trim(), token, "replacement rotated the user's token");
+    assert.equal(await readFile(configPath, "utf8"), configText, "replacement overwrote configuration");
+    assert.equal(await readFile(join(workspace, "mock-result.txt"), "utf8"), "Pi Workbench deterministic Worker completed.\n");
+    const preservedGoal = await new StateStore(await loadConfig({ path: configPath, environment })).readGoal(goal.id);
+    assert.ok(["ACTIVE", "NEEDS_REVIEW"].includes(preservedGoal.state), "safe stop may require review but must not lose the Goal");
+    assert.equal(preservedGoal.activeCoreGoalRevision, 1);
+    assert.equal(preservedGoal.workspacePath, workspace);
+    assert.equal(preservedGoal.title, goal.title);
     const uninstall = await execFileAsync(cli, ["uninstall", "--stop-process", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
     service = null;
     installed = false;
     assert.match(uninstall.stdout, /Using Pi executable:/);
     assert.equal(await treeDigest(piAgentDir), cleanPiDigest, `isolated Pi settings were not restored exactly\nuninstall output:\n${uninstall.stdout}\nremaining tree:\n${(await treeListing(piAgentDir)).join("\n")}`);
     await assert.rejects(access(join(prefix, "lib", "node_modules", "pi-workbench")));
+    await assert.rejects(lstat(cli), { code: "ENOENT" }, "dangling CLI symlink remains after uninstall");
+    await assert.rejects(lstat(join(prefix, ".pi-workbench-installing")), { code: "ENOENT" });
     assert.equal(await treeDigest(originalPiDirectory), originalPiDigest, "the provided clean Pi profile changed during isolated testing");
   } finally {
     await stopChild(otherService);

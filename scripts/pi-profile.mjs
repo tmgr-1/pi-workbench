@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, parse, relative, resolve, sep } from "node:path";
 
 function usage() {
-  process.stderr.write("Usage: node scripts/pi-profile.mjs capture|remove-extras PROFILE_DIR MANIFEST\n");
+  process.stderr.write("Usage: node scripts/pi-profile.mjs capture|validate|remove-extras PROFILE_DIR MANIFEST\n");
   process.exitCode = 2;
 }
 
@@ -33,7 +33,7 @@ async function entriesBelow(root) {
 }
 
 const [action, rawRoot, rawManifest] = process.argv.slice(2);
-if (!action || !rawRoot || !rawManifest || !["capture", "remove-extras"].includes(action)) {
+if (!action || !rawRoot || !rawManifest || !["capture", "validate", "remove-extras"].includes(action)) {
   usage();
 } else {
   const requestedRoot = resolve(rawRoot);
@@ -62,15 +62,17 @@ if (!action || !rawRoot || !rawManifest || !["capture", "remove-extras"].include
   } else {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     const root = await realpath(requestedRoot).catch((error) => error.code === "ENOENT" ? requestedRoot : Promise.reject(error));
-    if (manifest.schemaVersion !== 1 || resolve(manifest.root) !== root || !Array.isArray(manifest.entries)) throw new Error("Pi profile baseline does not match the requested profile");
+    if (manifest.schemaVersion !== 1 || resolve(manifest.root) !== root || typeof manifest.rootExisted !== "boolean" || !Array.isArray(manifest.entries) || !manifest.rootExisted && manifest.entries.length) throw new Error("Pi profile baseline does not match the requested profile");
     for (const entry of manifest.entries) {
       if (!entry || typeof entry.path !== "string" || !entry.path || entry.path.startsWith("/") || entry.path.split("/").includes("..")) throw new Error("Pi profile baseline contains an unsafe path");
     }
-    const initial = new Set(manifest.entries.map((entry) => entry.path));
-    const current = await entriesBelow(root);
-    const extras = current.filter((entry) => !initial.has(entry.path)).sort((left, right) => right.path.split("/").length - left.path.split("/").length || right.path.localeCompare(left.path));
-    for (const entry of extras) await rm(`${root}/${entry.path}`, { recursive: entry.type === "directory", force: true });
-    if (manifest.rootExisted === false) await rm(root, { recursive: true, force: true });
-    process.stdout.write(`Removed ${extras.length} path(s) created beneath the Pi profile after installation.\n`);
+    if (action === "remove-extras") {
+      const initial = new Set(manifest.entries.map((entry) => entry.path));
+      const current = await entriesBelow(root);
+      const extras = current.filter((entry) => !initial.has(entry.path)).sort((left, right) => right.path.split("/").length - left.path.split("/").length || right.path.localeCompare(left.path));
+      for (const entry of extras) await rm(`${root}/${entry.path}`, { recursive: entry.type === "directory", force: true });
+      if (manifest.rootExisted === false) await rm(root, { recursive: true, force: true });
+      process.stdout.write(`Removed ${extras.length} path(s) created beneath the Pi profile after installation.\n`);
+    }
   }
 }

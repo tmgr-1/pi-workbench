@@ -103,7 +103,7 @@ test("scheduler queue prevents one Goal from monopolizing consecutive non-review
   fx.config.scheduler.maxConsecutiveGoalRuns = 1;
   const store = await new StateStore(fx.config).initialize();
   const high = await store.createGoal({ title: "High", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 100 });
-  const low = await store.createGoal({ title: "Low", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 1 });
+  const low = await store.createGoal({ title: "Low", initialPrompt: "test", background: "", workspaceSubpath: "low", priority: 1 });
   const first = await store.takeNextJob();
   assert.equal(first.goalId, high.id);
   await store.finishJob(first.id, "COMPLETED");

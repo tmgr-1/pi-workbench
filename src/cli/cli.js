@@ -12,14 +12,15 @@ import { PiAdapter } from "../pi/pi-adapter.js";
 import { runDoctor, formatDoctor } from "../doctor/doctor.js";
 import { LocalApiClient } from "./http-client.js";
 import { runUninstall } from "./uninstall.js";
+import { stopService } from "./stop-service.js";
 import { assertPackageNotUninstalling } from "../install/lifecycle.js";
 import { CLI_VERSION, helpFor, helpRequest, usageHint } from "./help.js";
 
-const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-process", "purge-data", "restore-pi-profile", "yes"]);
+const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-service", "stop-process", "hide-token", "purge-data", "restore-pi-profile", "yes"]);
 const COMMAND_GROUPS = new Set(["config", "goal", "approval", "process"]);
 const INVOCATIONS = Object.freeze({
   init: { positionals: 1, flags: ["config", "json"] },
-  serve: { positionals: 1, flags: ["config"] },
+  serve: { positionals: 1, flags: ["config", "hide-token"] },
   status: { positionals: 1, flags: ["config", "json"] },
   doctor: { positionals: 1, flags: ["config", "quick", "json"] },
   stop: { positionals: 1, flags: ["config", "keep-process", "stop-process"] },
@@ -48,7 +49,7 @@ const INVOCATIONS = Object.freeze({
   logs: { positionals: 1, flags: ["config", "goal", "limit"] },
   repair: { positionals: 1, flags: ["config", "json"] },
   open: { positionals: 1, flags: ["config"] },
-  uninstall: { positionals: 1, flags: ["config", "pi", "pi-home", "pi-agent-dir", "prefix", "purge-data", "restore-pi-profile", "stop-process", "yes"] },
+  uninstall: { positionals: 1, flags: ["config", "pi", "pi-home", "pi-agent-dir", "prefix", "purge-data", "restore-pi-profile", "stop-service", "stop-process", "yes"] },
 });
 
 function parseArguments(argv) {
@@ -173,11 +174,7 @@ async function handleGoal(args, flags, client, config) {
   if (action === "show") return client.get(`/api/v1/goals/${encodeURIComponent(requireArgument(args[1], "<goal-id>", ["goal", "show"]))}`);
   if (action === "design") {
     const goalId = encodeURIComponent(requireArgument(args[1], "<goal-id>", ["goal", "design"]));
-    const [cycles, messages] = await Promise.all([
-      client.get(`/api/v1/goals/${goalId}/cycles?type=GOAL_DESIGN`),
-      client.get(`/api/v1/goals/${goalId}/messages`),
-    ]);
-    return { cycles: cycles.items, messages: messages.items };
+    return client.get(`/api/v1/goals/${goalId}/design`);
   }
   if (action === "message") {
     const goalId = requireArgument(args[1], "<goal-id>", ["goal", "message"]);
@@ -207,25 +204,6 @@ async function handleGoal(args, flags, client, config) {
   throw new Error(`Unknown goal subcommand '${action ?? ""}'. ${usageHint("goal")}`);
 }
 
-async function stopService(config, client, flags) {
-  if (flags["keep-process"] && flags["stop-process"]) throw new Error(`--keep-process and --stop-process are mutually exclusive. ${usageHint("stop")}`);
-  const runtimePath = join(config.paths.stateDir, "service.json");
-  const runtime = await readJson(runtimePath, null);
-  if (!runtime) return { stopped: false, reason: "service is not running" };
-  const identity = await processIdentity(runtime.pid);
-  if (!identity || String(identity.startTimeTicks) !== String(runtime.processStartTime)) return { stopped: false, reason: "stale service record" };
-  const slot = await client.get("/api/v1/process");
-  if (slot.occupied && !flags["keep-process"] && !flags["stop-process"]) {
-    throw new Error("Managed Process is active; choose --keep-process or --stop-process explicitly");
-  }
-  if (slot.occupied && flags["stop-process"]) await client.post("/api/v1/process/stop", { reason: "pi-work stop --stop-process" });
-  process.kill(runtime.pid, "SIGTERM");
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline && await processIdentity(runtime.pid)) await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
-  if (await processIdentity(runtime.pid)) throw new Error("Service did not stop within 15 seconds");
-  return { stopped: true, managedProcessPreserved: Boolean(slot.occupied && flags["keep-process"]) };
-}
-
 export async function runCli(argv = process.argv.slice(2)) {
   const { positional, flags } = parseArguments(argv);
   const requestedHelp = helpRequest(positional, flags);
@@ -250,6 +228,10 @@ export async function runCli(argv = process.argv.slice(2)) {
     const application = await createApplication({ config });
     const address = await application.start();
     print(`Pi Workbench ${CLI_VERSION} listening on ${address.url}`);
+    if (!flags["hide-token"]) {
+      print(`API Token: ${await application.store.token()}`);
+      print("Use this token to connect the Web UI. It grants local API access; do not share terminal logs. Use --hide-token to suppress it.");
+    }
     await new Promise((resolvePromise) => {
       let stopping = false;
       const stop = async () => {

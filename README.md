@@ -20,22 +20,22 @@ cd pi-workbench
 
 安装器会从当前 `PATH` 自动找到 npm 安装的 `pi`，解析其真实 npm 包、全局 prefix 和 `~/.pi/agent`（或 `PI_CODING_AGENT_DIR`），并在该 npm prefix 可写时把 `pi-work` 安装到同一个 `bin/`。屏幕会先打印全部探测结果；通常不需要填写任何 Pi 路径。随后执行锁文件安装、检查、构建、Pi Package 注册、初始化和完整 doctor。它不使用 `sudo`，不会复制模型密钥，也不会修改 Pi 源码。
 
-配置模型/Provider 后启动：
+在普通 Pi 中配置好默认模型与凭据后启动（或在 Workbench 配置中明确指定 Provider/model）：
 
 ```bash
 pi-work config effective --redact
 pi-work serve
 ```
 
-终端会打印本地 UI 地址。另一个终端可查看 token：
-
-```bash
-cat "${HOME}/.config/pi-work/api-token"
-```
+终端会打印本地 UI 地址和 API Token，把该 Token 输入网页的连接窗口即可。Token 具有本机 API 访问权限，不要分享这段终端输出；输出会被保存到日志时使用 `pi-work serve --hide-token`。
 
 浏览器只把 token 保存在当前标签页的 `sessionStorage` 中。服务默认只监听 `127.0.0.1:43117`。
 
 在 Web UI 新建 Goal 时，页面会显示配置展开后的工作区根目录（默认 `${HOME}/pi-workspaces`）。输入框只填写根目录下的子目录，例如 `tutorial` 或 `team/demo`；不存在的目录由服务自动创建，绝对路径和路径穿越会被拒绝。CLI 的 `goal new --workspace` 继续接收已存在的绝对路径，便于兼容脚本。
+
+新建后是 Goal Design：直接编辑 Core Goal 草稿，或在旁边给 AI 发消息；AI 每轮回复并更新草稿。多轮确认后点击“完成设计并开始研究”，才进入 Supervisor/Worker 执行闭环。“保存草稿”不会启动研究，“永久放弃”不是完成。每个 Goal 必须使用独立、不重叠的工作区。
+
+重新安装时，安装器发现旧版会提示先卸载，再复用同一个安全卸载流程安装新版；默认保留配置、Token、Goal 与工作区。有服务正在使用时先征求停止同意。非交互环境需明确使用 `--replace`，并按需另加 `--stop-service` 或 `--stop-process`；不会直接覆盖旧版。
 
 ## 核心保证
 
@@ -79,6 +79,7 @@ pi-work process log --help
 
 - [安装与卸载](docs/installation.md)
 - [使用说明](docs/user-guide.md)
+- [0.3.1 修复与旧版更新](docs/release-notes-0.3.1.md)
 - [运维与恢复](docs/operations.md)
 - [安全模型](docs/security.md)
 - [开发与测试](docs/development.md)

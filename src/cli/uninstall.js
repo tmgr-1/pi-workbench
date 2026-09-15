@@ -11,7 +11,7 @@ export function installPrefixForPackageRoot(packageRoot) {
 }
 
 export function uninstallArguments(flags, packageRoot = PROJECT_ROOT) {
-  const supported = new Set(["config", "pi", "pi-home", "pi-agent-dir", "prefix", "purge-data", "restore-pi-profile", "stop-process", "yes"]);
+  const supported = new Set(["config", "pi", "pi-home", "pi-agent-dir", "prefix", "purge-data", "restore-pi-profile", "stop-service", "stop-process", "yes"]);
   const unknown = Object.keys(flags).filter((name) => !supported.has(name));
   if (unknown.length) throw new Error(`Unknown uninstall option(s): ${unknown.map((name) => `--${name}`).join(", ")}`);
   const arguments_ = [];
@@ -26,7 +26,7 @@ export function uninstallArguments(flags, packageRoot = PROJECT_ROOT) {
     if (prefix === true) throw new Error("--prefix requires a value");
     arguments_.push("--prefix", prefix);
   }
-  for (const name of ["stop-process", "purge-data", "restore-pi-profile", "yes"]) {
+  for (const name of ["stop-service", "stop-process", "purge-data", "restore-pi-profile", "yes"]) {
     if (flags[name]) arguments_.push(`--${name}`);
   }
   return arguments_;

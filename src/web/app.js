@@ -5,6 +5,9 @@ const state = {
   lastEventId: "",
   eventAbort: null,
   toastTimer: null,
+  goalRenderVersion: 0,
+  refreshTimer: null,
+  designEdits: new Map(),
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -24,6 +27,16 @@ function element(tag, options = {}, children = []) {
 
 function badge(value) { return element("span", { class: `badge ${value}`, text: value }); }
 function code(value) { return element("code", { text: value ?? "—" }); }
+const coreSources = { USER_EDITED: "用户编辑", USER_CREATED: "用户新建", USER_ACCEPTED_SUPERVISOR_CANDIDATE: "用户确认 AI 候选", SUPERVISOR_CANDIDATE: "AI 更新的草稿（尚未激活）" };
+
+function openCoreEditor(goalId, markdown, source = "USER_EDITED") {
+  const form = $("#core-form");
+  form.elements.goalId.value = goalId;
+  form.elements.markdown.value = markdown;
+  form.elements.source.value = source;
+  $("#core-source-note").textContent = `版本来源：${coreSources[source] ?? source}。这是记录标签，不是文档模板。`;
+  $("#core-dialog").showModal();
+}
 
 function toast(message, isError = false) {
   const target = $("#toast");
@@ -140,12 +153,120 @@ function showDetails(title, content) {
 async function showCoreRevision(goalId, revision, editable = false) {
   const value = await api(`/api/v1/goals/${goalId}/core-goal/revisions/${revision}`);
   if (editable) {
-    const form = $("#core-form");
-    form.elements.goalId.value = goalId;
-    form.elements.markdown.value = value.markdown;
-    form.elements.source.value = "USER_EDITED";
-    $("#core-dialog").showModal();
+    openCoreEditor(goalId, value.markdown);
   } else showDetails(`Core Goal revision ${revision}`, value.markdown);
+}
+
+async function saveDesignEdits(goalId, local) {
+  if (!local.dirty) return local.baseRevision;
+  const markdown = local.markdown;
+  const saved = await mutate(`/api/v1/goals/${goalId}/design/draft`, { markdown }, { "if-match": `"${local.baseRevision}"` });
+  local.baseRevision = saved.revision;
+  local.dirty = local.markdown !== markdown;
+  return saved.revision;
+}
+
+function goalDesignSection(goal, design) {
+  const readOnly = goal.state !== "DESIGNING";
+  let local = state.designEdits.get(goal.id);
+  if (!local) { local = { markdown: design.draft.markdown, baseRevision: design.draft.revision, dirty: false, feedback: "" }; state.designEdits.set(goal.id, local); }
+  if (readOnly || !local.dirty) { local.markdown = design.draft.markdown; local.baseRevision = design.draft.revision; local.dirty = false; }
+  const section = element("section", { class: "subsection design-box" });
+  section.append(element("h2", { text: readOnly ? "Goal Design 历史与草稿" : "Goal Design · 与 AI 共同设计目标" }));
+  section.append(element("p", { class: "hint", text: readOnly ? "设计阶段的草稿和对话在此保留为只读历史。研究阶段修改正式目标，请使用 Core Goal 新版本编辑。" : "先编辑或与 AI 多轮讨论 Core Goal。保存草稿不会开始执行；只有你确认完成设计后，才会保存正式版本并启动研究。" }));
+  const statusNames = { QUEUED: "等待 AI 设计轮次", RUNNING: "AI 正在回复并修改草稿", FAILED: "AI 设计失败，草稿与消息均已保留", READY: "可以继续讨论，或完成设计" };
+  section.append(element("p", { class: `design-status${!readOnly && design.status === "FAILED" ? " error-text" : ""}`, text: readOnly ? "只读历史，不会再次调用设计 AI。" : statusNames[design.status] }));
+  if (!readOnly && design.error) section.append(element("p", { class: "error-text", text: `${design.error.code ?? "ERROR"}: ${design.error.message ?? "请检查 Pi 模型和凭据后重试。"}` }));
+  const layout = element("div", { class: "design-layout" });
+  const draftPanel = element("div", { class: "design-draft" });
+  const label = element("label", { text: `当前 Core Goal Markdown · 草稿 revision ${design.draft.revision}` });
+  const draftInput = element("textarea", { rows: 18, value: local.markdown, readOnly, "data-design-field": "markdown" });
+  // element() uses DOM properties; accessibility attributes need setAttribute.
+  draftInput.setAttribute("aria-label", "当前 Core Goal Markdown 草稿");
+  draftInput.addEventListener("input", () => { local.markdown = draftInput.value; local.dirty = true; });
+  label.append(draftInput); draftPanel.append(label);
+  const conflict = local.dirty && local.baseRevision !== design.draft.revision;
+  if (conflict) draftPanel.append(element("p", { class: "error-text", text: "AI 或另一个页面更新了草稿。你的未保存编辑仍在这里；不会被自动覆盖。请先加载最新草稿，再合并修改。" }));
+  if (!readOnly) {
+    const actions = element("div", { class: "button-row" });
+    const save = element("button", { text: "保存草稿", class: "quiet" });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try { await saveDesignEdits(goal.id, local); await renderGoal(goal.id); } catch (error) { toast(error.message, true); save.disabled = false; }
+    });
+    const reload = element("button", { text: "加载最新草稿", class: "quiet" });
+    reload.addEventListener("click", async () => {
+      if (local.dirty && !window.confirm("加载最新草稿会丢弃当前未保存的编辑。请先复制需要保留的内容。继续？")) return;
+      local.dirty = false; await renderGoal(goal.id);
+    });
+    const complete = element("button", { text: "完成设计并开始研究", class: "primary", disabled: ["QUEUED", "RUNNING"].includes(design.status) || Boolean(design.workspaceConflict) });
+    complete.addEventListener("click", async () => {
+      if (!window.confirm("将当前草稿保存为不可变的正式 Core Goal 并激活。此后 AI 会开始研究、实施和验证。确认目标、范围和验收条件已明确？")) return;
+      complete.disabled = true;
+      try {
+        const revision = await saveDesignEdits(goal.id, local);
+        const current = await api(`/api/v1/goals/${goal.id}`);
+        await mutate(`/api/v1/goals/${goal.id}/design/complete`, { expectedDraftRevision: revision }, { "if-match": `"${current.revision}"` });
+        await loadGoals();
+      } catch (error) { toast(error.message, true); complete.disabled = false; }
+    });
+    actions.append(save, reload, complete); draftPanel.append(actions);
+  }
+  layout.append(draftPanel);
+  const chatPanel = element("div", { class: "design-chat" });
+  chatPanel.append(element("h3", { text: "设计对话" }));
+  const turns = [{ role: "你 · 初始目标", content: goal.initialPrompt, at: goal.createdAt }];
+  for (const message of design.messages.filter((message) => message.type === "GOAL_FEEDBACK")) turns.push({ role: "你", content: message.content, at: message.createdAt, note: message.state === "PROCESSED" ? "AI 已处理" : readOnly ? "未处理（设计已结束，不再排队）" : "等待下一轮 AI 处理" });
+  for (const cycle of design.cycles) if (cycle.decision) turns.push({ role: "AI", content: cycle.decision.assistantMessage ?? cycle.decision.markdown, at: cycle.decision.createdAt ?? cycle.updatedAt, note: cycle.decision.markdown ? cycle.decision.draftApplied === false ? "候选已保留，但未覆盖你修改的草稿" : "已更新 Core Goal 草稿" : "本轮只反馈或提问，草稿保持不变", suggestion: cycle.decision.draftApplied === false ? cycle.decision.markdown : null });
+  turns.sort((left, right) => left.at.localeCompare(right.at));
+  const history = element("div", { class: "chat-history", "data-chat-history": "true" });
+  for (const turn of turns) {
+    const bubble = element("article", { class: `chat-turn${turn.role === "AI" ? " assistant" : ""}` });
+    bubble.append(element("strong", { text: turn.role }), element("pre", { text: turn.content ?? "" }));
+    if (turn.note) bubble.append(element("small", { text: turn.note }));
+    if (turn.suggestion && !readOnly) {
+      const apply = element("button", { class: "quiet compact", text: "采用此 AI 候选" });
+      apply.addEventListener("click", async () => {
+        if (!window.confirm("用此候选替换当前草稿？当前未保存编辑不会合并，请先复制需要保留的内容。")) return;
+        try {
+          await mutate(`/api/v1/goals/${goal.id}/design/draft`, { markdown: turn.suggestion }, { "if-match": `"${design.draft.revision}"` });
+          local.dirty = false; await renderGoal(goal.id);
+        } catch (error) { toast(error.message, true); }
+      });
+      bubble.append(apply);
+    }
+    history.append(bubble);
+  }
+  chatPanel.append(history);
+  if (!readOnly) {
+    const form = element("form", { class: "inline-form" });
+    const input = element("textarea", { rows: 4, value: local.feedback, placeholder: "告诉 AI 要修改的范围、约束、验收条件，或回答它的问题", required: true, "data-design-field": "feedback" });
+    input.setAttribute("aria-label", "给 Goal Design AI 发消息");
+    input.addEventListener("input", () => { local.feedback = input.value; });
+    const send = element("button", { class: "primary", text: "发送给 AI 并更新草稿" });
+    form.append(input, send);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault(); send.disabled = true;
+      const content = input.value;
+      try {
+        await saveDesignEdits(goal.id, local);
+        await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content });
+        if (local.feedback === content) local.feedback = "";
+        await renderGoal(goal.id);
+      } catch (error) { toast(error.message, true); send.disabled = false; }
+    });
+    chatPanel.append(form);
+    if (design.status === "FAILED") {
+      const retry = element("button", { class: "quiet", text: "重试 AI 设计" });
+      retry.addEventListener("click", async () => {
+        retry.disabled = true;
+        try { await saveDesignEdits(goal.id, local); await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "请根据当前草稿和之前的反馈重试本轮设计。" }); await renderGoal(goal.id); } catch (error) { toast(error.message, true); retry.disabled = false; }
+      });
+      chatPanel.append(retry);
+    }
+  }
+  layout.append(chatPanel); section.append(layout);
+  return section;
 }
 
 async function showWorkItem(workItemId) {
@@ -176,16 +297,20 @@ async function showWorkItem(workItemId) {
 }
 
 async function renderGoal(goalId) {
-  const [goal, revisions, directions, workItems, cycles, messages, contexts] = await Promise.all([
+  const renderVersion = ++state.goalRenderVersion;
+  const [goal, revisions, directions, workItems, design, contexts] = await Promise.all([
     api(`/api/v1/goals/${goalId}`),
     api(`/api/v1/goals/${goalId}/core-goal/revisions`),
     api(`/api/v1/goals/${goalId}/directions`),
     api(`/api/v1/goals/${goalId}/work-items`),
-    api(`/api/v1/goals/${goalId}/cycles?type=GOAL_DESIGN`),
-    api(`/api/v1/goals/${goalId}/messages`),
+    api(`/api/v1/goals/${goalId}/design`),
     api(`/api/v1/goals/${goalId}/contexts`),
   ]);
+  if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
+  const messages = { items: design.messages };
   const panel = $("#goal-detail");
+  const focused = document.activeElement;
+  const focus = panel.contains(focused) && focused.matches("textarea[data-design-field]") ? { field: focused.dataset.designField, start: focused.selectionStart, end: focused.selectionEnd } : null;
   panel.replaceChildren();
   const header = element("div", { class: "detail-header" }, [
     element("div", { class: "detail-title" }, [element("h2", { text: goal.title }), element("p", { text: goal.id })]),
@@ -193,16 +318,17 @@ async function renderGoal(goalId) {
   ]);
   panel.append(header);
   const buttons = element("div", { class: "button-row" });
-  const openCoreEditor = (markdown = "", source = "USER_EDITED") => {
-    const form = $("#core-form");
-    form.elements.goalId.value = goal.id;
-    form.elements.markdown.value = markdown;
-    form.elements.source.value = source;
-    $("#core-dialog").showModal();
-  };
-  const coreButton = element("button", { text: "保存 Core Goal" });
-  coreButton.addEventListener("click", () => openCoreEditor());
-  buttons.append(coreButton);
+  if (!["DESIGNING", "ABANDONED"].includes(goal.state)) {
+    const coreButton = element("button", { text: "编辑 Core Goal（保存新版本）" });
+    coreButton.addEventListener("click", async () => {
+      try {
+        const revision = goal.activeCoreGoalRevision ?? revisions.items.at(-1)?.revision;
+        const value = revision ? await api(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision}`) : design.draft;
+        openCoreEditor(goal.id, value.markdown);
+      } catch (error) { toast(error.message, true); }
+    });
+    buttons.append(coreButton);
+  }
   const actionsByState = {
     DESIGNING: ["abandon"],
     ACTIVE: ["pause", "abort", "abandon"],
@@ -214,46 +340,34 @@ async function renderGoal(goalId) {
     ABANDONED: [],
   };
   const actions = actionsByState[goal.state] ?? [];
+  const actionLabels = { pause: "暂停", resume: "继续运行", abort: "中止并请求复核", abandon: "永久放弃 Goal", reopen: "重新开启" };
   for (const action of actions) {
-    const button = element("button", { text: action, class: action === "abandon" ? "danger" : "quiet" });
-    button.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/control`, { action, reason: "Web UI control" }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); });
+    const button = element("button", { text: actionLabels[action], class: action === "abandon" ? "danger" : "quiet" });
+    button.addEventListener("click", async () => {
+      if (action === "abandon" && !window.confirm("永久放弃此 Goal？这不是完成设计或暂停。放弃后不可恢复执行，但已保存的草稿、对话和产物会保留，工作区仍归此 Goal 所有。未保存的编辑不会写入历史。")) return;
+      try { await mutate(`/api/v1/goals/${goal.id}/control`, { action, reason: "Web UI control" }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); } catch (error) { toast(error.message, true); }
+    });
     buttons.append(button);
   }
   panel.append(buttons);
+  if (design.workspaceConflict) panel.append(element("p", { class: "error-text", text: `历史数据中的工作区与 Goal“${design.workspaceConflict.title}”重叠，不能开始研究。现有文件未移动；请在独立子目录创建新 Goal 并复制已确认的草稿。` }));
+  if (goal.state === "ABANDONED") panel.append(element("p", { class: "hint", text: "此 Goal 已永久放弃，不能重新执行。历史和工作区内容仍保留；新 Goal 必须选择独立工作区。" }));
   panel.append(element("div", { class: "markdown-preview", text: `Initial prompt\n\n${goal.initialPrompt}\n\nBackground\n\n${goal.background || "—"}\n\nWorkspace\n\n${goal.workspacePath}` }));
 
   if (goal.latestGoalStateRevision) {
     const goalState = await api(`/api/v1/goals/${goal.id}/goal-state`);
+    if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
     const stateSection = element("section", { class: "subsection" });
     stateSection.append(element("div", { class: "subhead" }, [element("h2", { text: "Goal State" }), element("span", { text: `revision ${goalState.revision}` })]));
     stateSection.append(element("pre", { class: "markdown-preview", text: goalState.markdown }));
     panel.append(stateSection);
   }
 
-  if (goal.state === "DESIGNING") {
-    const design = element("section", { class: "subsection design-box" });
-    design.append(element("h2", { text: "Goal Design" }));
-    const latest = [...cycles.items].reverse().find((cycle) => cycle.decision?.type === "CORE_GOAL_CANDIDATE");
-    if (latest) {
-      design.append(element("pre", { class: "markdown-preview", text: latest.decision.markdown || "Supervisor returned an empty candidate." }));
-      const accept = element("button", { class: "primary", text: "以此候选创建 revision" });
-      accept.addEventListener("click", () => openCoreEditor(latest.decision.markdown, "USER_ACCEPTED_SUPERVISOR_CANDIDATE"));
-      design.append(accept);
-    } else design.append(element("p", { text: "Supervisor 正在生成候选；事件流完成后会自动刷新。" }));
-    const feedback = element("form", { class: "inline-form" });
-    const feedbackInput = element("textarea", { name: "feedback", rows: 3, placeholder: "补充会改变执行行为的范围、限制或验收条件", required: true });
-    const send = element("button", { class: "quiet", text: "发送给 Goal Design" });
-    feedback.append(feedbackInput, send);
-    feedback.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: feedbackInput.value });
-      feedbackInput.value = "";
-      await renderGoal(goal.id);
-    });
-    design.append(feedback);
-    const prior = messages.items.filter((message) => message.type === "GOAL_FEEDBACK");
-    if (prior.length) design.append(element("p", { class: "hint", text: `${prior.length} 条 Goal Design feedback 已持久化。` }));
-    panel.append(design);
+  if (["DESIGNING", "ABANDONED"].includes(goal.state)) panel.append(goalDesignSection(goal, design));
+  else {
+    const history = element("details", { class: "subsection" });
+    history.append(element("summary", { text: "查看 Goal Design 对话与定稿历史" }), goalDesignSection(goal, design));
+    panel.append(history);
   }
 
   if (goal.state !== "DESIGNING" && !["SATISFIED", "ABANDONED"].includes(goal.state)) {
@@ -281,14 +395,15 @@ async function renderGoal(goalId) {
     view.addEventListener("click", () => showCoreRevision(goal.id, revision.revision));
     const edit = element("button", { text: "基于此版编辑", class: "quiet compact" });
     edit.addEventListener("click", () => showCoreRevision(goal.id, revision.revision, true));
-    actions.append(view, edit);
+    actions.append(view);
+    if (goal.state !== "ABANDONED") actions.append(edit);
     if (revision.active) actions.append(badge("ACTIVE"));
-    else {
-      const activate = element("button", { text: "激活", class: "compact" });
+    else if (goal.state !== "ABANDONED") {
+      const activate = element("button", { text: goal.state === "DESIGNING" ? "激活此版并开始研究" : "激活", class: "compact" });
       activate.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision.revision}/activate`, { expectedSha256: revision.sha256 }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); });
       actions.append(activate);
     }
-    return [String(revision.revision), revision.source, code(revision.sha256), actions];
+    return [String(revision.revision), coreSources[revision.source] ?? revision.source, code(revision.sha256), actions];
   })));
   panel.append(core);
 
@@ -322,6 +437,10 @@ async function renderGoal(goalId) {
   messageSection.append(element("h2", { text: `User messages (${messages.items.length})` }));
   messageSection.append(recordTable(["Type", "State", "Content", "Created"], messages.items.slice(-10).reverse().map((message) => [message.type, badge(message.state), message.content, new Date(message.createdAt).toLocaleString()])));
   panel.append(messageSection);
+  if (focus) {
+    const target = $(`textarea[data-design-field="${focus.field}"]`, panel);
+    target?.focus({ preventScroll: true }); target?.setSelectionRange(focus.start, focus.end);
+  }
 }
 
 async function loadApprovals() {
@@ -423,7 +542,10 @@ async function streamEvents() {
           if (id) state.lastEventId = id;
           if (data) {
             const event = JSON.parse(data); appendEvent(event);
-            if (/^(goal|work_item|core_goal|approval|process)\./.test(event.type)) Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]);
+            if (/^(goal|goal_design|supervisor|scheduler|message|work_item|core_goal|approval|process)\./.test(event.type)) {
+              clearTimeout(state.refreshTimer);
+              state.refreshTimer = setTimeout(() => Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]), 100);
+            }
           }
         }
       }

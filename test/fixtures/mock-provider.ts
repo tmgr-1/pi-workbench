@@ -52,7 +52,9 @@ function decision(context: Context): { type: "text"; text: string } | { type: "t
   }
 
   if (cycleType === "GOAL_DESIGN") {
-    return { type: "text", text: "# Core Goal\n\n## Outcome\n\nCreate a deterministic verified artifact.\n\n## Constraints\n\n- Stay inside the selected workspace.\n\n## Acceptance\n\n- mock-result.txt exists and the Worker Handoff is reviewed.\n" };
+    const currentPrompt = [...context.messages].reverse().map(textOf).find((text) => text.includes("Current editable Core Goal draft")) ?? "";
+    const checksum = currentPrompt.includes("Include a checksum") ? "- Include a checksum in the result.\n" : "";
+    return { type: "text", text: JSON.stringify({ assistantMessage: checksum ? "已加入 checksum 验收条件，可以继续讨论或完成设计。" : "已生成第一版草稿，请检查范围和验收条件。", markdown: `# Core Goal\n\n## Outcome\n\nCreate a deterministic verified artifact.\n\n## Constraints\n\n- Stay inside the selected workspace.\n\n## Acceptance\n\n- mock-result.txt exists and the Worker Handoff is reviewed.\n${checksum}` }) };
   }
   if (last?.role !== "toolResult") return { type: "tool", name: "core_goal_read", arguments: {} };
   if (cycleType === "PLAN") {

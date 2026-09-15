@@ -115,10 +115,15 @@ export class RpcClient extends EventEmitter {
     const child = this.child;
     child.stdin.end();
     const exited = new Promise((resolvePromise) => child.once("exit", resolvePromise));
-    const graceful = await Promise.race([exited.then(() => true), new Promise((resolvePromise) => setTimeout(() => resolvePromise(false), graceMs))]);
+    const waitWithin = async (timeoutMs) => {
+      let timer;
+      try { return await Promise.race([exited.then(() => true), new Promise((resolvePromise) => { timer = setTimeout(() => resolvePromise(false), timeoutMs); })]); }
+      finally { clearTimeout(timer); }
+    };
+    const graceful = await waitWithin(graceMs);
     if (!graceful) {
       try { process.kill(-child.pid, "SIGTERM"); } catch {}
-      const terminated = await Promise.race([exited.then(() => true), new Promise((resolvePromise) => setTimeout(() => resolvePromise(false), 1000))]);
+      const terminated = await waitWithin(1000);
       if (!terminated) { try { process.kill(-child.pid, "SIGKILL"); } catch {} }
     }
     this.closed = true;
@@ -132,4 +137,3 @@ export class RpcClient extends EventEmitter {
     return this.command("steer", { message }, 10000);
   }
 }
-

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "workbenchVersion": "0.3.0",
-  "testedAt": "2026-09-14T02:56:46+08:00",
+  "workbenchVersion": "0.3.1",
+  "testedAt": "2026-09-16T02:18:03+08:00",
   "host": {
     "platform": "linux",
     "architecture": "x86_64"
@@ -58,12 +58,17 @@
   "acceptance": {
     "command": "npm run test:e2e",
     "status": "passed",
-    "durationMilliseconds": 32367.833064,
+    "durationMilliseconds": 35826.750026,
     "installedHierarchicalHelpWithoutConfig": true,
     "cliUninstall": true,
     "concurrentInstanceRemovalRefusedBeforeMutation": true,
     "activeManagedProcessRemovalRefusedWithoutExplicitStop": true,
     "explicitManagedProcessTreeStopBeforeRemoval": true,
+    "piDefaultModelInherited": true,
+    "multiRoundGoalDesignAndManualCompletion": true,
+    "approvedReplacementStopsAllVerifiedInstances": true,
+    "replacementPreservesConfigTokenGoalsAndWorkspaces": true,
+    "continuousReplacementRetainsInitialCleanupBaseline": true,
     "isolatedPiProfileRestoredByteForByte": true,
     "providedPiProfileDigestUnchanged": true
   },
@@ -73,7 +78,7 @@
     "install and official Pi package registration",
     "ordinary Pi invocation remains unchanged",
     "installed runtime OpenAPI, control UI and process history",
-    "Goal Design -> Core Goal activation -> Plan -> Worker -> Handoff -> Review",
+    "multi-round Goal Design -> manual draft edit and completion -> Plan -> Worker -> Handoff -> Review",
     "single Agent Run lease",
     "bubblewrap filesystem and process cleanup",
     "single Managed Process slot, logs, stop and recovery identity",
@@ -81,6 +86,8 @@
     "Chrome navigation, structure, screenshot and blocked subresource egress",
     "Approval persistence without replay",
     "same-package concurrent service uninstall refusal without stopping the selected service",
+    "approved replacement uses the shared uninstaller to safely stop two environment-configured services",
+    "replacement preserves configuration, token, Goals, workspace artifacts and the original explicit-cleanup baseline",
     "active Managed Process refusal and explicit full process-group stop before removal",
     "pi-work uninstall and byte-for-byte isolated Pi profile restoration"
   ],

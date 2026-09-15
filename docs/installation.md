@@ -77,14 +77,30 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
   --pi-agent-dir /absolute/isolated-pi-agent
 ```
 
-`--pi-agent-dir` 会让 Pi Package 只安装到指定的 Pi agent profile。安装器拒绝覆盖已经存在的 Pi Workbench npm 安装。`--skip-checks` 只适合已经在同一提交上完成完整检查的发布流水线；它仍会构建和运行最终 doctor。
+`--pi-agent-dir` 会让 Pi Package 只安装到指定的 Pi agent profile。安装器不会直接覆盖旧版：发现旧版先提示卸载，确认后调用与 `pi-work uninstall` 相同的卸载脚本，再安装新版。默认保留已有配置、Token、Goal 数据和工作区。`--skip-checks` 只适合已经在同一提交上完成完整检查的发布流水线；它仍会构建和运行最终 doctor。
+
+### 重新安装或更新版本
+
+安全停止会中止当前 AI Run；被打断的工作可能进入 NEEDS_REVIEW，需复核后再继续。保留 Goal 数据并不等于盲目恢复尚未完成的外部操作。多实例卸载只清理本次选定配置的 owned data/state/cache；其他实例的数据默认保留。
+
+交互终端再次执行 `./scripts/install.sh`，会先询问是否“卸载旧版再安装”。此确认不包含停止正在使用的服务；共享卸载器会另外征求安全停止同意，Managed Process 也需另行同意。任一确认被拒绝，旧版和服务保持原状。
+
+非交互环境必须显式授权：
+
+```bash
+./scripts/install.sh --replace                 # 旧版没有服务占用
+./scripts/install.sh --replace --stop-service  # 同意安全停止占用该安装包的服务
+./scripts/install.sh --replace --stop-process  # 还同意停止 Managed Process
+```
+
+也可先在任意目录执行 `pi-work uninstall`，再回到新版源码目录执行安装器。重装会先完成新版检查和打包，然后才卸载旧版，避免新版构建失败时影响旧安装。卸载失败、尚有 TUI/不可核验进程占用或残留包目录时，安装器拒绝覆盖。旧版成功卸载后若新版安装失败，会回滚新版的注册/包，但不会自动恢复旧版；配置、Goal 与工作区仍保留，可重试安装。
 
 安装流程会：
 
 1. 校验精确版本与必要命令；
-2. 记录 Pi profile 和 settings 的安装前状态；
-3. 通过 lockfile 运行 `npm ci`；
-4. 运行 `npm run check` 并打包；
+2. 通过 lockfile 运行 `npm ci`；
+3. 运行 `npm run check` 并打包；
+4. 若有旧版，确认并复用共享卸载流程；之后记录 Pi profile 和 settings 的安装前状态；
 5. 在指定 prefix 中安装 npm 包；
 6. 使用 Pi 官方 `pi install` 安装本地 Package；
 7. 只在配置不存在时写入默认配置；
@@ -115,6 +131,8 @@ paths:
 
 `provider` 和 `model` 可保留为 `null`，此时 Pi 使用自身已配置的默认值。若明确填写，应使用当前 Pi 安装可识别的值。
 
+若普通 Pi 也没有可用默认模型，Goal Design 会明确显示失败原因并保留草稿/反馈；配置好 Pi 模型和凭据后点击“重试 AI 设计”，不必重建 Goal。
+
 配置是安全约束，不支持任意 YAML 功能：aliases、anchors、tags 与 merge keys 会被拒绝。有效配置可查看：
 
 ```bash
@@ -138,6 +156,8 @@ PI_WORK_CONFIG=/absolute/config.yaml pi-work serve
 
 当前版本故意不自动安装 systemd 服务或启用开机启动。若自行包装为服务，应保留同一个配置环境，并确保一次只启动一个 Controller。
 
+启动会直接打印 UI URL 与 API Token；浏览器连接窗口使用这个 Token。不要把包含 Token 的输出放到支持附件或公开日志。自行包装为服务时建议用 `pi-work serve --hide-token`，Token 仍存放在配置的 `service.tokenFile`。
+
 ## 5. 常规卸载（保留数据）
 
 在任意目录执行：
@@ -150,11 +170,13 @@ pi-work uninstall
 
 卸载过程先在安装包内建立原子屏障，新启动的 `pi-work` 命令会失败关闭；随后扫描当前用户的 `/proc`，确认是否还有进程正在使用同一份 Pi Workbench npm 包：
 
-- 只有当前 `--config` 对应的 Controller 时，卸载器会安全停止它；
-- 发现另一套配置启动的 Controller、TUI 或其他 `pi-work` 进程时，在停止当前实例和修改安装前直接拒绝，并报告 PID；
+- 发现任何 Controller 时，先核验全部 PID/启动时间、配置和运行状态，再统一请求安全停止同意；多个配置及环境变量指定的实例也会检查；
+- 交互终端未给停止选项时逐项询问；非交互环境直接拒绝，需显式使用 `--stop-service`（服务/当前 AI Run）或 `--stop-process`（还包括 Managed Process）；
+- `--yes` 只确认 purge/profile 恢复，不会隐含安全停止授权；
+- TUI 或其他 CLI 占用、不可核验服务、没有服务管理的孤立进程，在停止任何实例和删文件前拒绝；不会强杀，须先手动退出或用原配置安全停止；
 - 由本版本启动且经 `--keep-process` 留下的 Managed Process 也带有安装包和 stateDir 标记，会作为占用者被发现；
-- Managed Process 占槽时默认拒绝。确认需要一并停止时使用 `pi-work uninstall --stop-process`；
-- 不会自动停止其他配置对应的实例。应先使用各自配置逐一停止，再重新卸载。
+- Managed Process 必须另获同意，不能由 `--stop-service` 或 `--yes` 猜测停止；
+- 只有在获得授权后，才通过与 `pi-work stop` 共享的安全停止逻辑停止全部已核验服务；PID 重用或超时会拒绝删除包。
 
 显式停止目标 Managed Process 后，卸载器会在屏障内最多等待 5 秒，直到该进程组的 namespace/子进程记录从 `/proc` 完全消失；超时仍然拒绝删除包文件。
 
@@ -169,6 +191,7 @@ pi-work uninstall
 
 - 使用 Pi 官方 remove 能力移除 Package；
 - 移除用户 prefix 中的 npm 包与启动器；
+- 使用 `lstat/readlink` 检查并删除仍指向本包的残留软链接（包括断链）；其他安装或普通文件占用 `bin/pi-work` 时拒绝修改；
 - 删除带有效 ownership marker 的可重建缓存；
 - 保留配置、Goal 数据、Session、Context、事件和状态日志；
 - 仅当 Pi settings 自安装后没有并发变更时，逐字节恢复安装前 settings；否则保留用户并发变更。
@@ -187,7 +210,7 @@ pi-work uninstall \
   --yes
 ```
 
-这是破坏性模式：它只删除配置解析得到且带正确 `.pi-workbench-owned.json` marker 的 data/state/cache 三个精确目录，并清除安装后在目标 Pi profile 中新增的路径，再恢复记录的 settings。目标是根目录、HOME、符号链接、未标记目录或重叠路径时会失败关闭。
+这是破坏性模式：它只删除配置解析得到且带正确 `.pi-workbench-owned.json` marker 的 data/state/cache 三个精确目录，并清除安装后在目标 Pi profile 中新增的路径，再恢复记录的 settings。通过 `--replace` 连续重装时，此显式清理模式保留首次安装的 profile/settings 基线；普通卸载仍保留用户在使用期间新增的 Pi 文件和并发 settings 变更。不要在已有个人数据的 profile 上用该模式“清理缓存”：它也会删除首次安装之后由你新增的路径。目标是根目录、HOME、符号链接、未标记目录或重叠路径时会失败关闭。
 
 `--purge-data` 不删除位于 data/state/cache 之外的用户配置文件和工作区。测试时应把 HOME、配置、prefix、Pi agent directory 和 workspace 都放进一个专用临时根目录。
 

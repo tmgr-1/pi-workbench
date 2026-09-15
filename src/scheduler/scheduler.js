@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PiWorkError } from "../core/errors.js";
 import { ids } from "../core/ids.js";
 import { sha256 } from "../core/fs.js";
+import { parseGoalDesignResponse } from "../domain/goal-design.js";
 
 function cycleType(jobType) {
   return ({ GOAL_DESIGN: "GOAL_DESIGN", SUPERVISOR_PLAN: "PLAN", SUPERVISOR_REVIEW: "REVIEW", RECOVERY_REVIEW: "RECOVERY_REVIEW" })[jobType];
@@ -101,17 +102,20 @@ export class Scheduler {
 
   async runSupervisor(job) {
     const goal = await this.store.readGoal(job.goalId, { internal: true });
+    if (job.type !== "GOAL_DESIGN") await this.store.assertExclusiveGoalWorkspace(goal.id);
     if (goal.autoCycleCount >= this.config.supervisor.maxAutoCyclesPerGoal && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerGoal");
     if (goal.autoCycleDate === new Date().toISOString().slice(0, 10) && (goal.autoCyclesToday ?? 0) >= this.config.supervisor.maxAutoCyclesPerDay && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerDay");
     const type = cycleType(job.type);
     const triggers = [job.workItemId, job.reason].filter(Boolean);
     const cycle = await this.store.createCycle(goal.id, type, triggers);
+    try {
     // Capture message ids before the Run. Messages arriving during the Run stay
     // pending for the next safe Supervisor Cycle.
     const userMessages = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED");
     const permission = await this.store.createSupervisorPermission(goal.id);
+    const design = type === "GOAL_DESIGN" ? await this.store.readGoalDesign(goal.id) : null;
     const prompt = type === "GOAL_DESIGN"
-      ? `Help the user turn this abstract Goal into a complete Core Goal candidate. The user controls saving and activation. Current abstract Goal:\n\n${goal.initialPrompt}\n\nBackground:\n${goal.background}\n\nAsk only behavior-changing questions when needed; otherwise return a complete candidate using the Core Goal template.`
+      ? `You are collaborating with the user in Goal Design, not running research or implementation. Reply in the user's language. The user controls the final immutable Core Goal and activation. Do not use management tools to advance the Goal.\n\nOriginal Goal:\n${goal.initialPrompt}\n\nBackground:\n${goal.background}\n\nCurrent editable Core Goal draft (revision ${design.draft.revision}):\n${design.draft.markdown}\n\nRecent AI replies:\n${design.cycles.filter((item) => item.decision).slice(-8).map((item) => item.decision.assistantMessage ?? item.decision.markdown).join("\n\n")}\n\nUser messages captured for this round:\n${userMessages.map((message) => message.content).join("\n\n") || "Generate the first useful draft and explain what still needs clarification."}\n\nReturn exactly one JSON object: {"assistantMessage":"your conversational feedback or behavior-changing questions", "markdown":"the entire updated Core Goal document, not a patch"}. Use markdown: null only if this round asks questions without changing the draft. Preserve settled requirements and include scope, exclusions, deliverables, verifiable acceptance and stopping criteria, and when to ask the user. Do not treat your questions as the Core Goal body.`
       : `Run the ${type} Cycle now. Read Core Goal first, inspect only necessary evidence, optionally stage Goal State and one Direction, then commit exactly one structured decision with a management tool.`;
     const result = await this.withAgentRun({ role: "SUPERVISOR", goalId: goal.id, workItemId: job.workItemId, cycleId: cycle.id, sessionId: goal.supervisorSessionId, permissionSnapshotId: permission.id }, ({ runId, token, onSpawn }) => this.pi.run({
       role: "SUPERVISOR",
@@ -126,21 +130,22 @@ export class Scheduler {
       onSpawn,
     }));
     if (type === "GOAL_DESIGN") {
-      await this.store.updateCycle(goal.id, cycle.id, (mutable) => {
-        mutable.state = "DECIDED";
-        mutable.decision = { type: "CORE_GOAL_CANDIDATE", markdown: result.assistantText ?? "", createdAt: new Date().toISOString() };
-      });
-      await this.store.appendEvent("supervisor.decision_committed", { cycleId: cycle.id, decision: "CORE_GOAL_CANDIDATE" }, { goalId: goal.id });
+      await this.store.applyGoalDesignResponse(goal.id, cycle.id, parseGoalDesignResponse(result.assistantText), design.draft.revision);
     } else {
       const finalCycle = await this.store.readCycle(goal.id, cycle.id);
       if (finalCycle.state !== "DECIDED") throw new PiWorkError("VALIDATION_FAILED", "Supervisor finished without committing a structured decision");
     }
     for (const message of userMessages) await this.store.markMessage(goal.id, message.id, "PROCESSED");
     return result;
+    } catch (error) {
+      if (type === "GOAL_DESIGN") await this.store.failCycle(goal.id, cycle.id, error.message, { code: error.code ?? "ERROR" }).catch(() => {});
+      throw error;
+    }
   }
 
   async runWorker(job) {
     const item = await this.store.readWorkItem(job.workItemId);
+    await this.store.assertExclusiveGoalWorkspace(item.goalId);
     if (item.state !== "READY") throw new PiWorkError("REVISION_CONFLICT", `Work Item is ${item.state}, not READY`);
     const permission = await this.store.readPermissionSnapshot(item.goalId, item.permissionSnapshotId);
     const goal = await this.store.readGoal(item.goalId, { internal: true });

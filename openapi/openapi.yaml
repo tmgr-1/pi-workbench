@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pi Workbench Local Control API
-  version: 0.3.0
+  version: 0.3.1
   description: |
     单用户、Linux、本地优先的 Pi Workbench 控制面契约。
 
@@ -107,7 +107,7 @@ paths:
     post:
       tags: [Goals]
       operationId: createGoal
-      summary: Create an empty Goal container in DESIGNING state
+      summary: Create a DESIGNING Goal with an editable draft and a uniquely reserved workspace
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -150,6 +150,94 @@ paths:
                 $ref: '#/components/schemas/Goal'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/goals/{goalId}/design:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    get:
+      tags: [Goals]
+      operationId: getGoalDesign
+      summary: Read the current editable draft, conversation records, and AI status
+      responses:
+        '200':
+          description: Draft and design history; legacy Goals initialize a draft without changing their lifecycle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [draft, cycles, messages, status, error]
+                properties:
+                  draft: {$ref: '#/components/schemas/GoalDesignDraft'}
+                  cycles: {type: array, items: {type: object}}
+                  messages: {type: array, items: {type: object}}
+                  status: {type: string, enum: [QUEUED, RUNNING, FAILED, READY]}
+                  error: {type: [object, 'null']}
+                  workspaceConflict: {type: [object, 'null']}
+
+  /api/v1/goals/{goalId}/design/draft:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    post:
+      tags: [Core Goal]
+      operationId: saveGoalDesignDraft
+      summary: Save a mutable design draft without activating it or starting research
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: If-Match
+          in: header
+          required: true
+          description: Quoted current draft revision; stale edits are rejected, never overwritten
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [markdown]
+              properties:
+                markdown: {type: string, minLength: 1, maxLength: 262144}
+      responses:
+        '200':
+          description: Saved design draft
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GoalDesignDraft'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+
+  /api/v1/goals/{goalId}/design/complete:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    post:
+      tags: [Core Goal]
+      operationId: completeGoalDesign
+      summary: Explicitly save and activate the reviewed draft, then start research
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedDraftRevision]
+              properties:
+                expectedDraftRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Immutable revision activated and first Supervisor Plan queued
+          content:
+            application/json:
+              schema: {type: object}
+        '409':
+          description: Draft changed, Goal is no longer DESIGNING, or a design round is still running
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
 
   /api/v1/goals/{goalId}/messages:
     parameters:
@@ -863,6 +951,15 @@ components:
           schema: {$ref: '#/components/schemas/ErrorResponse'}
 
   schemas:
+    GoalDesignDraft:
+      type: object
+      required: [goalId, revision, markdown, source, updatedAt]
+      properties:
+        goalId: {type: string}
+        revision: {type: integer, minimum: 1}
+        markdown: {type: string}
+        source: {type: string, enum: [USER_CREATED, USER_EDITED, SUPERVISOR_CANDIDATE, USER_ACCEPTED_SUPERVISOR_CANDIDATE]}
+        updatedAt: {$ref: '#/components/schemas/Timestamp'}
     Timestamp: {type: string, format: date-time}
     Sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
     Revision: {type: integer, minimum: 1}
@@ -871,7 +968,7 @@ components:
       required: [status, version]
       properties:
         status: {type: string, const: ok}
-        version: {type: string, example: 0.3.0}
+        version: {type: string, example: 0.3.1}
     SystemStatus:
       type: object
       required: [scheduler, agentSlot, processSlot, goals, runtime, now]
@@ -1051,7 +1148,7 @@ components:
         id: {type: string}
         goalId: {type: string}
         type: {$ref: '#/components/schemas/SupervisorCycleType'}
-        state: {type: string, enum: [PENDING, RUNNING, DECIDED, RECOVERING, FAILED_REVIEW]}
+        state: {type: string, enum: [PENDING, RUNNING, DECIDED, RECOVERING, FAILED_REVIEW, FAILED]}
         triggerRefs:
           type: array
           items: {type: string}

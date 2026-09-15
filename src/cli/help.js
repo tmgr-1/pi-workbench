@@ -1,4 +1,4 @@
-export const CLI_VERSION = "0.3.0";
+export const CLI_VERSION = "0.3.1";
 
 const CONFIG_OPTION = ["--config FILE", "Load FILE instead of PI_WORK_CONFIG or ~/.config/pi-work/config.yaml."];
 
@@ -88,17 +88,17 @@ const topics = {
   }),
 
   serve: topic("pi-work serve", "run the Controller and Scheduler in the foreground", {
-    usage: ["pi-work serve [--config FILE]"],
+    usage: ["pi-work serve [--config FILE] [--hide-token]"],
     description: [
-      "Starts the authenticated local API, web UI, Scheduler, Pi RPC integration, and recovery monitors. The listening URL is printed after startup.",
+      "Starts the authenticated local API, web UI, Scheduler, Pi RPC integration, and recovery monitors. The listening URL and local API token are printed after startup.",
       "Only one Controller may use a given stateDir. SIGINT or SIGTERM closes the current Agent Run and Controller cleanly; an independent Managed Process is preserved unless it is stopped explicitly first.",
     ],
-    options: [CONFIG_OPTION],
+    options: [CONFIG_OPTION, ["--hide-token", "Suppress the API token in terminal output; recommended for services whose stdout is logged."]],
     examples: [
       ["pi-work serve", "Start the default profile."],
       ["PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/second.yaml", "Start a separately configured profile on another port."],
     ],
-    notes: ["Configure pi.provider and pi.model before expecting Supervisor or Worker runs to succeed."],
+    notes: ["When pi.provider/model are null, Pi's own defaults are used. Configure a usable model and credentials in ordinary Pi or in the workbench config. Never share terminal output containing the token."],
   }),
 
   status: topic("pi-work status", "show the current runtime summary", {
@@ -195,12 +195,12 @@ const topics = {
     examples: [["pi-work goal show goal_0123456789ABCDEF", "Inspect lifecycle state, active Core Goal revision, current Work Item, priority, and revisions."]],
   }),
 
-  "goal design": topic("pi-work goal design", "show Goal Design history and feedback", {
+  "goal design": topic("pi-work goal design", "show the editable draft, AI replies, feedback, and design status", {
     usage: ["pi-work goal design <goal-id> [--config FILE]"],
     arguments: [["<goal-id>", "Required Goal in or formerly in the design phase."]],
     options: [CONFIG_OPTION],
     examples: [["pi-work goal design goal_0123456789ABCDEF", "Read Goal Design cycles and persisted messages."]],
-    notes: ["Use goal message to refine the candidate, then core-save and core-activate to approve an exact user-controlled revision."],
+    notes: ["The Web UI offers a directly editable draft and multi-round AI chat. Use goal message to refine it from the CLI. Finish with the UI's explicit start-research button, or core-save/core-activate for an exact file revision. Saving a draft never starts research."],
   }),
 
   "goal message": topic("pi-work goal message", "send durable feedback or steering", {
@@ -340,20 +340,21 @@ const topics = {
 
   uninstall: topic("pi-work uninstall", "remove Pi Workbench safely from any directory", {
     usage: ["pi-work uninstall [options]"],
-    description: ["Uses the installed package location and installation receipt to find the npm prefix, Pi executable, Pi package registration, agent profile, and configured state. It stops only the selected Controller and removes the Pi package registration before npm removal."],
+    description: ["Uses the installed package and receipt to locate npm, Pi, and data paths. Scans all services using this package, obtains safe-stop approval, removes the Pi registration, then removes npm code and the owned CLI symlink."],
     options: [
       CONFIG_OPTION,
-      ["--stop-process", "Explicitly stop the selected profile's active Managed Process before removal."],
+      ["--stop-service", "Approve safely stopping all verified services using this npm package, including current AI runs. Does not authorize stopping Managed Processes."],
+      ["--stop-process", "Approve safely stopping active Managed Processes and their services using this package."],
       ["--purge-data", "Also remove the exact owned data, state, and cache directories; requires --yes."],
-      ["--restore-pi-profile", "Restore the recorded pre-install Pi profile and remove later-added profile paths; requires --yes and is intended for isolated acceptance environments."],
+      ["--restore-pi-profile", "Restore the first-install baseline (preserved across --replace) and remove later-added Pi profile paths; requires --yes and is intended only for isolated acceptance environments."],
       ["--yes", "Confirm destructive purge/profile restoration options."],
       ["--pi FILE", "Recovery override for the Pi executable."],
       ["--pi-home DIR", "Recovery override containing bin/pi, or the Pi executable itself."],
       ["--pi-agent-dir DIR", "Recovery override for the Pi agent profile."],
       ["--prefix DIR", "Recovery override for the Workbench npm prefix."],
     ],
-    examples: [["pi-work uninstall", "Remove code and cache while preserving config, Goals, state, logs, and workspaces."], ["pi-work uninstall --stop-process", "Stop the selected active Managed Process, then uninstall."], ["pi-work uninstall --stop-process --purge-data --restore-pi-profile --yes", "Fully clean an isolated test installation."]],
-    notes: ["A package-local barrier blocks new starts. Any other CLI, Controller, or marked Managed Process using the same installed package causes refusal before the selected service is stopped or files are changed."],
+    examples: [["pi-work uninstall", "Remove code and cache while preserving config, Goals, state, logs, and workspaces."], ["pi-work uninstall --stop-process", "Approve stopping the active Managed Processes and services using this package, then uninstall."], ["pi-work uninstall --stop-process --purge-data --restore-pi-profile --yes", "Fully clean an isolated test installation."]],
+    notes: ["Without explicit stop flags, an interactive terminal asks for approval; non-interactive use refuses. --yes alone never authorizes stopping. CLI/TUI sessions, unverifiable services, or orphan processes cause refusal before any stop. No forced kill. Config and workspace data are preserved by default."],
   }),
 };
 
@@ -361,7 +362,7 @@ const goalControls = {
   pause: ["pause an active Goal", "Move the Goal to PAUSED and abort its current Agent Run. A Managed Process is not stopped implicitly."],
   resume: ["resume a paused Goal", "Move an eligible Goal back to ACTIVE and queue a new Plan cycle using preserved state."],
   abort: ["abort the current Goal run", "Abort the current Agent Run and move the Goal to NEEDS_REVIEW. A Managed Process is not stopped implicitly."],
-  abandon: ["close a Goal as abandoned", "Move an eligible Goal to ABANDONED and abort its current Agent Run. This is a deliberate terminal user decision."],
+  abandon: ["permanently abandon a Goal", "Move the Goal to ABANDONED and abort its current Agent Run. This is NOT completion or pause and cannot be undone. Drafts, conversation, artifacts, and its workspace reservation are preserved."],
   reopen: ["reopen an eligible Goal", "Move a SATISFIED, DORMANT, or NEEDS_REVIEW Goal back to ACTIVE and queue planning."],
 };
 

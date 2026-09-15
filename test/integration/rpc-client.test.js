@@ -29,3 +29,15 @@ test("RPC client honors strict JSONL framing, correlates responses, and emits ev
   assert.equal((await protocolError).code, "INTERNAL_ERROR");
   await assert.rejects(client.command("hang", {}, 20), /timed out/);
 });
+
+test("graceful RPC exit clears its deadline instead of keeping the Controller alive", async () => {
+  const client = new RpcClient("fake", []);
+  client.child = new EventEmitter();
+  client.child.stdin = { end() { queueMicrotask(() => client.child.emit("exit", 0)); } };
+  const pending = new Set();
+  const originalSetTimeout = global.setTimeout; const originalClearTimeout = global.clearTimeout;
+  global.setTimeout = (...args) => { const timer = originalSetTimeout(...args); pending.add(timer); return timer; };
+  global.clearTimeout = (timer) => { pending.delete(timer); originalClearTimeout(timer); };
+  try { await client.stop(60000); assert.equal(pending.size, 0); }
+  finally { global.setTimeout = originalSetTimeout; global.clearTimeout = originalClearTimeout; for (const timer of pending) originalClearTimeout(timer); }
+});

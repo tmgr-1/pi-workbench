@@ -105,7 +105,7 @@ pi-work init --help
 ### 3.2 `pi-work serve`
 
 ```bash
-pi-work serve [--config FILE]
+pi-work serve [--config FILE] [--hide-token]
 ```
 
 以前台方式启动：
@@ -117,14 +117,14 @@ pi-work serve [--config FILE]
 
 Web UI 新建 Goal 时会从认证后的系统状态读取并显示 `paths.workspaceRoot`。路径输入框只接收该根目录下的相对子目录，例如 `tutorial` 或 `team/tutorial`；目录不存在时由 Controller 安全创建。绝对路径、`.`、`..`、连续 `/` 和反斜杠会被拒绝。CLI 的路径规则见 `goal new`，两种入口最终都受同一个 workspace root 边界约束。
 
-启动成功后打印监听 URL。默认是 `http://127.0.0.1:43117`。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
+启动成功后打印监听 URL 与 API Token，直接把 Token 输入网页连接窗口即可。默认 URL 是 `http://127.0.0.1:43117`。`--hide-token` 隐藏 Token 回显，适用于 stdout 被记录的服务；不要分享包含 Token 的终端输出。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
 
 ```bash
 pi-work serve
 PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/lab.yaml
 ```
 
-按 `Ctrl-C` 或发送 `SIGTERM` 会清理当前 Agent Run 并关闭 Controller，但不会暗中终止独立 Managed Process。模型任务要正常执行，配置中的 `pi.provider` 和 `pi.model` 必须可用。
+按 `Ctrl-C` 或发送 `SIGTERM` 会清理当前 Agent Run 并关闭 Controller，但不会暗中终止独立 Managed Process。`pi.provider/model` 为 `null` 时继承普通 Pi 的默认模型；Pi 必须已经配置可用模型与凭据。否则设计页面明确报错并提供重试，草稿和消息不会丢失。
 
 ### 3.3 `pi-work status`
 
@@ -268,7 +268,7 @@ pi-work goal show <goal-id> [--config FILE]
 pi-work goal design <goal-id> [--config FILE]
 ```
 
-显示该 Goal 的 Goal Design cycles 和持久化消息。用它查看 Supervisor 的候选和用户反馈历史。
+显示 `draft`（当前 Markdown、revision、来源）、`cycles`（每轮 AI 回复、候选及是否更新草稿）、`messages`（反馈与处理状态）、`status`（QUEUED/RUNNING/FAILED/READY）和失败时的 `error`。这是只读命令；发送消息用 `goal message`。
 
 #### `goal message`
 
@@ -572,9 +572,10 @@ pi-work uninstall
 
 | 参数 | 作用 |
 |---|---|
-| `--stop-process` | 明确停止当前配置的 Managed Process 后再卸载 |
+| `--stop-service` | 明确同意安全停止占用该 npm 安装包的所有已核验服务和当前 AI Run；不含 Managed Process |
+| `--stop-process` | 还明确同意停止占用该安装包的 Managed Process 及其服务 |
 | `--purge-data` | 删除精确且已认领的 data/state/cache；必须同时使用 `--yes` |
-| `--restore-pi-profile` | 恢复安装前 profile 并清除其后新增路径；必须使用 `--yes`，仅建议隔离测试环境 |
+| `--restore-pi-profile` | 恢复首次安装基线并清除其后新增路径（`--replace` 保留此基线）；必须使用 `--yes`，仅建议隔离测试环境 |
 | `--yes` | 确认上述强清理操作 |
 | `--pi FILE` | 损坏安装恢复时覆盖 Pi executable |
 | `--pi-home DIR` | 损坏安装恢复时指定含 `bin/pi` 的目录或 executable |
@@ -585,8 +586,9 @@ pi-work uninstall
 安全规则：
 
 - 包内原子屏障先阻止新的 CLI/Controller 启动；
-- 同一 npm 包仍被另一配置的 Controller、CLI 或标记的 Managed Process 使用时，在停止当前实例和改文件之前拒绝；
-- 当前配置有 Managed Process 时，默认要求用户明确选择 `--stop-process`；
+- 先核验所有使用该包的 Controller 和标记进程，再取得全部停止授权，之后才开始安全停止；
+- 未给显式停止选项时，交互终端会询问，非交互环境会拒绝；`--yes` 单独使用不授权停止；
+- TUI/其他 CLI、不可核验服务或孤立 Managed Process 会使卸载直接拒绝，不会被强杀；
 - 进程组没有在有界等待期内完全消失时拒绝删除包。
 
 隔离测试环境的完整清理：
@@ -666,11 +668,7 @@ pi-work open
 pi-work status --json
 ```
 
-读取 token：
-
-```bash
-cat "${HOME}/.config/pi-work/api-token"
-```
+直接使用终端 A 启动回显中的 `API Token`。若选择了 `--hide-token`，从配置的 `service.tokenFile` 安全读取；默认位置是 `${HOME}/.config/pi-work/api-token`。
 
 在 UI 中点击“设置 API Token”。浏览器仅把 token 放在当前标签页的 `sessionStorage`。健康检查和 OpenAPI 可匿名访问，其余公开 API 需要 bearer token。
 
@@ -706,6 +704,10 @@ pi-work logs --goal "${GOAL_ID}" --limit 100
 
 ### 第 5 步：给 Goal Design 反馈
 
+推荐直接使用网页：新建 Goal 后，页面展示一个已带入初始目标的可编辑 Core Goal Markdown 草稿，以及“设计对话”。你可以直接改 Markdown 并点击“保存草稿”，也可以在“给 AI 发消息”处描述修改。发送前会保存当前编辑；AI 每轮显示回复并更新整份草稿。可连续多轮回答问题、缩小范围和补充验收条件。
+
+AI 正在运行时可以继续留言，消息会留给下一安全轮次。失败时显示原因并保留所有内容；修好 Pi 配置/凭据后点击“重试 AI 设计”。若 AI 回复晚到而你已保存新版，旧候选会留在对话里，但不覆盖你的编辑；可复制合并，或明确点击“采用此 AI 候选”。网页刷新事件也不会自动清掉未保存的草稿或正在输入的消息。
+
 如果候选不够明确：
 
 ```bash
@@ -721,6 +723,10 @@ pi-work goal design "${GOAL_ID}"
 ```
 
 ### 第 6 步：保存用户认可的 Core Goal
+
+网页路径：检查当前草稿中的目标、范围、排除事项、产物和验收/停止条件，点击“保存草稿”。草稿是可修改的设计材料，保存并不会创建 Worker。等当前 AI 轮次完成后，点击“完成设计并开始研究”并确认；它会保存不可变的正式 Core Goal revision、激活该版本并启动首次规划。走这条路径可直接跳到第 8 步，不必复制到文件或再运行 CLI。
+
+以下是等价的显式文件/CLI 路径，适用于喜欢在自己的编辑器里修改 Markdown 的用户：
 
 把候选复制到 `${HOME}/pi-workspaces/tutorial/core-goal.md` 并编辑成类似：
 
@@ -911,7 +917,15 @@ pi-work config effective --config /path/to/config.yaml --redact
 
 ### Goal 创建后为什么没有 Worker？
 
-新 Goal 必须先完成 Goal Design，再由用户执行 `core-save` 和 `core-activate`。只有激活后的 revision 才授权 Plan/Worker 流程。
+新 Goal 必须先完成 Goal Design，再由用户点击“完成设计并开始研究”，或显式执行 `core-save` 和 `core-activate`。只有激活后的 revision 才授权 Plan/Worker 流程。“保存草稿”不授权执行。
+
+### 工作区为什么不能复用？
+
+一个工作区永久归一个 Goal 所有，ABANDONED/SATISFIED 也不会释放。相同目录、符号链接别名及父子重叠都拒绝，防止两个 Goal 混写文件。新建时选择独立子目录；已有历史中的冲突不会自动迁移或删除文件。
+
+### “永久放弃”能当成完成设计吗？
+
+不能。它是不可恢复的 ABANDONED 终态，会停止该 Goal 后续任务，但保留只读草稿、对话、历史和产物。继续共同设计目标用聊天；开始研究用“完成设计并开始研究”；研究开始后暂时离开可用“暂停”。
 
 ### `pi-work stop` 为什么要求额外选项？
 

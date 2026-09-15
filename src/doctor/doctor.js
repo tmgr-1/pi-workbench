@@ -115,7 +115,7 @@ export async function runDoctor(config, options = {}) {
 
   const report = {
     schemaVersion: 1,
-    version: "0.3.0",
+    version: "0.3.1",
     generatedAt: new Date().toISOString(),
     overall: checks.some((item) => item.status === "FAIL") ? "FAIL" : checks.some((item) => item.status === "WARN") ? "WARN" : "PASS",
     checks,

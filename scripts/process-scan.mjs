@@ -66,20 +66,24 @@ export async function scanPiWorkProcesses(rawPackageRoot, options = {}) {
         readFile(join(directory, "environ")).catch((error) => ["EACCES", "EPERM"].includes(error.code) ? Buffer.alloc(0) : Promise.reject(error)),
       ]);
       const arguments_ = commandLine.toString("utf8").split("\0").filter(Boolean);
+      const variables = environmentMap(environment);
       const script = await workbenchScript(arguments_, cwd, packageRoot);
       if (script) {
-        const command = arguments_.slice(script.argumentIndex + 1).find((value) => !value.startsWith("--")) ?? null;
+        const tail = arguments_.slice(script.argumentIndex + 1);
+        const command = tail.find((value, index) => !value.startsWith("-") && (index === 0 || tail[index - 1] !== "--config")) ?? null;
+        const configurationEnvironment = Object.fromEntries([...variables].filter(([name]) => ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "PI_WORK_CONFIG", "PI_WORK_DATA_DIR", "PI_WORK_STATE_DIR", "PI_WORK_CACHE_DIR", "PI_WORK_WORKSPACE_ROOT", "PI_WORK_TOKEN_FILE", "PI_WORK_HOST", "PI_WORK_PORT", "PI_WORK_PI_EXECUTABLE"].includes(name)));
         processes.push({
           type: "cli",
           pid,
           startTimeTicks: startTimeFromStat(stat),
           script: script.path,
           command,
-          configPath: configFromArguments(arguments_),
+          configPath: configFromArguments(arguments_) ?? variables.get("PI_WORK_CONFIG") ?? null,
+          cwd,
+          configurationEnvironment,
         });
         continue;
       }
-      const variables = environmentMap(environment);
       const markerRoot = variables.get("PI_WORK_MANAGED_PACKAGE_ROOT") ?? setenvArgument(arguments_, "PI_WORK_MANAGED_PACKAGE_ROOT");
       const managedProcessId = variables.get("PI_WORK_MANAGED_PROCESS_ID") ?? setenvArgument(arguments_, "PI_WORK_MANAGED_PROCESS_ID");
       if (!markerRoot || !managedProcessId) continue;

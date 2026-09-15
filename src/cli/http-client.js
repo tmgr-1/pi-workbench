@@ -23,7 +23,7 @@ export class LocalApiClient {
   }
 
   async request(method, path, options = {}) {
-    const headers = { accept: "application/json", ...(options.headers ?? {}) };
+    const headers = { accept: "application/json", connection: "close", ...(options.headers ?? {}) };
     if (path !== "/api/v1/health") headers.authorization = `Bearer ${await this.token()}`;
     if (options.body !== undefined) headers["content-type"] = "application/json";
     if (options.mutate) headers["idempotency-key"] = options.idempotencyKey ?? randomUUID();
@@ -49,4 +49,3 @@ export class LocalApiClient {
   get(path) { return this.request("GET", path).then((result) => result.data); }
   post(path, body, options = {}) { return this.request("POST", path, { ...options, body, mutate: options.mutate ?? true }).then((result) => result.data); }
 }
-

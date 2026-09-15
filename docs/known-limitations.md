@@ -15,6 +15,8 @@
 - Managed Process 只有一个、只读工作区、一个 artifact 目录；没有队列、抢占、cgroup 总量核算或 `NEEDS_REVIEW` 强制释放命令。
 - Direction 达到失败上限后只允许 MAINTAINER 恢复 Work Item（若可恢复）；0.3 不自动执行 Git rollback，也不替用户删除未提交改动。
 - 状态 schema 没有通用迁移框架。跨版本恢复前必须按发布说明备份并迁移。
+- 0.3.1 可从旧版已保存 Core Goal/候选惰性初始化设计草稿，不会自动迁移已有冲突工作区。发现旧 Goal 共用或重叠目录时，界面提示并阻止启动研究；请在独立目录创建新 Goal，复制已确认的草稿。
+- 工作区所有权检查针对同一 dataDir 中的所有 Goal。不同配置实例必须使用独立、不重叠的 workspaceRoot，不能用不同 dataDir 绕过检查后共同写入一个项目目录。
 - Context 搜索是本地有界文本匹配，不是向量数据库；二进制 Context 只显示元数据。
 - Controller 的文件工具有 canonicalization、`O_NOFOLLOW` 和原子父目录复核，但同 Unix 用户下的恶意并发进程仍可能制造残余 TOCTOU；受控 Shell 的真实 OS 边界来自 bubblewrap。
 - 资源限制使用 `prlimit` 和 namespace，不等同于完整 cgroup 隔离；内核 OOM 与主机磁盘耗尽仍需运维监控。

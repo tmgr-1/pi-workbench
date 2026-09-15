@@ -108,7 +108,7 @@ export class HttpController {
     this.closing = true;
     const server = this.server;
     const serverClosed = server ? new Promise((resolvePromise, reject) => {
-      server.close((error) => error ? reject(error) : resolvePromise());
+      server.close((error) => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolvePromise());
     }) : Promise.resolve();
     this.closePromise = (async () => {
       try {
@@ -180,7 +180,7 @@ export class HttpController {
     const url = new URL(request.url, this.address().url);
     if (url.pathname.startsWith("/internal/v1/")) return this.internal(request, response, url, requestId);
     if (url.pathname === "/" || url.pathname.startsWith("/ui/")) return this.staticAsset(response, url.pathname);
-    if (request.method === "GET" && url.pathname === "/api/v1/health") return sendJson(response, 200, { status: "ok", version: "0.3.0" });
+    if (request.method === "GET" && url.pathname === "/api/v1/health") return sendJson(response, 200, { status: "ok", version: "0.3.1" });
     if (request.method === "GET" && url.pathname === "/api/v1/openapi.yaml") return this.openApi(response);
     await this.authenticatePublic(request);
     return this.publicApi(request, response, url, requestId);
@@ -189,7 +189,7 @@ export class HttpController {
   async staticAsset(response, pathname) {
     const relative = pathname === "/" ? "index.html" : pathname.slice("/ui/".length);
     if (!/^[A-Za-z0-9._/-]+$/.test(relative) || relative.includes("..")) throw new PiWorkError("NOT_FOUND", "Asset not found");
-    const candidates = [join(this.config.meta.projectRoot, "dist", "web", relative), join(this.config.meta.projectRoot, "src", "web", relative)];
+    const candidates = [join(this.config.meta.projectRoot, "src", "web", relative), join(this.config.meta.projectRoot, "dist", "web", relative)];
     for (const path of candidates) {
       try {
         const body = await readFile(path);
@@ -205,8 +205,8 @@ export class HttpController {
 
   async openApi(response) {
     const candidates = [
-      join(this.config.meta.projectRoot, "dist", "openapi", "openapi.yaml"),
       join(this.config.meta.projectRoot, "openapi", "openapi.yaml"),
+      join(this.config.meta.projectRoot, "dist", "openapi", "openapi.yaml"),
       join(this.config.meta.projectRoot, "design", "openapi", "openapi.yaml"),
     ];
     for (const path of candidates) {
@@ -240,6 +240,16 @@ export class HttpController {
     if ((params = route("/api/v1/goals/:goalId", url.pathname)) && method === "GET") {
       const goal = await this.store.readGoal(params.goalId);
       return sendJson(response, 200, goal, { etag: `"${goal.revision}"` });
+    }
+    if ((params = route("/api/v1/goals/:goalId/design", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readGoalDesign(params.goalId));
+    if ((params = route("/api/v1/goals/:goalId/design/draft", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      return sendJson(response, 200, await this.mutate(request, body, () => this.store.saveGoalDesignDraft(params.goalId, body, parseIfMatch(request))));
+    }
+    if ((params = route("/api/v1/goals/:goalId/design/complete", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      rejectUnknownKeys(body, ["expectedDraftRevision"], "complete Goal Design request");
+      return sendJson(response, 200, await this.mutate(request, body, () => this.store.completeGoalDesign(params.goalId, body.expectedDraftRevision, parseIfMatch(request))));
     }
     if ((params = route("/api/v1/goals/:goalId/messages", url.pathname)) && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);

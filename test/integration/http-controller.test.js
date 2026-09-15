@@ -75,10 +75,30 @@ test("HTTP API authenticates, applies idempotency, ETags, controls, and static C
   assert.deepEqual((await invoke(controller, "GET", "/api/v1/process/jobs", { headers })).json(), { items: [] });
   const openapi = await invoke(controller, "GET", "/api/v1/openapi.yaml");
   assert.equal(openapi.statusCode, 200);
-  assert.match(Buffer.concat(openapi.chunks).toString("utf8"), /version: 0\.3\.0/);
+  assert.match(Buffer.concat(openapi.chunks).toString("utf8"), /version: 0\.3\.1/);
   const ui = await invoke(controller, "GET", "/");
   assert.equal(ui.statusCode, 200);
   assert.match(ui.getHeader("content-security-policy"), /script-src 'self'/);
+});
+
+test("Goal Design API exposes editable drafts and explicit revision-checked completion", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const controller = new HttpController(fx.config, { store, scheduler: {}, processManager: {}, agentTools: {}, contextManager: {} });
+  const goal = await store.createGoal({ title: "Design API", initialPrompt: "test", workspacePath: fx.workspace });
+  const headers = { authorization: `Bearer ${await store.token()}`, "idempotency-key": "draft-update" };
+  const design = await invoke(controller, "GET", `/api/v1/goals/${goal.id}/design`, { headers });
+  assert.equal(design.json().draft.revision, 1);
+  const missingMatch = await invoke(controller, "POST", `/api/v1/goals/${goal.id}/design/draft`, { headers, body: { markdown: CORE_GOAL } });
+  assert.equal(missingMatch.statusCode, 422);
+  const saved = await invoke(controller, "POST", `/api/v1/goals/${goal.id}/design/draft`, { headers: { ...headers, "idempotency-key": "save-correct", "if-match": '"1"' }, body: { markdown: CORE_GOAL } });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(saved.json().revision, 2);
+  const stale = await invoke(controller, "POST", `/api/v1/goals/${goal.id}/design/complete`, { headers: { ...headers, "idempotency-key": "complete-stale" }, body: { expectedDraftRevision: 1 } });
+  assert.equal(stale.statusCode, 409);
+  const complete = await invoke(controller, "POST", `/api/v1/goals/${goal.id}/design/complete`, { headers: { ...headers, "idempotency-key": "complete-ok", "if-match": '"1"' }, body: { expectedDraftRevision: 2 } });
+  assert.equal(complete.statusCode, 200);
+  assert.equal((await store.readGoal(goal.id)).state, "ACTIVE");
 });
 
 test("SSE broadcast honors Goal and Work Item filters", async (t) => {

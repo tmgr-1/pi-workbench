@@ -25,6 +25,7 @@ import {
 } from "../core/fs.js";
 import { PiWorkError, invariant } from "../core/errors.js";
 import { claimOwnedDirectory } from "../core/owned-directory.js";
+import { initialCoreGoal } from "../domain/goal-design.js";
 import {
   ACTIVE_PROCESS_STATES,
   APPROVAL_STATES,
@@ -51,7 +52,7 @@ import {
 } from "../domain/validation.js";
 
 const ID_PATTERN = /^[a-z]+_[0-9A-Z]{10,64}$/;
-const SYSTEM_VERSION = "0.3.0";
+const SYSTEM_VERSION = "0.3.1";
 const execFileAsync = promisify(execFile);
 
 function now() {
@@ -263,6 +264,10 @@ export class StateStore extends EventEmitter {
   }
 
   async createGoal(input) {
+    return DirectoryLock.with(join(this.paths.locks, "workspace-claims.lock"), () => this.createGoalWithWorkspaceClaim(input));
+  }
+
+  async createGoalWithWorkspaceClaim(input) {
     const value = validateCreateGoal(input);
     const workspaceRoot = await realpath(this.config.paths.workspaceRoot);
     let workspace;
@@ -278,10 +283,15 @@ export class StateStore extends EventEmitter {
     const workspaceStat = await stat(workspace);
     invariant(workspaceStat.isDirectory(), "VALIDATION_FAILED", "workspacePath must be a directory");
     invariant(workspace !== "/", "VALIDATION_FAILED", "The filesystem root cannot be used as a Goal workspace");
+    invariant(workspace !== workspaceRoot, "VALIDATION_FAILED", "Choose a project child directory, not the entire workspace root");
     invariant(isInside(workspaceRoot, workspace), "PERMISSION_DENIED", "Goal workspace must be inside the configured workspace root", { details: { workspaceRoot } });
     for (const internal of [this.dataDir, this.stateDir, this.config.paths.cacheDir]) {
       const resolvedInternal = resolve(internal);
       invariant(!isInside(workspace, resolvedInternal) && !isInside(resolvedInternal, workspace), "VALIDATION_FAILED", "Goal workspace and Pi Workbench internal directories must not overlap");
+    }
+    for (const existing of await this.listGoals()) {
+      const claimed = await realpath(existing.workspacePath).catch(() => resolve(existing.workspacePath));
+      invariant(!isInside(claimed, workspace) && !isInside(workspace, claimed), "REVISION_CONFLICT", `Workspace is already reserved by Goal ${existing.title} (${existing.id}); choose a separate project directory`, { details: { goalId: existing.id, workspacePath: claimed } });
     }
     const id = ids.goal();
     const createdAt = now();
@@ -318,6 +328,7 @@ export class StateStore extends EventEmitter {
     await atomicJson(join(goalDir, "workspace.ref.json"), { path: workspace, capturedAt: createdAt });
     await atomicJson(join(goalDir, "core-goal", "index.json"), { schemaVersion: 1, revisions: [] });
     await atomicJson(join(goalDir, "core-goal", "active.json"), { revision: null, sha256: null, activatedAt: null, activatedBy: null });
+    await atomicJson(join(goalDir, "goal-design.json"), { goalId: id, revision: 1, markdown: initialCoreGoal(goal), source: "USER_CREATED", updatedAt: createdAt });
     await this.appendEvent("goal.created", { title: goal.title, workspace }, { goalId: id });
     await this.enqueueJob({ type: "GOAL_DESIGN", goalId: id, priority: goal.priority, reason: "goal-created" });
     return publicGoal(goal);
@@ -338,6 +349,22 @@ export class StateStore extends EventEmitter {
     return goals.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
+  async goalWorkspaceConflict(goalId) {
+    const goal = await this.readGoal(goalId);
+    const workspace = await realpath(goal.workspacePath).catch(() => resolve(goal.workspacePath));
+    for (const other of await this.listGoals()) {
+      if (other.id === goalId) continue;
+      const claimed = await realpath(other.workspacePath).catch(() => resolve(other.workspacePath));
+      if (isInside(claimed, workspace) || isInside(workspace, claimed)) return { goalId: other.id, title: other.title, workspacePath: claimed };
+    }
+    return null;
+  }
+
+  async assertExclusiveGoalWorkspace(goalId) {
+    const conflict = await this.goalWorkspaceConflict(goalId);
+    invariant(!conflict, "REVISION_CONFLICT", `Workspace overlaps another Goal (${conflict?.title}). Existing files were not moved; create a new Goal in a separate directory and copy the reviewed draft.`, { details: conflict ?? {} });
+  }
+
   async updateGoal(goalId, mutator) {
     const goalDir = this.goalDir(goalId);
     return DirectoryLock.with(join(goalDir, ".goal.lock"), async () => {
@@ -354,7 +381,7 @@ export class StateStore extends EventEmitter {
   async createCoreGoalRevision(goalId, input) {
     const value = validateCoreGoalRevision(input);
     const goalDir = this.goalDir(goalId);
-    await this.readGoal(goalId);
+    invariant((await this.readGoal(goalId)).state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal is read-only");
     return DirectoryLock.with(join(goalDir, "core-goal", ".lock"), async () => {
       const indexPath = join(goalDir, "core-goal", "index.json");
       const index = await readJson(indexPath);
@@ -387,12 +414,20 @@ export class StateStore extends EventEmitter {
   }
 
   async activateCoreGoalRevision(goalId, revision, expectedSha256, expectedGoalRevision) {
-    return DirectoryLock.with(join(this.goalDir(goalId), ".goal.lock"), async () => {
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), () => this.activateCoreGoalRevisionWithDesignLock(goalId, revision, expectedSha256, expectedGoalRevision));
+  }
+
+  async activateCoreGoalRevisionWithDesignLock(goalId, revision, expectedSha256, expectedGoalRevision) {
+    const result = await DirectoryLock.with(join(this.goalDir(goalId), ".goal.lock"), () => DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
       const goal = await this.readGoal(goalId, { internal: true });
       if (expectedGoalRevision !== undefined && goal.revision !== expectedGoalRevision) throw new PiWorkError("REVISION_CONFLICT", "Goal revision changed", { retryable: true });
       invariant(goal.state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal cannot activate a Core Goal");
+      await this.assertExclusiveGoalWorkspace(goalId);
       const coreGoal = await this.readCoreGoalRevision(goalId, revision);
       invariant(coreGoal.sha256 === expectedSha256, "REVISION_CONFLICT", "Core Goal hash does not match expectedSha256");
+      const queue = await this.readQueue();
+      const activeRun = await this.activeAgentRun();
+      invariant(!queue.jobs.some((job) => job.goalId === goalId && job.type === "GOAL_DESIGN" && job.state === "RUNNING") && !(goal.state === "DESIGNING" && activeRun?.goalId === goalId), "REVISION_CONFLICT", "Goal Design is still running; wait for this AI round to finish before starting research");
       const activatedAt = now();
       const permissionSnapshotId = ids.permission();
       await atomicJson(join(this.goalDir(goalId), "core-goal", "active.json"), {
@@ -436,8 +471,91 @@ export class StateStore extends EventEmitter {
       await atomicJson(join(this.goalDir(goalId), "state.json"), goal);
       await this.appendEvent("permission.snapshot_created", { permissionSnapshotId }, { goalId });
       await this.appendEvent("core_goal.activated", { revision, sha256: coreGoal.sha256, permissionSnapshotId }, { goalId });
-      await this.enqueueJob({ type: "SUPERVISOR_PLAN", goalId, priority: goal.priority, reason: "core-goal-activated" });
+      for (const job of queue.jobs) if (job.goalId === goalId && job.type === "GOAL_DESIGN" && job.state === "PENDING") { job.state = "CANCELED"; job.finishedAt = activatedAt; }
+      queue.revision += 1;
+      await atomicJson(this.paths.queue, queue);
       return { goalId, revision, sha256: coreGoal.sha256, permissionSnapshotId, activatedAt, supervisorPlanQueued: true };
+    }));
+    const goal = await this.readGoal(goalId);
+    await this.enqueueJob({ type: "SUPERVISOR_PLAN", goalId, priority: goal.priority, reason: "core-goal-activated" });
+    return result;
+  }
+
+  async loadGoalDesignDraft(goalId) {
+    const path = join(this.goalDir(goalId), "goal-design.json");
+    let draft = await readJson(path, null);
+    if (!draft) {
+      const goal = await this.readGoal(goalId, { internal: true });
+      const latest = [...await this.listCycles(goalId, { type: "GOAL_DESIGN" })].reverse().find((cycle) => cycle.decision?.markdown?.trim());
+      const revisions = await this.listCoreGoalRevisions(goalId);
+      const saved = revisions.items.length ? await this.readCoreGoalRevision(goalId, revisions.activeRevision ?? revisions.items.at(-1).revision) : null;
+      draft = { goalId, revision: 1, markdown: saved?.markdown ?? latest?.decision.markdown ?? initialCoreGoal(goal), source: saved?.source ?? (latest ? "SUPERVISOR_CANDIDATE" : "USER_CREATED"), updatedAt: now() };
+      await atomicJson(path, draft);
+    }
+    return draft;
+  }
+
+  async readGoalDesignDraft(goalId) {
+    await this.readGoal(goalId);
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), () => this.loadGoalDesignDraft(goalId));
+  }
+
+  async saveGoalDesignDraft(goalId, input, expectedRevision) {
+    object(input, "draft"); rejectUnknownKeys(input, ["markdown"], "draft");
+    const markdown = string(input.markdown, "draft.markdown", { trim: false, max: 262144 });
+    integer(expectedRevision, "If-Match draft revision", { min: 1 });
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), async () => {
+      invariant((await this.readGoal(goalId)).state === "DESIGNING", "REVISION_CONFLICT", "Only a DESIGNING Goal has an editable design draft");
+      const draft = await this.loadGoalDesignDraft(goalId);
+      invariant(draft.revision === expectedRevision, "REVISION_CONFLICT", "Core Goal draft changed; your local edits were preserved. Load the latest draft before merging.");
+      draft.revision += 1; draft.markdown = markdown; draft.source = "USER_EDITED"; draft.updatedAt = now();
+      await atomicJson(join(this.goalDir(goalId), "goal-design.json"), draft);
+      await this.appendEvent("goal_design.draft_updated", { revision: draft.revision, source: draft.source }, { goalId });
+      return draft;
+    });
+  }
+
+  async applyGoalDesignResponse(goalId, cycleId, response, expectedRevision) {
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), async () => {
+      const draft = await this.loadGoalDesignDraft(goalId);
+      const applied = response.markdown !== null && draft.revision === expectedRevision && (await this.readGoal(goalId)).state === "DESIGNING";
+      if (applied) {
+        draft.revision += 1; draft.markdown = response.markdown; draft.source = "SUPERVISOR_CANDIDATE"; draft.updatedAt = now();
+        await atomicJson(join(this.goalDir(goalId), "goal-design.json"), draft);
+      }
+      await this.updateCycle(goalId, cycleId, (cycle) => {
+        cycle.state = "DECIDED";
+        cycle.decision = { ...response, type: response.markdown === null ? "GOAL_DESIGN_REPLY" : "CORE_GOAL_CANDIDATE", draftApplied: applied, draftRevision: draft.revision, createdAt: now() };
+      });
+      await this.appendEvent("goal_design.reply_received", { cycleId, draftApplied: applied, draftRevision: draft.revision }, { goalId });
+      await this.appendEvent("supervisor.decision_committed", { cycleId, decision: response.markdown === null ? "GOAL_DESIGN_REPLY" : "CORE_GOAL_CANDIDATE" }, { goalId });
+      return draft;
+    });
+  }
+
+  async readGoalDesign(goalId) {
+    const [draft, cycles, messages, queue] = await Promise.all([this.readGoalDesignDraft(goalId), this.listCycles(goalId, { type: "GOAL_DESIGN" }), this.listMessages(goalId), this.readQueue()]);
+    const jobs = queue.jobs.filter((job) => job.goalId === goalId && job.type === "GOAL_DESIGN");
+    const latest = jobs.at(-1);
+    const failedCycle = [...cycles].reverse().find((cycle) => cycle.failure);
+    const status = jobs.some((job) => job.state === "RUNNING") ? "RUNNING" : jobs.some((job) => job.state === "PENDING") ? "QUEUED" : latest?.state === "FAILED" ? "FAILED" : "READY";
+    return { draft, cycles, messages, status, error: status === "FAILED" ? latest.details ?? { message: failedCycle?.failure.reason } : null, workspaceConflict: await this.goalWorkspaceConflict(goalId) };
+  }
+
+  async completeGoalDesign(goalId, expectedDraftRevision, expectedGoalRevision) {
+    integer(expectedDraftRevision, "expectedDraftRevision", { min: 1 });
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), async () => {
+      const goal = await this.readGoal(goalId);
+      invariant(goal.state === "DESIGNING", "REVISION_CONFLICT", "This Goal is not in Goal Design");
+      if (expectedGoalRevision !== undefined) invariant(goal.revision === expectedGoalRevision, "REVISION_CONFLICT", "Goal revision changed");
+      const draft = await this.loadGoalDesignDraft(goalId);
+      invariant(draft.revision === expectedDraftRevision, "REVISION_CONFLICT", "Core Goal draft changed; review the latest draft before starting research");
+      await this.assertExclusiveGoalWorkspace(goalId);
+      const queue = await this.readQueue();
+      const activeRun = await this.activeAgentRun();
+      invariant(!queue.jobs.some((job) => job.goalId === goalId && job.type === "GOAL_DESIGN" && job.state === "RUNNING") && activeRun?.goalId !== goalId, "REVISION_CONFLICT", "Goal Design is still running; wait for this AI round to finish before starting research");
+      const revision = await this.createCoreGoalRevision(goalId, { markdown: draft.markdown, source: draft.source === "SUPERVISOR_CANDIDATE" ? "USER_ACCEPTED_SUPERVISOR_CANDIDATE" : draft.source });
+      return this.activateCoreGoalRevisionWithDesignLock(goalId, revision.revision, revision.sha256, goal.revision);
     });
   }
 
@@ -514,7 +632,12 @@ export class StateStore extends EventEmitter {
   }
 
   async createMessage(goalId, input) {
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), () => this.createMessageWithDesignLock(goalId, input));
+  }
+
+  async createMessageWithDesignLock(goalId, input) {
     const goal = await this.readGoal(goalId, { internal: true });
+    invariant(goal.state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal is read-only; its history is preserved but it cannot receive new messages");
     object(input, "message");
     rejectUnknownKeys(input, ["type", "content", "targetWorkItemId"], "message");
     const type = enumeration(input.type, ["STEER_CURRENT", "GOAL_FEEDBACK", "CONTROL"], "message.type");
@@ -577,6 +700,11 @@ export class StateStore extends EventEmitter {
       current.state = target;
     });
     await this.appendEvent("goal.state_changed", { from: before.state, to: target, action, reason: reason ?? "" }, { goalId });
+    if (target === "ABANDONED") await DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
+      const queue = await this.readQueue();
+      for (const job of queue.jobs) if (job.goalId === goalId && job.state === "PENDING") { job.state = "CANCELED"; job.finishedAt = now(); }
+      queue.revision += 1; await atomicJson(this.paths.queue, queue);
+    });
     if (target === "ACTIVE") await this.enqueueJob({ type: "SUPERVISOR_PLAN", goalId, priority: goal.priority + 10, reason: `goal-${action}` });
     return publicGoal(goal);
   }
@@ -587,7 +715,7 @@ export class StateStore extends EventEmitter {
     const workItemId = input.workItemId ? assertId(input.workItemId, "job.workItemId") : null;
     return DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
       const queue = await readJson(this.paths.queue);
-      const duplicate = queue.jobs.find((job) => job.type === type && job.goalId === goalId && job.workItemId === workItemId && job.reason === input.reason && job.state === "PENDING");
+      const duplicate = queue.jobs.find((job) => job.type === type && job.goalId === goalId && job.workItemId === workItemId && (type === "GOAL_DESIGN" || job.reason === input.reason) && job.state === "PENDING");
       if (duplicate) return duplicate;
       const job = {
         id: ids.run(),
@@ -1081,7 +1209,7 @@ export class StateStore extends EventEmitter {
   async failCycle(goalId, cycleId, reason, details = {}) {
     await this.updateCycle(goalId, cycleId, (cycle) => {
       if (cycle.state === "DECIDED") return;
-      cycle.state = "FAILED_REVIEW";
+      cycle.state = cycle.type === "GOAL_DESIGN" ? "FAILED" : "FAILED_REVIEW";
       cycle.failure = { reason, details, at: now() };
     });
     await this.appendEvent("supervisor.decision_rejected", { cycleId, reason, details }, { goalId });

@@ -78,3 +78,58 @@ test("a successful Supervisor Cycle marks only its captured user messages proces
   await scheduler.runSupervisor({ type: "GOAL_DESIGN", goalId: goal.id, workItemId: null, reason: `message:${message.id}` });
   assert.equal((await store.listMessages(goal.id))[0].state, "PROCESSED");
 });
+
+test("design rounds include the current draft and feedback, preserve questions, and coalesce pending input", async (t) => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Chat", initialPrompt: "design a report", workspacePath: fx.workspace });
+  const first = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Must work offline" });
+  assert.equal((await store.readQueue()).jobs.filter((job) => job.state === "PENDING").length, 1);
+  let round = 0; let during;
+  const fakePi = {
+    async run(run) {
+      assert.match(run.prompt, /Current editable Core Goal draft/);
+      if (++round === 1) {
+        assert.match(run.prompt, /Must work offline/);
+        during = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Include a checksum" });
+        return { assistantText: JSON.stringify({ assistantMessage: "Added offline verification", markdown: `${CORE_GOAL}\nOffline verification required.` }) };
+      }
+      assert.match(run.prompt, /Offline verification required/);
+      assert.match(run.prompt, /Include a checksum/);
+      assert.match(run.prompt, /Added offline verification/);
+      return { assistantText: JSON.stringify({ assistantMessage: "Which checksum format?", markdown: null }) };
+    },
+  };
+  const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
+  const job = await store.takeNextJob();
+  await scheduler.runSupervisor(job); await store.finishJob(job.id, "COMPLETED");
+  const draft = await store.readGoalDesignDraft(goal.id);
+  const messages = await store.listMessages(goal.id);
+  assert.equal(messages.find((message) => message.id === first.id).state, "PROCESSED");
+  assert.equal(messages.find((message) => message.id === during.id).state, "PENDING");
+  const next = await store.takeNextJob();
+  await scheduler.runSupervisor(next); await store.finishJob(next.id, "COMPLETED");
+  assert.equal((await store.readGoalDesignDraft(goal.id)).markdown, draft.markdown);
+  assert.equal((await store.readGoalDesign(goal.id)).cycles.at(-1).decision.assistantMessage, "Which checksum format?");
+  assert.equal((await store.readGoal(goal.id)).state, "DESIGNING");
+});
+
+test("failed design reports a terminal cycle and retains pending feedback for retry", async (t) => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Failure", initialPrompt: "test", workspacePath: fx.workspace });
+  await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Keep this input" });
+  const scheduler = new Scheduler(fx.config, { store, pi: { async run() { throw new Error("mock provider unavailable"); } }, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
+  const job = await store.takeNextJob();
+  await assert.rejects(scheduler.runSupervisor(job), /mock provider unavailable/);
+  await store.finishJob(job.id, "FAILED", { message: "mock provider unavailable" });
+  const design = await store.readGoalDesign(goal.id);
+  assert.equal(design.status, "FAILED");
+  assert.equal(design.cycles[0].state, "FAILED");
+  assert.equal(design.messages[0].state, "PENDING");
+  assert.match(design.draft.markdown, /test/);
+  await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Retry" });
+  assert.equal((await store.readGoalDesign(goal.id)).status, "QUEUED");
+});

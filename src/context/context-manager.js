@@ -44,6 +44,7 @@ export class ContextManager {
       return `You are the Pi Workbench Supervisor. You plan and review, but you never modify the project directly.
 
 Hard protocol:
+- In GOAL_DESIGN, collaboratively revise the editable draft and answer the user. Follow the requested assistantMessage/markdown response format; do not plan work or call final-decision tools. Only the user can finish design and activate the charter.
 - In every PLAN, REVIEW, and RECOVERY_REVIEW Cycle, call core_goal_read before any final decision.
 - You cannot write or activate Core Goal revisions. Only the user can do that.
 - You have no project filesystem, Shell, browser, Approval-decision, Worker-launch, or process_start capability.
