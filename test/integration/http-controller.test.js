@@ -79,6 +79,10 @@ test("HTTP API authenticates, applies idempotency, ETags, controls, and static C
   const ui = await invoke(controller, "GET", "/");
   assert.equal(ui.statusCode, 200);
   assert.match(ui.getHeader("content-security-policy"), /script-src 'self'/);
+  assert.match(Buffer.concat(ui.chunks).toString("utf8"), /id="locale-button"/);
+  const languageModule = await invoke(controller, "GET", "/ui/i18n.js");
+  assert.equal(languageModule.statusCode, 200);
+  assert.match(languageModule.getHeader("content-type"), /text\/javascript/);
 });
 
 test("Goal Design API exposes editable drafts and explicit revision-checked completion", async (t) => {
@@ -99,6 +103,34 @@ test("Goal Design API exposes editable drafts and explicit revision-checked comp
   const complete = await invoke(controller, "POST", `/api/v1/goals/${goal.id}/design/complete`, { headers: { ...headers, "idempotency-key": "complete-ok", "if-match": '"1"' }, body: { expectedDraftRevision: 2 } });
   assert.equal(complete.statusCode, 200);
   assert.equal((await store.readGoal(goal.id)).state, "ACTIVE");
+});
+
+test("HTTP stop and resume require a current human answer and preserve the stop reason", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const controller = new HttpController(fx.config, { store, scheduler: { async abortGoal() { return true; } }, processManager: {}, agentTools: {}, contextManager: {} });
+  const goal = await store.createGoal({ title: "Human gate", initialPrompt: "test", workspacePath: fx.workspace });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: CORE_GOAL, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, cycle.id);
+  await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "ASK_HUMAN", humanRequest: "Can we proceed?", directionUpdate: null, goalStateMarkdown: null, workItemProposal: null });
+  const headers = { authorization: `Bearer ${await store.token()}` };
+  const stopped = await invoke(controller, "GET", `/api/v1/goals/${goal.id}`, { headers });
+  assert.equal(stopped.json().stopReason.message, "Can we proceed?");
+  const post = (key, path, body, revision) => invoke(controller, "POST", path, { headers: { ...headers, "idempotency-key": key, ...(revision ? { "if-match": `"${revision}"` } : {}) }, body });
+  const path = `/api/v1/goals/${goal.id}/control`;
+  assert.equal((await post("pause-waiting", path, { action: "pause" }, stopped.json().revision)).statusCode, 409);
+  const unanswered = await post("resume-unanswered", path, { action: "resume" }, stopped.json().revision);
+  assert.equal(unanswered.statusCode, 409);
+  assert.equal(unanswered.json().error.code, "HUMAN_ANSWER_REQUIRED");
+  const answer = await post("answer-current", `/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "Yes", replyToCycleId: cycle.id });
+  assert.equal(answer.statusCode, 202);
+  assert.equal(answer.json().replyToCycleId, cycle.id);
+  const resumed = await post("resume-answered", path, { action: "resume" }, stopped.json().revision);
+  assert.equal(resumed.statusCode, 200);
+  assert.equal(resumed.json().state, "ACTIVE");
+  assert.equal(resumed.json().stopReason, null);
 });
 
 test("SSE broadcast honors Goal and Work Item filters", async (t) => {

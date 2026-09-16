@@ -127,6 +127,7 @@ function publicGoal(goal) {
     supervisorSessionId: goal.supervisorSessionId,
     latestGoalStateRevision: goal.goalStateRevision || null,
     priority: goal.priority,
+    stopReason: goal.stopReason ?? null,
   };
 }
 
@@ -639,8 +640,14 @@ export class StateStore extends EventEmitter {
     const goal = await this.readGoal(goalId, { internal: true });
     invariant(goal.state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal is read-only; its history is preserved but it cannot receive new messages");
     object(input, "message");
-    rejectUnknownKeys(input, ["type", "content", "targetWorkItemId"], "message");
+    rejectUnknownKeys(input, ["type", "content", "targetWorkItemId", "replyToCycleId"], "message");
     const type = enumeration(input.type, ["STEER_CURRENT", "GOAL_FEEDBACK", "CONTROL"], "message.type");
+    const replyToCycleId = input.replyToCycleId === undefined ? null : assertId(input.replyToCycleId, "message.replyToCycleId");
+    if (replyToCycleId) {
+      const stopReason = await this.currentStopReason(goalId, goal);
+      invariant(type === "GOAL_FEEDBACK" && goal.state === "WAITING_HUMAN" && stopReason?.type === "ASK_HUMAN" && stopReason.cycleId === replyToCycleId,
+        "REVISION_CONFLICT", "This answer no longer matches the current question");
+    }
     let targetWorkItemId = optionalString(input.targetWorkItemId, "message.targetWorkItemId");
     if (type === "STEER_CURRENT") {
       targetWorkItemId ??= goal.currentWorkItemId;
@@ -657,6 +664,7 @@ export class StateStore extends EventEmitter {
       type,
       content: string(input.content, "message.content"),
       targetWorkItemId,
+      replyToCycleId,
       state: "PENDING",
       createdAt: now(),
     };
@@ -679,6 +687,13 @@ export class StateStore extends EventEmitter {
     return [...latest.values()].filter((message) => !state || message.state === state);
   }
 
+  async currentStopReason(goalId, goal) {
+    if (goal.stopReason) return goal.stopReason;
+    if (goal.state !== "WAITING_HUMAN") return null;
+    const cycle = (await this.listCycles(goalId)).filter((item) => item.decision && ["ASK_HUMAN", "PROPOSE_SATISFIED", "PROPOSE_ABANDON"].includes(item.decision.decision)).at(-1);
+    return cycle ? { type: cycle.decision.decision, message: cycle.decision.humanRequest ?? "", cycleId: cycle.id, at: cycle.decision.committedAt ?? cycle.updatedAt } : null;
+  }
+
   async markMessage(goalId, messageId, state) {
     const existing = (await this.listMessages(goalId)).find((message) => message.id === messageId);
     if (!existing) throw new PiWorkError("NOT_FOUND", "Message not found");
@@ -688,18 +703,42 @@ export class StateStore extends EventEmitter {
     return update;
   }
 
-  async controlGoal(goalId, action, reason, expectedRevision) {
+  async controlGoal(goalId, action, reason, expectedRevision, options = {}) {
     const targetByAction = { pause: "PAUSED", resume: "ACTIVE", abort: "NEEDS_REVIEW", abandon: "ABANDONED", reopen: "ACTIVE" };
     invariant(action in targetByAction, "VALIDATION_FAILED", "Unknown Goal control action");
+    if (action !== "resume") invariant(options.decision === undefined && options.reviewedRecoveryWorkItemId === undefined, "VALIDATION_FAILED", "Resume-only options cannot be used with another Goal action");
     const target = targetByAction[action];
-    const { goal, before } = await this.updateGoal(goalId, (current) => {
+    const { goal, before } = await this.updateGoal(goalId, async (current) => {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new PiWorkError("REVISION_CONFLICT", "Goal revision changed", { retryable: true });
       invariant(current.state !== target, "REVISION_CONFLICT", `Goal is already ${target}`);
       invariant(GOAL_TRANSITIONS[current.state].has(target), "REVISION_CONFLICT", `Cannot transition Goal from ${current.state} to ${target}`);
       if (target === "ACTIVE") invariant(current.coreGoal.activeRevision !== null, "CORE_GOAL_NOT_ACTIVE", "Cannot activate a Goal without a Core Goal");
+      if (action === "resume") {
+        await this.readActiveCoreGoal(goalId);
+        await this.assertExclusiveGoalWorkspace(goalId);
+        const run = await this.activeAgentRun();
+        invariant(run?.goalId !== goalId, "AGENT_SLOT_OCCUPIED", "The previous Agent Run is still stopping; wait until it exits before resuming");
+        const process = await this.processSlot();
+        invariant(process.job?.goalId !== goalId || process.job.state !== "NEEDS_REVIEW", "PROCESS_SLOT_NEEDS_REVIEW", "This Goal's Managed Process needs identity review before resuming");
+        const currentItem = current.currentWorkItemId ? await this.readWorkItem(current.currentWorkItemId) : null;
+        if (currentItem?.state === "NEEDS_REVIEW") {
+          invariant(options.reviewedRecoveryWorkItemId === currentItem.id, "RECOVERY_REVIEW_REQUIRED", `Review interrupted Work Item ${currentItem.id} and explicitly acknowledge it before resuming`, { details: { workItemId: currentItem.id } });
+        } else invariant(options.reviewedRecoveryWorkItemId === undefined, "VALIDATION_FAILED", "No interrupted Work Item requires recovery acknowledgement");
+        if (current.state === "WAITING_HUMAN") {
+          const stopReason = await this.currentStopReason(goalId, current);
+          if (stopReason?.type === "ASK_HUMAN") {
+            invariant(options.decision === undefined, "VALIDATION_FAILED", "Answer the current question instead of supplying a proposal decision");
+            const answered = (await this.listMessages(goalId)).some((message) => message.type === "GOAL_FEEDBACK" && (message.replyToCycleId === stopReason.cycleId || (!current.stopReason && message.createdAt >= stopReason.at)));
+            invariant(answered, "HUMAN_ANSWER_REQUIRED", "Answer this Goal's current question before resuming", { details: { cycleId: stopReason.cycleId } });
+          } else {
+            invariant(options.decision === "continue", "HUMAN_DECISION_REQUIRED", "Explicitly choose to continue after the Supervisor's completion or abandonment proposal");
+          }
+        } else invariant(options.decision === undefined, "VALIDATION_FAILED", "No human proposal decision is pending for this Goal");
+      }
       current.state = target;
+      current.stopReason = target === "PAUSED" ? { type: "PAUSED", message: reason || "", at: now() } : null;
     });
-    await this.appendEvent("goal.state_changed", { from: before.state, to: target, action, reason: reason ?? "" }, { goalId });
+    await this.appendEvent("goal.state_changed", { from: before.state, to: target, action, reason: reason ?? "", reviewedRecoveryWorkItemId: options.reviewedRecoveryWorkItemId ?? null }, { goalId });
     if (target === "ABANDONED") await DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
       const queue = await this.readQueue();
       for (const job of queue.jobs) if (job.goalId === goalId && job.state === "PENDING") { job.state = "CANCELED"; job.finishedAt = now(); }
@@ -746,7 +785,7 @@ export class StateStore extends EventEmitter {
       for (const job of queue.jobs.filter((item) => item.state === "PENDING")) {
         const goal = await this.readGoal(job.goalId, { internal: true }).catch(() => null);
         if (!goal) continue;
-        const allowed = job.type === "GOAL_DESIGN" ? goal.state === "DESIGNING" : goal.state === "ACTIVE" || job.type === "RECOVERY_REVIEW";
+        const allowed = job.type === "GOAL_DESIGN" ? goal.state === "DESIGNING" : goal.state === "ACTIVE";
         if (allowed) candidates.push({ job, goal });
       }
       candidates.sort((left, right) => right.job.priority - left.job.priority || left.job.readySince.localeCompare(right.job.readySince) || left.job.id.localeCompare(right.job.id));
@@ -1165,6 +1204,7 @@ export class StateStore extends EventEmitter {
 
       const previousGoalState = goal.state;
       goal.state = nextGoalState;
+      goal.stopReason = nextGoalState === "WAITING_HUMAN" ? { type: decision.decision, message: decision.humanRequest ?? "", cycleId, at: now() } : null;
       goal.autoCycleCount += 1;
       const cycleDate = now().slice(0, 10);
       if (goal.autoCycleDate === cycleDate) goal.autoCyclesToday = (goal.autoCyclesToday ?? 0) + 1;

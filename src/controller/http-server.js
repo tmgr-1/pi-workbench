@@ -259,9 +259,9 @@ export class HttpController {
     if ((params = route("/api/v1/goals/:goalId/cycles", url.pathname)) && method === "GET") return sendJson(response, 200, { items: await this.store.listCycles(params.goalId, { type: url.searchParams.get("type") ?? undefined }) });
     if ((params = route("/api/v1/goals/:goalId/control", url.pathname)) && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
-      rejectUnknownKeys(body, ["action", "reason"], "Goal control request");
+      rejectUnknownKeys(body, ["action", "reason", "decision", "reviewedRecoveryWorkItemId"], "Goal control request");
       const goal = await this.mutate(request, body, async () => {
-        const result = await this.store.controlGoal(params.goalId, body.action, body.reason, parseIfMatch(request));
+        const result = await this.store.controlGoal(params.goalId, body.action, body.reason, parseIfMatch(request), { decision: body.decision, reviewedRecoveryWorkItemId: body.reviewedRecoveryWorkItemId });
         if (["pause", "abort", "abandon"].includes(body.action)) await this.scheduler?.abortGoal(params.goalId).catch(() => false);
         return result;
       });

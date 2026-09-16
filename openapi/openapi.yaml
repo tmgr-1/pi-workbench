@@ -1021,6 +1021,14 @@ components:
         activeDirectionId: {type: [string, 'null']}
         activeWorkItemId: {type: [string, 'null']}
         pendingApprovalCount: {type: integer, minimum: 0}
+        stopReason:
+          type: [object, 'null']
+          description: Persisted reason for PAUSED or WAITING_HUMAN; null while running. Older Goals may have no saved reason.
+          properties:
+            type: {type: string, enum: [PAUSED, ASK_HUMAN, PROPOSE_SATISFIED, PROPOSE_ABANDON]}
+            message: {type: string}
+            cycleId: {type: string}
+            at: {$ref: '#/components/schemas/Timestamp'}
         revision: {$ref: '#/components/schemas/Revision'}
         createdAt: {$ref: '#/components/schemas/Timestamp'}
         updatedAt: {$ref: '#/components/schemas/Timestamp'}
@@ -1119,6 +1127,9 @@ components:
         type: {$ref: '#/components/schemas/MessageType'}
         content: {type: string, minLength: 1}
         targetWorkItemId: {type: [string, 'null']}
+        replyToCycleId:
+          type: string
+          description: Required to bind a GOAL_FEEDBACK answer to the current ASK_HUMAN cycle before resume.
     UserMessage:
       type: object
       required: [id, goalId, type, content, state, createdAt]
@@ -1128,6 +1139,7 @@ components:
         type: {$ref: '#/components/schemas/MessageType'}
         content: {type: string}
         targetWorkItemId: {type: [string, 'null']}
+        replyToCycleId: {type: [string, 'null']}
         state: {type: string, enum: [PENDING, DELIVERED, PROCESSED]}
         createdAt: {$ref: '#/components/schemas/Timestamp'}
     GoalControlRequest:
@@ -1137,6 +1149,13 @@ components:
       properties:
         action: {type: string, enum: [pause, resume, abort, abandon, reopen]}
         reason: {type: string}
+        decision:
+          type: string
+          enum: [continue]
+          description: Required when resuming after a completion/abandonment proposal.
+        reviewedRecoveryWorkItemId:
+          type: string
+          description: Current interrupted Work Item ID, supplied only after manual recovery review.
 
     SupervisorCycleType:
       type: string

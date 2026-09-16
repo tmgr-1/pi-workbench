@@ -33,7 +33,7 @@ const INVOCATIONS = Object.freeze({
   "goal core-save": { positionals: 3, flags: ["config", "file", "source"] },
   "goal core-activate": { positionals: 4, flags: ["config", "sha256"] },
   "goal pause": { positionals: 3, flags: ["config", "reason"] },
-  "goal resume": { positionals: 3, flags: ["config", "reason"] },
+  "goal resume": { positionals: 3, flags: ["config", "reason", "decision", "reviewed-work-item"] },
   "goal abort": { positionals: 3, flags: ["config", "reason"] },
   "goal abandon": { positionals: 3, flags: ["config", "reason"] },
   "goal reopen": { positionals: 3, flags: ["config", "reason"] },
@@ -186,7 +186,11 @@ async function handleGoal(args, flags, client, config) {
   if (["pause", "resume", "abort", "abandon", "reopen"].includes(action)) {
     const goalId = requireArgument(args[1], "<goal-id>", ["goal", action]);
     optionValue(flags, "reason", ["goal", action]);
-    return client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/control`, { action, reason: flags.reason ?? `CLI ${action}` });
+    if (action === "resume") {
+      optionValue(flags, "decision", ["goal", action]);
+      optionValue(flags, "reviewed-work-item", ["goal", action]);
+    }
+    return client.post(`/api/v1/goals/${encodeURIComponent(goalId)}/control`, { action, reason: flags.reason ?? `CLI ${action}`, ...(action === "resume" ? { decision: flags.decision, reviewedRecoveryWorkItemId: flags["reviewed-work-item"] } : {}) });
   }
   if (action === "core-save") {
     const goalId = requireArgument(args[1], "<goal-id>", ["goal", "core-save"]);

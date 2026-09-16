@@ -158,7 +158,7 @@ const topics = {
       ["core-save", "Create an immutable Core Goal revision from Markdown."],
       ["core-activate", "Activate a revision after verifying its SHA-256."],
       ["pause", "Pause the Goal and abort its current Agent Run."],
-      ["resume", "Resume a paused Goal."],
+      ["resume", "Resume a stopped Goal after checking its answer, recovery state, and Agent Run."],
       ["abort", "Abort the current Agent Run and require review."],
       ["abandon", "Close a Goal as abandoned."],
       ["reopen", "Reopen an eligible closed/review state."],
@@ -360,7 +360,7 @@ const topics = {
 
 const goalControls = {
   pause: ["pause an active Goal", "Move the Goal to PAUSED and abort its current Agent Run. A Managed Process is not stopped implicitly."],
-  resume: ["resume a paused Goal", "Move an eligible Goal back to ACTIVE and queue a new Plan cycle using preserved state."],
+  resume: ["resume a stopped Goal", "Resume PAUSED or WAITING_HUMAN only after checking the active Core Goal, workspace, previous Agent Run, and any required human answer or recovery review. A new Plan cycle is queued; interrupted model output is not replayed."],
   abort: ["abort the current Goal run", "Abort the current Agent Run and move the Goal to NEEDS_REVIEW. A Managed Process is not stopped implicitly."],
   abandon: ["permanently abandon a Goal", "Move the Goal to ABANDONED and abort its current Agent Run. This is NOT completion or pause and cannot be undone. Drafts, conversation, artifacts, and its workspace reservation are preserved."],
   reopen: ["reopen an eligible Goal", "Move a SATISFIED, DORMANT, or NEEDS_REVIEW Goal back to ACTIVE and queue planning."],
@@ -368,10 +368,10 @@ const goalControls = {
 
 for (const [action, [summary, description]] of Object.entries(goalControls)) {
   topics[`goal ${action}`] = topic(`pi-work goal ${action}`, summary, {
-    usage: [`pi-work goal ${action} <goal-id> [--reason TEXT] [--config FILE]`],
+    usage: [`pi-work goal ${action} <goal-id> [--reason TEXT]${action === "resume" ? " [--decision continue] [--reviewed-work-item ID]" : ""} [--config FILE]`],
     description: [description],
     arguments: [["<goal-id>", "Required Goal identifier."]],
-    options: [["--reason TEXT", `Optional audit reason; default is 'CLI ${action}'.`], CONFIG_OPTION],
+    options: [["--reason TEXT", `Optional audit reason; default is 'CLI ${action}'.`], ...(action === "resume" ? [["--decision continue", "Required to continue after an AI completion/abandonment proposal. For an AI question, first send an answer to the current question in the Web UI."], ["--reviewed-work-item ID", "Required if the interrupted Work Item is NEEDS_REVIEW; supply its ID only after inspecting the Work Item and recovery record."]] : []), CONFIG_OPTION],
     examples: [[`pi-work goal ${action} goal_... --reason \"Operator decision\"`, `${summary[0].toUpperCase()}${summary.slice(1)} with a durable reason.`]],
     notes: ["The current lifecycle state must allow this transition; invalid or duplicate transitions fail without rewriting the Goal."],
   });

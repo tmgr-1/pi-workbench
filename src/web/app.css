@@ -68,6 +68,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .button-row { justify-content: flex-start; margin: 18px 0; }
 .subsection { margin-top: 28px; }
 .design-box { border: 1px solid #3c4931; border-radius: 12px; padding: 18px; background: #141812; }
+.stop-panel { border: 1px solid #725e38; border-radius: 12px; padding: 18px; background: #211c13; }
+.stop-panel h2 { margin-bottom: 8px; }
+.stop-panel p { margin: 8px 0 0; overflow-wrap: anywhere; }
 .design-status { color: var(--lime); font-size: 13px; line-height: 1.6; }
 .error-text { color: var(--red); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .design-layout { display: grid; grid-template-columns: minmax(0,1fr); gap: 22px; margin-top: 16px; }
@@ -119,7 +122,10 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #6e8939; border-c
 .workspace-root code { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #141615; color: var(--lime); }
 #toast { position: fixed; inset: auto 24px 24px auto; margin: 0; max-width: 420px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: #232724; box-shadow: 0 14px 60px #000a; opacity: 0; transform: translateY(10px); pointer-events: none; transition: .2s; }
 #toast:popover-open, #toast.show { opacity: 1; transform: translateY(0); }
-#toast.error { color: var(--red); border-color: #663b39; }
+#toast.error { color: var(--red); border-color: #663b39; pointer-events: auto; }
+#toast details { margin-top: 7px; color: var(--ink); }
+#toast details pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
+#toast .dismiss { float: right; padding: 0 5px; margin-left: 8px; }
 @media (min-width: 861px) and (max-width: 1400px) {
   .goal-layout { grid-template-columns: 1fr; }
   .card-list { max-height: 280px; overflow: auto; }
@@ -133,7 +139,7 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #6e8939; border-c
 }
 @media (max-width: 560px) {
   .topbar { padding: 0 14px; }
-  .brand small, #token-button { display: none; }
+.brand small, #token-button { display: none; }
   main { padding: 28px 14px 50px; }
   .section-heading { align-items: start; flex-direction: column; }
   .nav-item span { display: none; }

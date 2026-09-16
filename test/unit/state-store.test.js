@@ -85,6 +85,65 @@ test("single Agent Run slot rejects a second owner", async (t) => {
   assert.equal(await store.activeAgentRun(), null);
 });
 
+test("a human question stops dispatch and requires an answer to that cycle before resume", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const { store, goal } = await activeGoal(fx);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, cycle.id);
+  await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "ASK_HUMAN", humanRequest: "May I expand the scope?", directionUpdate: null, goalStateMarkdown: null, workItemProposal: null });
+  const stopped = await store.readGoal(goal.id);
+  assert.equal(stopped.state, "WAITING_HUMAN");
+  assert.deepEqual(stopped.stopReason, { type: "ASK_HUMAN", message: "May I expand the scope?", cycleId: cycle.id, at: stopped.stopReason.at });
+  await assert.rejects(store.controlGoal(goal.id, "pause", "not allowed"), { code: "REVISION_CONFLICT" });
+  await store.enqueueJob({ type: "RECOVERY_REVIEW", goalId: goal.id, priority: 200, reason: "test-recovery" });
+  assert.equal(await store.takeNextJob(), null);
+  const pendingBefore = (await store.readQueue()).jobs.filter((job) => job.state === "PENDING").length;
+  await assert.rejects(store.controlGoal(goal.id, "resume", "test"), { code: "HUMAN_ANSWER_REQUIRED" });
+  assert.equal((await store.readQueue()).jobs.filter((job) => job.state === "PENDING").length, pendingBefore);
+  await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "An unrelated note" });
+  await assert.rejects(store.controlGoal(goal.id, "resume", "test"), { code: "HUMAN_ANSWER_REQUIRED" });
+  await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Yes, within the test workspace", replyToCycleId: cycle.id });
+  const permission = await store.createSupervisorPermission(goal.id);
+  const run = await store.acquireAgentRun({ role: "SUPERVISOR", goalId: goal.id, cycleId: null, sessionId: goal.supervisorSessionId, pid: process.pid, processStartTime: null, tokenHash: sha256("token"), permissionSnapshotId: permission.id });
+  await assert.rejects(store.controlGoal(goal.id, "resume", "test"), { code: "AGENT_SLOT_OCCUPIED" });
+  await store.releaseAgentRun(run.id);
+  const resumed = await store.controlGoal(goal.id, "resume", "test");
+  assert.equal(resumed.state, "ACTIVE");
+  assert.equal(resumed.stopReason, null);
+});
+
+test("pause reason survives reload; recovery acknowledgement is explicit and normal processes do not block resume", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const { store, goal } = await activeGoal(fx);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, cycle.id);
+  const direction = await store.stageDirection(goal.id, cycle.id, { intent: "Work that may be interrupted" });
+  const decision = await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  await store.updateWorkItem(decision.workItemId, (item) => { item.state = "NEEDS_REVIEW"; });
+  await store.controlGoal(goal.id, "pause", "check side effects");
+  assert.equal((await store.readGoal(goal.id)).stopReason.message, "check side effects");
+  await store.enqueueJob({ type: "RECOVERY_REVIEW", goalId: goal.id, workItemId: decision.workItemId, priority: 200, reason: "test-paused-recovery" });
+  assert.equal(await store.takeNextJob(), null);
+  const originalProcessSlot = store.processSlot.bind(store);
+  store.processSlot = async () => ({ occupied: true, job: { goalId: goal.id, state: "NEEDS_REVIEW" } });
+  await assert.rejects(store.controlGoal(goal.id, "resume", "test", undefined, { reviewedRecoveryWorkItemId: decision.workItemId }), { code: "PROCESS_SLOT_NEEDS_REVIEW" });
+  store.processSlot = async () => ({ occupied: true, job: { goalId: goal.id, state: "RUNNING" } });
+  await assert.rejects(store.controlGoal(goal.id, "resume", "test"), { code: "RECOVERY_REVIEW_REQUIRED" });
+  const resumed = await store.controlGoal(goal.id, "resume", "test", undefined, { reviewedRecoveryWorkItemId: decision.workItemId });
+  assert.equal(resumed.state, "ACTIVE");
+  store.processSlot = originalProcessSlot;
+});
+
+test("a completion proposal requires an explicit continue decision", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const { store, goal } = await activeGoal(fx);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, cycle.id);
+  await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "PROPOSE_SATISFIED", humanRequest: "The result looks complete", directionUpdate: null, goalStateMarkdown: null, workItemProposal: null });
+  await assert.rejects(store.controlGoal(goal.id, "resume", "test"), { code: "HUMAN_DECISION_REQUIRED" });
+  assert.equal((await store.controlGoal(goal.id, "resume", "test", undefined, { decision: "continue" })).state, "ACTIVE");
+});
+
 test("Work Item tool budget is an atomic hard counter", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const { store, goal } = await activeGoal(fx);

@@ -330,13 +330,17 @@ pi-work goal pause <goal-id> [--reason TEXT] [--config FILE]
 
 转为 `PAUSED`，并尝试终止该 Goal 的当前 Agent Run；不会隐式停止 Managed Process。
 
+`WAITING_HUMAN` 已经是停止状态，不能再叠加暂停。Web 对这两种停止原因只显示一个“恢复任务”按钮。
+
 #### `goal resume`
 
 ```bash
-pi-work goal resume <goal-id> [--reason TEXT] [--config FILE]
+pi-work goal resume <goal-id> [--reason TEXT] [--decision continue] [--reviewed-work-item ID] [--config FILE]
 ```
 
-把允许恢复的 Goal 转回 `ACTIVE`，保留已有 Goal State，并排队新 Plan。
+把允许恢复的 `PAUSED` 或 `WAITING_HUMAN` Goal 转回 `ACTIVE`，保留已有 Goal State，并排队**新一轮** Plan，而不是续写被打断的模型输出。后台先检查正式 Core Goal、工作区冲突、旧 Agent Run 是否退出、相关 Managed Process 是否需要身份复核，以及中断的 Work Item 是否需要人工检查。检查失败时状态和队列不变。
+
+如果 AI 提了问题，先在 Web 的“回答当前问题”输入框保存回答，再恢复；回答会绑定到本轮问题。若 AI 提议完成/放弃而你要继续研究，使用 `--decision continue` 明确表达决定。若当前 Work Item 中断且处于 `NEEDS_REVIEW`，先查看该 Work Item 和恢复记录，确认副作用后用 `--reviewed-work-item <当前 Work Item ID>` 表示已人工复核。正常运行的独立 Managed Process 本身不会阻止恢复。
 
 #### `goal abort`
 
@@ -551,6 +555,8 @@ pi-work open [--config FILE]
 ```bash
 pi-work open
 ```
+
+Web 页眉可在“中文”和“English”之间切换。切换只影响界面文字与日期格式，不翻译 Goal 内容、AI 回复、路径或诊断原文；语言偏好保存在浏览器本地，API Token 仍仅保存在当前标签页的 `sessionStorage`。未保存的 Goal Design 草稿和事件连接在切换时保留。
 
 ### 3.15 `pi-work uninstall`
 
