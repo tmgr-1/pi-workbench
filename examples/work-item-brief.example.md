@@ -7,7 +7,7 @@
 
 ## Purpose
 
-验证Pi context hook能否在关闭自动compaction后替换发给模型的消息视图，同时保留原始Session。
+验证Pi自动compaction与context hook同时启用时，压缩后的模型视图仍包含当前任务和项目状态，同时保留原始Session。
 
 ## Known context
 

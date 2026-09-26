@@ -294,7 +294,8 @@ export function validateConfig(config) {
   invariant(typeof config.service.tokenFile === "string" && isAbsolute(config.service.tokenFile), "VALIDATION_FAILED", "service.tokenFile must be absolute");
   invariant(typeof config.pi.executable === "string" && config.pi.executable.length > 0 && !/[\0\r\n]/.test(config.pi.executable), "VALIDATION_FAILED", "pi.executable is invalid");
   invariant(typeof config.pi.requiredVersion === "string" && /^\d+\.\d+\.\d+$/.test(config.pi.requiredVersion), "VALIDATION_FAILED", "pi.requiredVersion must be exact");
-  invariant(config.pi.runMode === "rpc" && config.pi.autoCompaction === false, "VALIDATION_FAILED", "Pi must use RPC with automatic compaction disabled");
+  invariant(config.pi.runMode === "rpc", "VALIDATION_FAILED", "Pi must use RPC");
+  boolean(config.pi.autoCompaction, "pi.autoCompaction");
   integer(config.pi.stopGraceMs, "pi.stopGraceMs", 100, 120000);
   invariant(config.pi.model === null || typeof config.pi.model === "string" && config.pi.model.length > 0, "VALIDATION_FAILED", "pi.model must be null or a non-empty string");
   invariant(config.pi.provider === null || typeof config.pi.provider === "string" && config.pi.provider.length > 0, "VALIDATION_FAILED", "pi.provider must be null or a non-empty string");

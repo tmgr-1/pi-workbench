@@ -879,6 +879,8 @@ Core Goal revision 只能由用户保存和激活。Supervisor 每次最多暂�
 
 Work Item Brief 是一次 Worker Run 的冻结边界，包含角色、scope、exclusions、退出条件、Context Ref、capability、预算和 Managed Process 许可。每个 Work Item 有独立 Pi Session；Worker 看不到 Core Goal 正文，也不能创建下一 Work Item。
 
+Supervisor 和 Worker 默认都启用 Pi 自动上下文压缩。同一个 Session 内的执行历史变长时，Pi 可将旧消息总结后继续运行；context hook 仍会在每次模型调用前注入当前任务、Goal State 和权限。新 Work Item 依旧使用新 Worker Session。Pi 的压缩阈值由其模型窗口及 Pi 设置控制，`context.reserveOutputTokens` 只用于 pi-work 自身的输入投影，不是模型最大输出参数。自动压缩会产生模型调用，摘要可能省略细节；核对证据时仍应使用原始 Session、Handoff 和 Context Ref。
+
 Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证与反证，并记录失败尝试、阻塞、Approval、Context/Artifact、外部副作用和待清理资源。
 
 ### 5.2 Context Ref

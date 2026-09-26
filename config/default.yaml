@@ -17,7 +17,7 @@ pi:
   executable: pi
   requiredVersion: "0.85.1"
   packageName: "@earendil-works/pi-coding-agent"
-  autoCompaction: false
+  autoCompaction: true
   runMode: rpc
   stopGraceMs: 10000
   model: null
@@ -58,7 +58,7 @@ worker:
   checkpointAfterToolCalls: 10
 
 context:
-  disablePiAutomaticCompaction: true
+  disablePiAutomaticCompaction: false
   hardInputBudgetTokens: 1000000
   reserveOutputTokens: 128000
   objectizeToolOutputAfterBytes: 65536

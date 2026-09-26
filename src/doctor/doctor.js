@@ -53,7 +53,7 @@ export async function runDoctor(config, options = {}) {
     }));
     checks.push(await check("pi-rpc-extension", async () => {
       const report = await pi.probe();
-      const required = ["rpc", "contextHook", "disableAutoCompaction", "steer", "followUp", "abort", "sessionResume", "toolOverride", "roleToolProfiles"];
+      const required = ["rpc", "contextHook", "autoCompaction", "disableAutoCompaction", "steer", "followUp", "abort", "sessionResume", "toolOverride", "roleToolProfiles"];
       const missing = required.filter((name) => !report.capabilities[name]);
       if (missing.length) throw new Error(`Missing Pi capabilities: ${missing.join(", ")}`);
       return report;

@@ -32,6 +32,16 @@ test("Worker token limit is optional while the context budget defaults to one mi
   assert.throws(() => validateConfig(limited), { code: "VALIDATION_FAILED" });
 });
 
+test("Pi automatic compaction defaults on and accepts an explicit opt-out", async () => {
+  const config = await loadConfig();
+  assert.equal(config.pi.autoCompaction, true);
+  assert.equal(config.context.disablePiAutomaticCompaction, false);
+  config.pi.autoCompaction = false;
+  assert.equal(validateConfig(config).pi.autoCompaction, false);
+  config.pi.autoCompaction = "true";
+  assert.throws(() => validateConfig(config), /pi\.autoCompaction must be boolean/);
+});
+
 test("PI_WORK_DATA_DIR relocates the isolated browser profile in an installed default config", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const dataDir = join(fx.root, "relocated-data");

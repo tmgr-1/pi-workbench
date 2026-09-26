@@ -103,7 +103,7 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
 4. 若有旧版，确认并复用共享卸载流程；之后记录 Pi profile 和 settings 的安装前状态；
 5. 在指定 prefix 中安装 npm 包；
 6. 使用 Pi 官方 `pi install` 安装本地 Package；
-7. 只在配置不存在时写入默认配置；
+7. 配置不存在时写入默认配置；已有配置仅迁移已知的旧默认值，保留其他设置；
 8. 初始化带 ownership marker 的私有目录与 `0600` token；
 9. 执行完整 `pi-work doctor`；
 10. 失败时对已执行步骤做有界回滚。
@@ -122,14 +122,20 @@ export PATH="${HOME}/.local/bin:${PATH}"
 pi:
   executable: /home/alice/.nvm/versions/node/v24.19.0/bin/pi
   requiredVersion: "0.85.1"
+  autoCompaction: true
   provider: null
   model: null
+
+context:
+  disablePiAutomaticCompaction: false
 
 paths:
   workspaceRoot: ~/pi-workspaces
 ```
 
 `provider` 和 `model` 可保留为 `null`，此时 Pi 使用自身已配置的默认值。若明确填写，应使用当前 Pi 安装可识别的值。
+
+Supervisor 和 Worker 默认都开启 Pi 自动上下文压缩，现有 context hook 继续注入任务和项目状态。重装会将旧版的 `autoCompaction: false` / `disablePiAutomaticCompaction: true` 组合迁移为上述值；若旧配置只写了其中一个旧开关，也会迁移。需要主动关闭时，将 `pi.autoCompaction` 设为 `false`，并保持 `context.disablePiAutomaticCompaction: false`；这个组合在重装时会保留。修改配置后重启 Controller 生效。
 
 若普通 Pi 也没有可用默认模型，Goal Design 会明确显示失败原因并保留草稿/反馈；配置好 Pi 模型和凭据后点击“重试 AI 设计”，不必重建 Goal。
 

@@ -47,6 +47,7 @@ export class PiAdapter {
       capabilities: {
         packageInstall: false,
         contextHook: false,
+        autoCompaction: false,
         disableAutoCompaction: false,
         rpc: false,
         steer: false,
@@ -72,6 +73,9 @@ export class PiAdapter {
       await rpc.command("set_auto_compaction", { enabled: false });
       const after = await rpc.command("get_state");
       report.capabilities.disableAutoCompaction = after.autoCompactionEnabled === false;
+      await rpc.command("set_auto_compaction", { enabled: true });
+      const enabled = await rpc.command("get_state");
+      report.capabilities.autoCompaction = enabled.autoCompactionEnabled === true;
       await rpc.command("set_steering_mode", { mode: "one-at-a-time" });
       await rpc.command("set_follow_up_mode", { mode: "one-at-a-time" });
       report.capabilities.steer = true;
@@ -137,7 +141,13 @@ export class PiAdapter {
       }
     };
     const onMessage = (message) => {
-      if (message.type === "message_end" && message.message?.role === "assistant" && message.message.stopReason === "error") providerError = message.message.errorMessage || "Pi provider failed to generate a response";
+      if (message.type === "message_end" && message.message?.role === "assistant") {
+        const { stopReason, errorMessage } = message.message;
+        if (stopReason === "error") providerError = errorMessage || "Pi provider failed to generate a response";
+        // Pi may compact and retry after an error. A successful response clears
+        // that attempt's error; aborted or truncated retries do not.
+        else if (stopReason === "stop" || stopReason === "toolUse") providerError = null;
+      }
       if (!run.budget) return;
       if (message.type === "turn_start") {
         turns += 1;
@@ -160,7 +170,7 @@ export class PiAdapter {
       await run.onSpawn?.({ pid: client.child.pid, processStartTime: identity?.startTimeTicks ?? null, client });
       const initialState = await client.command("get_state");
       invariant(initialState?.model, "VALIDATION_FAILED", "Pi has no default model. Select a model in ordinary Pi, or configure pi.provider and pi.model in the workbench config, then retry Goal Design");
-      await client.command("set_auto_compaction", { enabled: false });
+      await client.command("set_auto_compaction", { enabled: this.config.pi.autoCompaction && !this.config.context.disablePiAutomaticCompaction });
       await client.command("set_steering_mode", { mode: "one-at-a-time" });
       await client.command("set_follow_up_mode", { mode: "one-at-a-time" });
       const settled = client.waitForEvent("agent_settled", run.timeoutMs);
