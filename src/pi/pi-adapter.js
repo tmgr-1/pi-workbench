@@ -145,13 +145,13 @@ export class PiAdapter {
       }
       if (message.type === "message_update" && Number.isFinite(message.usage?.totalTokens)) {
         currentTokens = message.usage.totalTokens;
-        if (completedTokens + currentTokens > run.budget.tokenLimit) exhaust(`Agent Run reached its ${run.budget.tokenLimit} token limit`);
+        if (run.budget.tokenLimit !== null && completedTokens + currentTokens > run.budget.tokenLimit) exhaust(`Agent Run reached its ${run.budget.tokenLimit} token limit`);
       }
       if (message.type === "message_end" && message.message?.role === "assistant") {
         const total = message.message.usage?.totalTokens ?? message.message.usage?.total ?? currentTokens;
         if (Number.isFinite(total)) completedTokens += total;
         currentTokens = 0;
-        if (completedTokens > run.budget.tokenLimit) exhaust(`Agent Run reached its ${run.budget.tokenLimit} token limit`);
+        if (run.budget.tokenLimit !== null && completedTokens > run.budget.tokenLimit) exhaust(`Agent Run reached its ${run.budget.tokenLimit} token limit`);
       }
     };
     client.on("message", onMessage);

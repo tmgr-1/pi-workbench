@@ -1007,7 +1007,9 @@ export class StateStore extends EventEmitter {
     const permissionSnapshotId = ids.permission();
     const permission = this.buildPermissionSnapshot(goal, permissionSnapshotId, brief, await this.approvedGrants(goalId));
     const budget = {
-      tokenLimit: Math.min(brief.budgetHint.tokenLimit ?? this.config.worker.defaultBudget.tokenLimit, this.config.worker.defaultBudget.tokenLimit),
+      tokenLimit: this.config.worker.defaultBudget.tokenLimit === null
+        ? brief.budgetHint.tokenLimit ?? null
+        : Math.min(brief.budgetHint.tokenLimit ?? this.config.worker.defaultBudget.tokenLimit, this.config.worker.defaultBudget.tokenLimit),
       timeLimitSeconds: Math.min(brief.budgetHint.timeLimitSeconds ?? this.config.worker.defaultBudget.timeLimitSeconds, this.config.worker.defaultBudget.timeLimitSeconds),
       maxTurns: Math.min(brief.budgetHint.maxTurns ?? this.config.worker.defaultBudget.maxTurns, this.config.worker.defaultBudget.maxTurns),
       maxToolCalls: Math.min(brief.budgetHint.maxToolCalls ?? this.config.worker.defaultBudget.maxToolCalls, this.config.worker.defaultBudget.maxToolCalls),

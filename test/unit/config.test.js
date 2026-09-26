@@ -21,6 +21,17 @@ test("deepMerge retains defaults and config redaction hides token path", () => {
   assert.equal(redactConfig({ service: { tokenFile: "/secret" } }).service.tokenFile, "<redacted-path>");
 });
 
+test("Worker token limit is optional while the context budget defaults to one million", async () => {
+  const config = await loadConfig();
+  assert.equal(config.worker.defaultBudget.tokenLimit, null);
+  assert.equal(config.context.hardInputBudgetTokens, 1_000_000);
+  const limited = structuredClone(config);
+  limited.worker.defaultBudget.tokenLimit = 50_000;
+  assert.equal(validateConfig(limited).worker.defaultBudget.tokenLimit, 50_000);
+  limited.worker.defaultBudget.tokenLimit = 0;
+  assert.throws(() => validateConfig(limited), { code: "VALIDATION_FAILED" });
+});
+
 test("PI_WORK_DATA_DIR relocates the isolated browser profile in an installed default config", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const dataDir = join(fx.root, "relocated-data");

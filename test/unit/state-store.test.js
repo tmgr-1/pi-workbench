@@ -157,6 +157,33 @@ test("Work Item tool budget is an atomic hard counter", async (t) => {
   await assert.rejects(store.consumeToolBudget(decision.workItemId, runId, "bash"), { code: "BUDGET_EXHAUSTED" });
 });
 
+test("Work Item inherits no token cap by default and can opt into a finite cap", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const { store, goal } = await activeGoal(fx);
+  const cycle = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, cycle.id);
+  const direction = await store.stageDirection(goal.id, cycle.id, { intent: "uncapped work" });
+  const decision = await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  assert.equal((await store.readWorkItem(decision.workItemId)).budget.tokenLimit, null);
+
+  const hinted = await fixture(); t.after(() => hinted.cleanup());
+  const hintedGoal = await activeGoal(hinted);
+  const hintedCycle = await hintedGoal.store.createCycle(hintedGoal.goal.id, "PLAN", []);
+  await hintedGoal.store.markCoreGoalRead(hintedGoal.goal.id, hintedCycle.id);
+  const hintedDirection = await hintedGoal.store.stageDirection(hintedGoal.goal.id, hintedCycle.id, { intent: "hinted work" });
+  const hintedDecision = await hintedGoal.store.commitSupervisorDecision(hintedGoal.goal.id, hintedCycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(hintedDirection.id, { budgetHint: { tokenLimit: 12_000 } }), humanRequest: null });
+  assert.equal((await hintedGoal.store.readWorkItem(hintedDecision.workItemId)).budget.tokenLimit, 12_000);
+
+  const next = await fixture(); t.after(() => next.cleanup());
+  next.config.worker.defaultBudget.tokenLimit = 20_000;
+  const limited = await activeGoal(next);
+  const limitedCycle = await limited.store.createCycle(limited.goal.id, "PLAN", []);
+  await limited.store.markCoreGoalRead(limited.goal.id, limitedCycle.id);
+  const limitedDirection = await limited.store.stageDirection(limited.goal.id, limitedCycle.id, { intent: "limited work" });
+  const limitedDecision = await limited.store.commitSupervisorDecision(limited.goal.id, limitedCycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(limitedDirection.id, { budgetHint: { tokenLimit: 30_000 } }), humanRequest: null });
+  assert.equal((await limited.store.readWorkItem(limitedDecision.workItemId)).budget.tokenLimit, 20_000);
+});
+
 test("scheduler queue prevents one Goal from monopolizing consecutive non-review Runs", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   fx.config.scheduler.maxConsecutiveGoalRuns = 1;

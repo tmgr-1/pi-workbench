@@ -9,6 +9,15 @@ test("turn grouping never splits a user-led protocol turn", () => {
   assert.deepEqual(groupTurns(messages).map((group) => group.length), [3, 1]);
 });
 
+test("default context budget retains a turn larger than the former 170000-token budget", async () => {
+  const manager = new ContextManager({ context: { hardInputBudgetTokens: 1_000_000, reserveOutputTokens: 16_000, objectizeToolOutputAfterBytes: 65_536 } }, {});
+  manager.residentContext = async () => "resident";
+  const messages = [{ role: "user", content: "x".repeat(720_000) }, { role: "user", content: "latest" }];
+  const projected = await manager.project(messages, { runId: "run_00000000000000ABCD" });
+  assert.equal(projected.length, 3);
+  assert.equal(projected[1].content, messages[0].content);
+});
+
 test("Worker resident context excludes Core Goal body and objectizes large tool output", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   fx.config.context.objectizeToolOutputAfterBytes = 64;

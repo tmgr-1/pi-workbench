@@ -50,7 +50,7 @@ direction:
 worker:
   defaultRole: RESEARCHER
   defaultBudget:
-    tokenLimit: 50000
+    tokenLimit: null
     timeLimitSeconds: 1800
     maxTurns: 15
     maxToolCalls: 100
@@ -59,7 +59,7 @@ worker:
 
 context:
   disablePiAutomaticCompaction: true
-  hardInputBudgetTokens: 170000
+  hardInputBudgetTokens: 1000000
   reserveOutputTokens: 16000
   objectizeToolOutputAfterBytes: 65536
   contextOpenMaxBytes: 131072

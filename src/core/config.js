@@ -303,7 +303,8 @@ export function validateConfig(config) {
   for (const path of config.pi.extraExtensions) invariant(typeof path === "string" && isAbsolute(path), "VALIDATION_FAILED", "Every pi.extraExtensions entry must be an absolute path");
   integer(config.direction.maxFailures, "direction.maxFailures", 1, 100);
   invariant(["RESEARCHER", "IMPLEMENTER", "VERIFIER", "INTEGRATOR", "MAINTAINER"].includes(config.worker.defaultRole), "VALIDATION_FAILED", "worker.defaultRole is invalid");
-  for (const key of ["tokenLimit", "timeLimitSeconds", "maxTurns", "maxToolCalls"]) integer(config.worker.defaultBudget[key], `worker.defaultBudget.${key}`, 1);
+  if (config.worker.defaultBudget.tokenLimit !== null) integer(config.worker.defaultBudget.tokenLimit, "worker.defaultBudget.tokenLimit", 1);
+  for (const key of ["timeLimitSeconds", "maxTurns", "maxToolCalls"]) integer(config.worker.defaultBudget[key], `worker.defaultBudget.${key}`, 1);
   boolean(config.worker.requireHandoff, "worker.requireHandoff");
   integer(config.worker.checkpointAfterToolCalls, "worker.checkpointAfterToolCalls", 1);
   boolean(config.context.disablePiAutomaticCompaction, "context.disablePiAutomaticCompaction");

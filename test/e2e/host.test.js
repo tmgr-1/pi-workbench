@@ -358,11 +358,14 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     await assert.rejects(execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--replace", "--skip-checks"], { cwd: projectRoot, env: environment, timeout: 30000 }), (error) => { assert.match(error.stderr, /Managed Process is active/); return true; });
     assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "unapproved replacement stopped the service");
     assert.equal((await fetch(`http://127.0.0.1:${otherPort}/api/v1/health`)).status, 200, "unapproved replacement stopped another instance");
+    const legacyConfigText = configText.replace("tokenLimit: null", "tokenLimit: 50000").replace("hardInputBudgetTokens: 1000000", "hardInputBudgetTokens: 170000");
+    assert.notEqual(legacyConfigText, configText);
+    await writeFile(configPath, legacyConfigText, { mode: 0o600 });
     const reinstall = await execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--replace", "--stop-process", "--skip-checks"], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
     assert.match(reinstall.stdout, /Safely stopped 2 Pi Workbench service/);
     service = null; otherService = null;
     assert.equal((await readFile(tokenFile, "utf8")).trim(), token, "replacement rotated the user's token");
-    assert.equal(await readFile(configPath, "utf8"), configText, "replacement overwrote configuration");
+    assert.equal(await readFile(configPath, "utf8"), configText, "replacement did not migrate only the legacy defaults");
     assert.equal(await readFile(join(workspace, "mock-result.txt"), "utf8"), "Pi Workbench deterministic Worker completed.\n");
     const preservedGoal = await new StateStore(await loadConfig({ path: configPath, environment })).readGoal(goal.id);
     assert.ok(["ACTIVE", "NEEDS_REVIEW"].includes(preservedGoal.state), "safe stop may require review but must not lose the Goal");

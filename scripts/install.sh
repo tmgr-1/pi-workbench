@@ -12,6 +12,7 @@ RUN_CHECKS=1
 TEMP_DIRECTORY=""
 PACKAGE_INSTALLED=0
 PI_PACKAGE_ATTEMPTED=0
+CONFIG_BACKUP=""
 REPLACE=0
 STOP_SERVICE=0
 STOP_PROCESS=0
@@ -172,9 +173,9 @@ fi
 
 cleanup() {
   local exit_code=$?
-  if [[ -n "$TEMP_DIRECTORY" && -d "$TEMP_DIRECTORY" ]]; then rm -rf -- "$TEMP_DIRECTORY"; fi
   if ((exit_code != 0)); then
     printf '%s\n' "Installation failed; attempting scoped rollback" >&2
+    if [[ -n "$CONFIG_BACKUP" && -f "$CONFIG_BACKUP" ]]; then cp -p -- "$CONFIG_BACKUP" "$CONFIG_PATH" || printf 'Could not restore configuration backup: %s\n' "$CONFIG_BACKUP" >&2; fi
     if ((PI_PACKAGE_ATTEMPTED)); then
       PI_CODING_AGENT_DIR="$PI_AGENT_DIRECTORY" "$PI_EXECUTABLE" remove "$PACKAGE_ROOT" >/dev/null 2>&1 || true
       if [[ "$(<"$RECEIPT_DIRECTORY/settings-before-existed.txt")" == "yes" ]]; then
@@ -187,6 +188,7 @@ cleanup() {
     fi
     if ((PACKAGE_INSTALLED)); then node "$SCRIPT_DIR/remove-package.mjs" "$INSTALL_PREFIX" >/dev/null 2>&1 || true; fi
   fi
+  if [[ -n "$TEMP_DIRECTORY" && -d "$TEMP_DIRECTORY" ]]; then rm -rf -- "$TEMP_DIRECTORY"; fi
   rmdir -- "$INSTALL_BARRIER" 2>/dev/null || true
   exit "$exit_code"
 }
@@ -211,6 +213,10 @@ if [[ ! -e "$CONFIG_PATH" ]]; then
   cp -- "$PACKAGE_ROOT/config/default.yaml" "$CONFIG_PATH"
   node -e 'const fs=require("node:fs");const p=process.argv[1],v=JSON.stringify(process.argv[2]);fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/^  executable: pi$/m,`  executable: ${v}`));' "$CONFIG_PATH" "$PI_EXECUTABLE"
   chmod 600 -- "$CONFIG_PATH"
+else
+  CONFIG_BACKUP="$TEMP_DIRECTORY/config-before-migration.yaml"
+  cp -p -- "$CONFIG_PATH" "$CONFIG_BACKUP"
+  node "$SCRIPT_DIR/migrate-token-defaults.mjs" "$CONFIG_PATH"
 fi
 PI_WORK_INSTALL_CONTROL=1 PI_WORK_CONFIG="$CONFIG_PATH" PI_WORK_PI_EXECUTABLE="$PI_EXECUTABLE" "$INSTALL_PREFIX/bin/pi-work" init
 PI_WORK_INSTALL_CONTROL=1 PI_WORK_CONFIG="$CONFIG_PATH" PI_WORK_PI_EXECUTABLE="$PI_EXECUTABLE" "$INSTALL_PREFIX/bin/pi-work" doctor
