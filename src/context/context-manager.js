@@ -102,7 +102,7 @@ Hard protocol:
       const item = await this.store.readWorkItem(context.workItemId);
       lines.push(`Work Item: ${item.id}; Direction: ${item.directionId}; role=${item.role}`);
       lines.push("\nBrief (authoritative for this Run):\n", JSON.stringify(item.brief, null, 2));
-      if (goalState) lines.push(`\nTask-related Goal State summary (revision ${goalState.revision}):\n${goalState.markdown.slice(0, 16000)}`);
+      if (goalState) lines.push(`\nSupervisor-maintained Goal State (revision ${goalState.revision}):\n${goalState.markdown}`);
       lines.push(`\nPermission snapshot: ${item.permissionSnapshotId}; workspace=${context.permission.workspace}; writable=${context.permission.writableRoots.join(", ") || "none"}; network=${context.permission.network.mode}; managedProcessStart=${context.permission.allowManagedProcessStart}`);
       const steers = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED" && message.type === "STEER_CURRENT" && message.targetWorkItemId === item.id);
       if (steers.length) lines.push("\nUser steering for this Work Item:", ...steers.map((message) => `- ${message.id} [${message.state}]: ${message.content}`));

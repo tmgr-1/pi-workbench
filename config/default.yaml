@@ -60,7 +60,7 @@ worker:
 context:
   disablePiAutomaticCompaction: true
   hardInputBudgetTokens: 1000000
-  reserveOutputTokens: 16000
+  reserveOutputTokens: 128000
   objectizeToolOutputAfterBytes: 65536
   contextOpenMaxBytes: 131072
   contextOpenChunkMaxBytes: 65536

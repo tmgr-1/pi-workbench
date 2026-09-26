@@ -11,23 +11,24 @@ const migration = new URL("../../scripts/migrate-token-defaults.mjs", import.met
 const environment = { ...process.env };
 delete environment.NODE_TEST_CONTEXT;
 
-test("reinstallation migrates only the two legacy defaults and preserves other config", async (t) => {
+test("reinstallation migrates legacy token and context defaults while preserving other config", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const configPath = join(fx.root, "legacy.yaml");
   const original = "pi:\n  autoCompaction: false\nworker:\n  defaultBudget:\n    tokenLimit: 50000 # old default\n    maxTurns: 23\ncontext:\n  hardInputBudgetTokens: 170000\n  reserveOutputTokens: 16000\n";
   await writeFile(configPath, original);
   await chmod(configPath, 0o600);
   await execFileAsync(process.execPath, [migration, configPath], { env: environment });
-  assert.equal(await readFile(configPath, "utf8"), original.replace("tokenLimit: 50000", "tokenLimit: null").replace("hardInputBudgetTokens: 170000", "hardInputBudgetTokens: 1000000"));
+  const migrated = original.replace("tokenLimit: 50000", "tokenLimit: null").replace("hardInputBudgetTokens: 170000", "hardInputBudgetTokens: 1000000").replace("reserveOutputTokens: 16000", "reserveOutputTokens: 128000");
+  assert.equal(await readFile(configPath, "utf8"), migrated);
   assert.equal((await stat(configPath)).mode & 0o777, 0o600);
   await execFileAsync(process.execPath, [migration, configPath], { env: environment });
-  assert.equal(await readFile(configPath, "utf8"), original.replace("tokenLimit: 50000", "tokenLimit: null").replace("hardInputBudgetTokens: 170000", "hardInputBudgetTokens: 1000000"));
+  assert.equal(await readFile(configPath, "utf8"), migrated);
 });
 
 test("reinstallation preserves explicit non-default token and context limits", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const configPath = join(fx.root, "custom.yaml");
-  const original = "worker:\n  defaultBudget:\n    tokenLimit: 75000\ncontext:\n  hardInputBudgetTokens: 250000\n";
+  const original = "worker:\n  defaultBudget:\n    tokenLimit: 75000\ncontext:\n  hardInputBudgetTokens: 250000\n  reserveOutputTokens: 12000\n";
   await writeFile(configPath, original);
   await execFileAsync(process.execPath, [migration, configPath], { env: environment });
   assert.equal(await readFile(configPath, "utf8"), original);

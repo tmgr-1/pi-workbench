@@ -10,6 +10,7 @@ const config = parseSafeYaml(source);
 const legacyDefaults = new Map();
 if (config.worker?.defaultBudget?.tokenLimit === 50000) legacyDefaults.set("worker.defaultBudget.tokenLimit", ["50000", "null"]);
 if (config.context?.hardInputBudgetTokens === 170000) legacyDefaults.set("context.hardInputBudgetTokens", ["170000", "1000000"]);
+if (config.context?.reserveOutputTokens === 16000) legacyDefaults.set("context.reserveOutputTokens", ["16000", "128000"]);
 
 if (legacyDefaults.size > 0) {
   const stack = [];

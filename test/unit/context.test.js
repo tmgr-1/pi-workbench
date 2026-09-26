@@ -10,7 +10,7 @@ test("turn grouping never splits a user-led protocol turn", () => {
 });
 
 test("default context budget retains a turn larger than the former 170000-token budget", async () => {
-  const manager = new ContextManager({ context: { hardInputBudgetTokens: 1_000_000, reserveOutputTokens: 16_000, objectizeToolOutputAfterBytes: 65_536 } }, {});
+  const manager = new ContextManager({ context: { hardInputBudgetTokens: 1_000_000, reserveOutputTokens: 128_000, objectizeToolOutputAfterBytes: 65_536 } }, {});
   manager.residentContext = async () => "resident";
   const messages = [{ role: "user", content: "x".repeat(720_000) }, { role: "user", content: "latest" }];
   const projected = await manager.project(messages, { runId: "run_00000000000000ABCD" });
@@ -37,6 +37,24 @@ test("Worker resident context excludes Core Goal body and objectizes large tool 
   const projected = await manager.project([{ role: "toolResult", toolName: "bash", content: [{ type: "text", text: "x".repeat(200) }] }], context);
   assert.match(JSON.stringify(projected), /上下文已卸载 ctx_/);
   assert.equal((await store.listContexts(goal.id)).length, 1);
+});
+
+test("Worker receives the complete Supervisor-maintained Goal State without a character cutoff", async (t) => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Long state", initialPrompt: "test", workspacePath: fx.workspace });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: CORE_GOAL, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  const original = await store.readGoalState(goal.id);
+  await store.writeGoalState(goal.id, `# Goal State\n\n${"x".repeat(16_100)}\n\nIMPORTANT_TAIL_FACT`, original.revision);
+  const cycle = await store.createCycle(goal.id, "PLAN", []); await store.markCoreGoalRead(goal.id, cycle.id);
+  const direction = await store.stageDirection(goal.id, cycle.id, { intent: "context" });
+  const decision = await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  const item = await store.readWorkItem(decision.workItemId);
+  const permission = await store.readPermissionSnapshot(goal.id, item.permissionSnapshotId);
+  const manager = new ContextManager(fx.config, store);
+  const resident = await manager.residentContext({ role: "WORKER", goalId: goal.id, workItemId: item.id, sessionId: item.sessionId, runId: "run_00000000000000ABCD", permission });
+  assert.match(resident, /IMPORTANT_TAIL_FACT/);
 });
 
 test("pinned Context Refs are projected with provenance and can be released", async (t) => {

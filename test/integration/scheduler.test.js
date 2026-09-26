@@ -34,12 +34,15 @@ test("Scheduler runs Plan, Worker, and paired Review through the one Agent slot"
           const direction = await store.stageDirection(active.goalId, cycle.id, { intent: "Produce the bounded result", expectedCodeChanges: "workspace" });
           await store.commitSupervisorDecision(active.goalId, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
         } else if (cycle.type === "REVIEW") {
+          assert.match(run.prompt, /Worker Handoff \(complete JSON\)/);
+          assert.match(run.prompt, /READ_THE_ENTIRE_HANDOFF_TAIL/);
+          assert.match(run.prompt, /goal_state_update/);
           await store.markCoreGoalRead(active.goalId, cycle.id);
           const current = await store.readGoal(active.goalId);
           await store.commitSupervisorDecision(active.goalId, cycle.id, { decision: "NO_ACTION", directionUpdate: { directionId: current.activeDirectionId, result: "SUCCEEDED" }, goalStateMarkdown: "# Goal State\n\nReviewed.\n", workItemProposal: null, humanRequest: null });
         }
       } else {
-        await store.publishHandoff(active.workItemId, handoff());
+        await store.publishHandoff(active.workItemId, handoff({ resourcesToClean: ["READ_THE_ENTIRE_HANDOFF_TAIL"] }));
       }
       concurrent -= 1;
       return { assistantText: "mock", stats: { tokens: 1 }, state: {} };
