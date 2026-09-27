@@ -1,5 +1,9 @@
 # 运维与恢复
 
+本文说明已安装实例的日常检查、安全停止、备份和故障恢复。
+
+[返回 README](../README.md) · [用户指南](user-guide.md) · [安装与卸载](installation.md)
+
 ## 日常检查
 
 ```bash
@@ -96,7 +100,7 @@ abort 通过 Pi RPC 终止 Run，并在关闭阶段清理进程组和每 Run 私
 5. 若确实是遗留进程，由操作员在 Workbench 外精确处理该 PGID；
 6. 不要盲目删除槽文件，先保留诊断副本。
 
-当前 0.3 没有“人工认领/强制释放”CLI；见已知限制。
+当前没有“人工认领/强制释放”CLI；见[已知限制](known-limitations.md)。
 
 ## 备份
 
@@ -129,4 +133,4 @@ StateStore 会生成新的随机 token 并设置 `0600`。所有打开的 UI 标
 
 ## 更新
 
-0.3 没有就地 `upgrade` 命令。更新前备份并检查版本说明；在新版源码中执行 `./scripts/install.sh`，确认卸载旧版再安装。运行中的服务、AI Run 和 Managed Process 分别需要安全停止授权；共享卸载器核验所有使用同一 npm 包的实例，未获同意或无法核验时拒绝删除。非交互更新使用 `--replace`，按需另加 `--stop-service` 或 `--stop-process`。也可先运行 `pi-work uninstall` 保留数据，再安装新版。安全停止中断的任务可能需要复核；不要跨 schema 版本直接覆盖安装。详见[安装与卸载](installation.md)。
+当前没有就地 `upgrade` 命令。更新前备份并检查[变更记录](../CHANGELOG.md)；在新版源码中执行 `./scripts/install.sh`，确认卸载旧版再安装。运行中的服务、AI Run 和 Managed Process 分别需要安全停止授权；共享卸载器核验所有使用同一 npm 包的实例，未获同意或无法核验时拒绝删除。非交互更新使用 `--replace`，按需另加 `--stop-service` 或 `--stop-process`。也可先运行 `pi-work uninstall` 保留数据，再安装新版。安全停止中断的任务可能需要复核；不要跨 schema 版本直接覆盖安装。详见[安装与卸载](installation.md)。

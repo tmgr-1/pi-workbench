@@ -1,8 +1,8 @@
 # Security Policy
 
-## Supported version
+## Supported versions
 
-Only Pi Workbench `0.3.x` running with the exact documented Pi `0.85.1` and Node.js 24 baseline is currently supported.
+Only Pi Workbench `0.3.x` is currently supported. Use the exact runtime baseline documented in the [installation guide](docs/installation.md#前置条件).
 
 ## Reporting a vulnerability
 

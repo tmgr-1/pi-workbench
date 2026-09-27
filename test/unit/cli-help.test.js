@@ -98,5 +98,5 @@ test("the user guide references every documented CLI topic", async () => {
   for (const key of EXPECTED_TOPICS.filter(Boolean)) {
     assert.ok(guide.includes(`pi-work ${key}`), `docs/user-guide.md is missing pi-work ${key}`);
   }
-  assert.match(guide, /## 4\. 从零完成一个 Goal：完整教程/);
+  assert.match(guide, /^## 从零完成一个 Goal：完整教程$/m);
 });

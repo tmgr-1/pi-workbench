@@ -2,6 +2,9 @@ openapi: 3.1.0
 info:
   title: Pi Workbench Local Control API
   version: 0.3.1
+  license:
+    name: MIT
+    url: https://opensource.org/license/mit
   description: |
     单用户、Linux、本地优先的 Pi Workbench 控制面契约。
 

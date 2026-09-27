@@ -1,8 +1,12 @@
 # 开发与测试
 
+本文介绍开发环境、检查命令、隔离测试和架构入口。提交问题与 Pull Request 的约定见[贡献指南](../CONTRIBUTING.md)。
+
+[返回 README](../README.md) · [安装与卸载](installation.md) · [变更记录](../CHANGELOG.md)
+
 ## 支持工具链
 
-开发与发布基线记录在 `docs/pi-capabilities.json`：Node 24、npm lockfile、Pi `0.85.1`、bubblewrap、`prlimit` 与可选 Chrome。运行时没有 npm dependencies；Pi 与 TypeBox 是可选 peer dependencies，由目标 Pi 环境提供。
+开发与发布基线记录在[能力探针结果](pi-capabilities.json)：Node 24、npm lockfile、Pi `0.85.1`、bubblewrap、`prlimit` 与可选 Chrome。运行时没有 npm dependencies；Pi 与 TypeBox 是可选 peer dependencies，由目标 Pi 环境提供。
 
 ## 初始化
 
@@ -59,6 +63,8 @@ E2E 会派生真实进程、打开 loopback 端口并启动 Chrome，应在受�
 ## 构建和包内容
 
 `npm run build` 清空并重建 `dist/`，复制 Web UI 与运行时 OpenAPI，并写入 `dist/build-info.json`。`npm pack --dry-run` 用于审查发布文件；测试、临时目录、浏览器 profile、Session 和凭据不在 package `files` 中。
+
+发布包必须包含 `LICENSE` 和 `THIRD_PARTY_NOTICES.md`；`package.json`、`package-lock.json`、`npm-shrinkwrap.json` 的项目许可声明须保持为 `MIT`。外部组件的许可证不因此改变。
 
 `design/` 是输入基线，不是运行时契约。修改设计文档后必须重新生成并核验 `design/MANIFEST.sha256`；实现变化应更新根目录 `openapi/`、`docs/`、示例和测试。
 

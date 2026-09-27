@@ -1,6 +1,8 @@
 # 安全模型
 
-Pi Workbench 0.3 面向一台 Linux 主机上的一个受信任本地用户。它降低自治 Agent 误操作、越权和意外外连风险，但不是多租户边界，也不能防御拥有同一 Unix 账号和调试权限的恶意进程。
+Pi Workbench 面向一台 Linux 主机上的一个受信任本地用户。它降低自治 Agent 误操作、越权和意外外连风险，但不是多租户边界，也不能防御拥有同一 Unix 账号和调试权限的恶意进程。
+
+[返回 README](../README.md) · [已知限制](known-limitations.md) · [安全问题报告](../SECURITY.md)
 
 ## 信任边界
 
@@ -41,7 +43,7 @@ Controller 自己以本地用户身份运行，因此应用层文件工具仍依
 
 无人值守 Shell 必须通过 bubblewrap；探针失败时不启动 Run。沙箱使用最小 HOME、只读系统目录、隐藏凭据/agent socket/container socket、独立 PID/network namespace、进程数/内存/文件大小限制和整体进程组清理。
 
-0.3 不把 hostname allowlist 转换为原始网络权限，因为 network namespace 是二进制开关，打开后无法可靠限制任意程序。Shell 和 Managed Process 始终离线；HTTP(S) 只能走受控 broker。
+Workbench 不把 hostname allowlist 转换为原始网络权限，因为 network namespace 是二进制开关，打开后无法可靠限制任意程序。Shell 和 Managed Process 始终离线；HTTP(S) 只能走受控 broker。
 
 ## Web 与浏览器出站
 

@@ -1,8 +1,19 @@
 # Pi Workbench 用户指南
 
-本文对应 Pi Workbench 0.3 的实际 CLI。前半部分覆盖每一个命令及其选项，后半部分给出一条从初始化、创建 Goal、激活 Core Goal，到监督运行和安全停止的完整教程。
+本文覆盖 Pi Workbench 的全部命令及其选项，并提供从初始化、创建 Goal、激活 Core Goal，到监督运行和安全停止的完整教程。第一次使用时，建议先阅读[完整教程](#从零完成一个-goal完整教程)，需要查询参数时再回到命令参考。
 
-## 1. 如何使用帮助
+[返回 README](../README.md) · [安装与卸载](installation.md) · [运维与恢复](operations.md)
+
+## 目录
+
+- [如何使用帮助](#如何使用帮助)
+- [命令总览](#命令总览)
+- [完整命令参考](#完整命令参考)
+- [从零完成一个 Goal：完整教程](#从零完成一个-goal完整教程)
+- [运行时概念和安全边界](#运行时概念和安全边界)
+- [常见问题](#常见问题)
+
+## 如何使用帮助
 
 帮助不读取配置、不要求已经初始化，也不要求 Controller 正在运行。以下形式等价：
 
@@ -25,7 +36,7 @@ pi-work help
 
 总入口列出所有一级命令，并提示哪些命令还有子命令。遇到参数错误时，CLI 会给出对应的 `pi-work help ...` 路径，而不是只让用户猜总帮助中的简写。
 
-### 1.1 通用参数
+### 通用参数
 
 | 参数 | 作用 |
 |---|---|
@@ -43,7 +54,7 @@ pi-work status --config /srv/pi-work/lab.yaml
 
 使用多套配置时，每套配置都应有独立的 data/state/cache/token 路径和端口。`--config` 选择的是一整套运行实例，不只是一个显示选项。
 
-### 1.2 哪些命令需要服务
+### 哪些命令需要服务
 
 以下命令直接操作本地文件，不要求 `pi-work serve` 正在运行：
 
@@ -55,32 +66,32 @@ pi-work status --config /srv/pi-work/lab.yaml
 
 `status`、`goal ...`、`supervisor`、`approvals`、`approval ...` 和 `process ...` 通过本地认证 API 工作，必须先启动对应配置的 Controller。
 
-## 2. 命令总览
+## 命令总览
 
 | 命令 | 主要用途 | 是否需要 Controller |
 |---|---|---|
-| `pi-work init` | 初始化目录、状态文件和 API token | 否 |
-| `pi-work serve` | 前台启动 Controller、Scheduler、API 和 UI | 自身即服务 |
-| `pi-work status` | 查看系统、Goal、Agent Run 和 Process 摘要 | 是 |
-| `pi-work doctor` | 检查 Pi、沙箱、浏览器、状态和主机能力 | 否 |
-| `pi-work stop` | 安全停止选定 Controller | 是，或至少有有效 service 记录 |
-| `pi-work config effective` | 查看合并、展开并验证后的配置 | 否 |
-| `pi-work goal ...` | 创建、查看、沟通和控制 Goal | 是 |
-| `pi-work supervisor` | 请求一次 Supervisor Review/Plan | 是 |
-| `pi-work approvals` | 列出审批 | 是 |
-| `pi-work approval ...` | 决定一项审批 | 是 |
-| `pi-work process ...` | 管理唯一 Managed Process 槽 | 是 |
-| `pi-work tui` | 人工进入受管 Pi Session | 否，但服务必须没有活动 Run |
-| `pi-work logs` | 读取落盘事件 | 否 |
-| `pi-work repair` | 修复 JSONL 的不完整尾记录 | 否 |
-| `pi-work open` | 输出 UI URL，不打开浏览器 | 否 |
-| `pi-work uninstall` | 从任意目录安全卸载 | 否 |
-| `pi-work version` | 输出版本 | 否 |
-| `pi-work help` | 查看总帮助或专属帮助 | 否 |
+| [`pi-work init`](#pi-work-init) | 初始化目录、状态文件和 API token | 否 |
+| [`pi-work serve`](#pi-work-serve) | 前台启动 Controller、Scheduler、API 和 UI | 自身即服务 |
+| [`pi-work status`](#pi-work-status) | 查看系统、Goal、Agent Run 和 Process 摘要 | 是 |
+| [`pi-work doctor`](#pi-work-doctor) | 检查 Pi、沙箱、浏览器、状态和主机能力 | 否 |
+| [`pi-work stop`](#pi-work-stop) | 安全停止选定 Controller | 是，或至少有有效 service 记录 |
+| [`pi-work config effective`](#pi-work-config) | 查看合并、展开并验证后的配置 | 否 |
+| [`pi-work goal ...`](#pi-work-goal) | 创建、查看、沟通和控制 Goal | 是 |
+| [`pi-work supervisor`](#pi-work-supervisor) | 请求一次 Supervisor Review/Plan | 是 |
+| [`pi-work approvals`](#pi-work-approvals-与-pi-work-approval) | 列出审批 | 是 |
+| [`pi-work approval ...`](#pi-work-approvals-与-pi-work-approval) | 决定一项审批 | 是 |
+| [`pi-work process ...`](#pi-work-process) | 管理唯一 Managed Process 槽 | 是 |
+| [`pi-work tui`](#pi-work-tui) | 人工进入受管 Pi Session | 否，但服务必须没有活动 Run |
+| [`pi-work logs`](#pi-work-logs) | 读取落盘事件 | 否 |
+| [`pi-work repair`](#pi-work-repair) | 修复 JSONL 的不完整尾记录 | 否 |
+| [`pi-work open`](#pi-work-open) | 输出 UI URL，不打开浏览器 | 否 |
+| [`pi-work uninstall`](#pi-work-uninstall) | 从任意目录安全卸载 | 否 |
+| [`pi-work version`](#pi-work-help-与-pi-work-version) | 输出版本 | 否 |
+| [`pi-work help`](#pi-work-help-与-pi-work-version) | 查看总帮助或专属帮助 | 否 |
 
-## 3. 完整命令参考
+## 完整命令参考
 
-### 3.1 `pi-work init`
+### `pi-work init`
 
 ```bash
 pi-work init [--config FILE] [--json]
@@ -102,7 +113,7 @@ pi-work init --help
 
 已有非空目录如果没有有效的 Workbench ownership marker，或路径与 HOME、根目录、内部目录不安全重叠，初始化会失败关闭。
 
-### 3.2 `pi-work serve`
+### `pi-work serve`
 
 ```bash
 pi-work serve [--config FILE] [--hide-token]
@@ -126,7 +137,7 @@ PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/lab.yaml
 
 按 `Ctrl-C` 或发送 `SIGTERM` 会清理当前 Agent Run 并关闭 Controller，但不会暗中终止独立 Managed Process。`pi.provider/model` 为 `null` 时继承普通 Pi 的默认模型；Pi 必须已经配置可用模型与凭据。否则设计页面明确报错并提供重试，草稿和消息不会丢失。
 
-### 3.3 `pi-work status`
+### `pi-work status`
 
 ```bash
 pi-work status [--config FILE] [--json]
@@ -140,7 +151,7 @@ pi-work status --json
 
 如果服务未启动、端口不匹配或 token 不可读，命令会失败。只想知道预期 URL 时使用 `pi-work open`。
 
-### 3.4 `pi-work doctor`
+### `pi-work doctor`
 
 ```bash
 pi-work doctor [--config FILE] [--quick] [--json]
@@ -161,7 +172,7 @@ pi-work doctor --quick --json
 
 `--quick` 跳过真实 Pi RPC、resource limit 和沙箱探针，相应项目显示 `WARN`；它适合快速诊断，不能代替发布前完整检查。`--json` 输出完整结构化报告。整体为 `FAIL` 时退出码非零。`doctor` 会先初始化并修复选定状态目录。
 
-### 3.5 `pi-work stop`
+### `pi-work stop`
 
 ```bash
 pi-work stop [--config FILE] [--keep-process|--stop-process]
@@ -187,7 +198,7 @@ pi-work stop --stop-process
 
 两个参数互斥。命令不会停止另一份配置对应的实例。
 
-### 3.6 `pi-work config`
+### `pi-work config`
 
 当前子命令只有 `effective`：
 
@@ -211,7 +222,7 @@ pi-work config --help
 pi-work config effective --help
 ```
 
-### 3.7 `pi-work goal`
+### `pi-work goal`
 
 查看 Goal 命令索引：
 
@@ -356,7 +367,7 @@ pi-work goal abort <goal-id> [--reason TEXT] [--config FILE]
 pi-work goal abandon <goal-id> [--reason TEXT] [--config FILE]
 ```
 
-把允许转换的 Goal 关闭为 `ABANDONED` 并终止当前 Agent Run。0.3 不允许从 `ABANDONED` reopen。
+把允许转换的 Goal 关闭为 `ABANDONED` 并终止当前 Agent Run。`ABANDONED` 是不可恢复的终态，不允许 reopen。
 
 #### `goal reopen`
 
@@ -368,7 +379,7 @@ pi-work goal reopen <goal-id> [--reason TEXT] [--config FILE]
 
 所有控制命令的默认 reason 是 `CLI <action>`；建议在人工操作时提供明确原因。
 
-### 3.8 `pi-work supervisor`
+### `pi-work supervisor`
 
 ```bash
 pi-work supervisor <goal-id> [--message TEXT] [--config FILE]
@@ -382,7 +393,7 @@ pi-work supervisor <goal-id> --message "重新评估失败的验证"
 
 命令返回已接受的消息，不会阻塞等待 cycle 完成。用 `status`、`goal show` 和 `logs` 观察后续结果。
 
-### 3.9 `pi-work approvals` 与 `pi-work approval`
+### `pi-work approvals` 与 `pi-work approval`
 
 列出审批：
 
@@ -425,7 +436,7 @@ pi-work approval approve --help
 pi-work approval deny --help
 ```
 
-### 3.10 `pi-work process`
+### `pi-work process`
 
 全系统只有一个 Managed Process 槽。查看索引：
 
@@ -501,7 +512,7 @@ pi-work process stop [--reason TEXT] [--config FILE]
 pi-work process stop --reason "已经获得足够样本"
 ```
 
-### 3.11 `pi-work tui`
+### `pi-work tui`
 
 ```bash
 pi-work tui <goal-id|work-item-id|session-id> [--config FILE]
@@ -516,7 +527,7 @@ Goal ID 或 Supervisor Session ID 打开 Supervisor Session；Work Item ID 或 W
 
 TUI 禁用 Workbench Extension、skills、prompt templates 和 context files，防止两个写者并发操作受管 Session。退出后再决定 `resume` 或其他 Goal 控制。
 
-### 3.12 `pi-work logs`
+### `pi-work logs`
 
 ```bash
 pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]
@@ -529,7 +540,7 @@ pi-work logs --limit 50
 pi-work logs --goal <goal-id> --limit 300
 ```
 
-### 3.13 `pi-work repair`
+### `pi-work repair`
 
 ```bash
 pi-work repair [--config FILE] [--json]
@@ -544,7 +555,7 @@ pi-work repair --json
 
 手工 repair 前应停止 Controller，避免正在追加的 writer 与修复并发。
 
-### 3.14 `pi-work open`
+### `pi-work open`
 
 ```bash
 pi-work open [--config FILE]
@@ -558,7 +569,7 @@ pi-work open
 
 Web 页眉可在“中文”和“English”之间切换。切换只影响界面文字与日期格式，不翻译 Goal 内容、AI 回复、路径或诊断原文；语言偏好保存在浏览器本地，API Token 仍仅保存在当前标签页的 `sessionStorage`。未保存的 Goal Design 草稿和事件连接在切换时保留。
 
-### 3.15 `pi-work uninstall`
+### `pi-work uninstall`
 
 ```bash
 pi-work uninstall [options]
@@ -609,7 +620,7 @@ pi-work uninstall \
 
 更多恢复细节见[安装与卸载](installation.md)。
 
-### 3.16 `pi-work help` 与 `pi-work version`
+### `pi-work help` 与 `pi-work version`
 
 ```bash
 pi-work help [COMMAND [SUBCOMMAND]]
@@ -621,7 +632,7 @@ pi-work -V
 
 `version` 只输出 semantic version，适合脚本和支持报告。`help` 未指定主题时显示所有一级命令；未知主题返回非零并引导回总帮助。
 
-## 4. 从零完成一个 Goal：完整教程
+## 从零完成一个 Goal：完整教程
 
 以下教程假设已经用 `./scripts/install.sh` 安装，`pi` 和 `pi-work` 都在当前 PATH 中。命令中的 `<...>` 需要替换为前一步真实输出。
 
@@ -643,7 +654,7 @@ pi-work config effective --redact
 
 ### 第 2 步：配置模型并运行 doctor
 
-编辑 `~/.config/pi-work/config.yaml`，至少选择 Pi 已经能够使用的 provider/model：
+如果普通 Pi 已配置可用的默认模型，Workbench 配置中的 `pi.provider` 和 `pi.model` 可以保留为 `null` 以继承默认值。只有需要指定不同模型时，才编辑 `~/.config/pi-work/config.yaml`，填入 Pi 已能使用的 provider/model：
 
 ```yaml
 pi:
@@ -871,9 +882,9 @@ pi-work stop --stop-process
 
 以后继续工作时重新运行 `pi-work serve`。如果不再需要软件，使用 `pi-work uninstall`；默认保留教程 Goal 和日志。
 
-## 5. 运行时概念和安全边界
+## 运行时概念和安全边界
 
-### 5.1 Core Goal、Direction、Work Item 与 Handoff
+### Core Goal、Direction、Work Item 与 Handoff
 
 Core Goal revision 只能由用户保存和激活。Supervisor 每次最多暂存一个 Direction、更新一次完整 Goal State，并创建一个 Work Item 或提交一个非 Work Item 决策。
 
@@ -883,11 +894,11 @@ Supervisor 和 Worker 默认都启用 Pi 自动上下文压缩。同一个 Sessi
 
 Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证与反证，并记录失败尝试、阻塞、Approval、Context/Artifact、外部副作用和待清理资源。
 
-### 5.2 Context Ref
+### Context Ref
 
 长工具输出、日志、截图、研究材料和恢复报告会对象化为 Context Ref。常驻上下文只携带摘要、大小、哈希和引用，需要时再有界分块打开。Context 内容是证据数据，不会因为被引用就获得更高权限；外部网页始终视为不可信来源。
 
-### 5.3 Web fetch、search 与浏览器
+### Web fetch、search 与浏览器
 
 这些是 Worker 工具，不是 `pi-work` CLI 子命令。只有 Brief capability 和冻结权限快照同时允许时才可使用：
 
@@ -898,7 +909,7 @@ Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证�
 
 HTTP 请求重新解析并固定 DNS，阻止 loopback、私网、链路本地、保留地址及越界重定向。浏览器使用每 Run 独立 profile 和强制 egress proxy。提交、发送、发布、删除、购买、授权、登录变化、上传和敏感输入都要求 Approval，且当前调用不会在批准后补执行。
 
-### 5.4 API
+### API
 
 运行时 OpenAPI：
 
@@ -908,7 +919,7 @@ GET /api/v1/openapi.yaml
 
 所有修改接口要求 `Idempotency-Key`；有并发风险的资源使用 `If-Match` revision。事件使用 SSE，并支持 `Last-Event-ID` 续接。CLI 自动处理本地 token 和修改请求的随机 idempotency key。
 
-## 6. 常见问题
+## 常见问题
 
 ### Help 是否要求配置文件已经存在？
 

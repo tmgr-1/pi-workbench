@@ -7,7 +7,7 @@
     "": {
       "name": "pi-workbench",
       "version": "0.3.1",
-      "license": "UNLICENSED",
+      "license": "MIT",
       "bin": {
         "pi-work": "bin/pi-work.js"
       },

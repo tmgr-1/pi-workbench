@@ -1,12 +1,25 @@
 # 安装与卸载
 
-本文说明 Pi Workbench 0.3 的受支持安装路径。首次安装命令从仓库根目录执行；安装完成后的 `pi-work` 命令可在任意目录执行。
+本文说明 Pi Workbench 的受支持安装路径。首次安装命令从仓库根目录执行；安装完成后的 `pi-work` 命令可在任意目录执行。
 
-## 1. 前置条件
+[返回 README](../README.md) · [用户指南](user-guide.md) · [变更记录](../CHANGELOG.md)
+
+## 目录
+
+- [前置条件](#前置条件)
+- [标准安装](#标准安装)
+- [首次配置](#首次配置)
+- [启动](#启动)
+- [常规卸载](#常规卸载保留数据)
+- [完全清理与精确复原](#完全清理与精确复原)
+- [环境变量](#环境变量)
+- [故障排查](#故障排查)
+
+## 前置条件
 
 必须满足：
 
-- Linux；
+- Linux x86_64 或 arm64；
 - Node.js 24.x 与 npm；
 - 可执行的 Pi Coding Agent `0.85.1`；
 - `bwrap`；
@@ -27,7 +40,16 @@ bwrap --version
 
 Pi 必须精确输出 `0.85.1`，Node 主版本必须为 24。
 
-## 2. 标准安装
+## 标准安装
+
+首次获取源码：
+
+```bash
+git clone https://github.com/tmgr-1/pi-workbench.git
+cd pi-workbench
+```
+
+在仓库根目录运行：
 
 ```bash
 ./scripts/install.sh
@@ -114,7 +136,7 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
 export PATH="${HOME}/.local/bin:${PATH}"
 ```
 
-## 3. 首次配置
+## 首次配置
 
 编辑 `~/.config/pi-work/config.yaml`，至少核对：
 
@@ -146,7 +168,7 @@ pi-work config effective --redact
 pi-work doctor
 ```
 
-## 4. 启动
+## 启动
 
 前台启动：
 
@@ -164,7 +186,7 @@ PI_WORK_CONFIG=/absolute/config.yaml pi-work serve
 
 启动会直接打印 UI URL 与 API Token；浏览器连接窗口使用这个 Token。不要把包含 Token 的输出放到支持附件或公开日志。自行包装为服务时建议用 `pi-work serve --hide-token`，Token 仍存放在配置的 `service.tokenFile`。
 
-## 5. 常规卸载（保留数据）
+## 常规卸载（保留数据）
 
 在任意目录执行：
 
@@ -204,7 +226,7 @@ pi-work uninstall
 
 卸载器发现 Managed Process 仍占槽时会拒绝继续。
 
-## 6. 完全清理与精确复原
+## 完全清理与精确复原
 
 测试环境或确认不再需要任何 Workbench 数据时：
 
@@ -226,7 +248,7 @@ pi-work uninstall \
 ./scripts/uninstall.sh --config /absolute/config.yaml
 ```
 
-## 7. 环境变量
+## 环境变量
 
 受支持的部署覆盖项：
 
@@ -243,7 +265,7 @@ pi-work uninstall \
 
 环境变量优先于配置中的对应部署值。设置 `PI_WORK_DATA_DIR` 时，隔离浏览器的 `profileRoot` 会自动随之迁移到该目录下的 `browser-profiles/`。不要通过环境变量传入大段权限策略或模型凭据。
 
-## 8. 故障排查
+## 故障排查
 
 安装失败时先保留完整终端输出，然后运行：
 

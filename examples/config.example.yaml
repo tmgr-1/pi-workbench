@@ -1,4 +1,4 @@
-# Pi Workbench 0.3 可直接加载的完整配置示例。
+# Pi Workbench 可直接加载的完整配置示例。
 # 不包含凭据；路径会先展开 ~ 和 ${ENV_NAME}，再验证为绝对路径。
 schemaVersion: 3
 
@@ -88,7 +88,7 @@ sandbox:
   linuxBackend: bubblewrap
   failOpen: false
   network:
-    # 0.3 的 raw Shell/Managed Process 仍然离线；域名范围只由
+    # raw Shell/Managed Process 始终离线；域名范围只由
     # web-cli-fetch/search 和强制代理的 browser 工具执行。
     mode: browser-only
     shellAllowedDomains: []
