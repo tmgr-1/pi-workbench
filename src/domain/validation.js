@@ -194,7 +194,7 @@ export function validateProcessSpec(input, maximumTimeout) {
 export function validateApprovalRequest(input) {
   object(input, "approval");
   rejectUnknownKeys(input, ["goalId", "workItemId", "runId", "type", "reason", "requestedScope", "risk", "proposedAction"], "approval");
-  const type = enumeration(input.type, ["filesystem.read", "filesystem.write", "network", "credential", "process.start"], "approval.type");
+  const type = enumeration(input.type, ["filesystem.read", "filesystem.write", "network", "network.access", "web.send", "web.download", "git.transfer", "git.push", "credential", "process.start"], "approval.type");
   const requestedScope = object(input.requestedScope, "approval.requestedScope");
   const value = {
     type,
@@ -215,6 +215,33 @@ export function validateApprovalRequest(input) {
     const protocol = requestedScope.protocol === undefined ? undefined : enumeration(requestedScope.protocol, ["http:", "https:"], "approval.requestedScope.protocol");
     const action = enumeration(requestedScope.action, ["fetch", "navigate"], "approval.requestedScope.action");
     value.requestedScope = { domain, ...(protocol ? { protocol } : {}), action };
+  } else if (["network.access", "web.send", "web.download", "git.transfer", "git.push"].includes(type)) {
+    const keys = type === "network.access" ? ["origin", "addresses"] : type === "web.send" ? ["origin", "urlSha256", "method", "requestSha256", "reasons"] : type === "web.download" ? ["origin", "urlSha256", "destination"] : ["repository", "operation", "directory", "branch", "commit"];
+    rejectUnknownKeys(requestedScope, keys, "approval.requestedScope");
+    for (const key of keys) invariant(Object.hasOwn(requestedScope, key), "VALIDATION_FAILED", `Approval scope requires ${key}`);
+    if (type.startsWith("git.")) {
+      let repository;
+      try { repository = new URL(string(requestedScope.repository, "repository")); } catch { throw new PiWorkError("VALIDATION_FAILED", "Git Approval requires a valid repository URL"); }
+      invariant(["http:", "https:"].includes(repository.protocol) && !repository.username && !repository.password && !repository.search && !repository.hash, "VALIDATION_FAILED", "Git Approval requires a credential-free HTTP(S) repository URL");
+      enumeration(requestedScope.operation, type === "git.push" ? ["push"] : ["clone", "fetch", "pull"], "operation");
+      invariant(isAbsolute(string(requestedScope.directory, "directory")), "VALIDATION_FAILED", "Git Approval directory must be absolute");
+      string(requestedScope.branch, "branch", { max: 250 });
+      invariant(requestedScope.commit === null && type === "git.transfer" || typeof requestedScope.commit === "string" && /^[a-f0-9]{40}$/.test(requestedScope.commit), "VALIDATION_FAILED", "Git push Approval must bind a commit");
+    } else {
+      let origin;
+      try { origin = new URL(string(requestedScope.origin, "origin")); } catch { throw new PiWorkError("VALIDATION_FAILED", "Network Approval requires a valid origin URL"); }
+      invariant(["http:", "https:"].includes(origin.protocol) && origin.origin === requestedScope.origin, "VALIDATION_FAILED", "Approval requires an exact HTTP(S) origin including its port");
+      if (type === "network.access") {
+        invariant(Array.isArray(requestedScope.addresses) && requestedScope.addresses.length > 0 && requestedScope.addresses.every(address => isIP(address)), "VALIDATION_FAILED", "Network Approval must bind resolved IP addresses");
+      } else {
+        invariant(/^[a-f0-9]{64}$/.test(requestedScope.urlSha256), "VALIDATION_FAILED", "Approval must bind a URL hash");
+        if (type === "web.send") {
+          enumeration(requestedScope.method, ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"], "method");
+          invariant(/^[a-f0-9]{64}$/.test(requestedScope.requestSha256), "VALIDATION_FAILED", "Approval must bind a request hash");
+          stringArray(requestedScope.reasons, "reasons", { nonEmpty: true });
+        } else invariant(isAbsolute(string(requestedScope.destination, "destination")), "VALIDATION_FAILED", "Download Approval must bind an absolute destination");
+      }
+    }
   } else if (type === "credential") {
     const valueSha256 = requestedScope.valueSha256 === undefined ? undefined : string(requestedScope.valueSha256, "approval.requestedScope.valueSha256");
     if (valueSha256 !== undefined) invariant(/^[0-9a-f]{64}$/.test(valueSha256), "VALIDATION_FAILED", "Credential Approval valueSha256 must be SHA-256");

@@ -26,7 +26,7 @@
 - `/usr/bin/prlimit`；
 - 目标工作区位于配置的 `paths.workspaceRoot` 下。
 
-如果启用 `browser.enabled`，还需要 Google Chrome 或 Chromium。模型凭据由 Pi 自己管理；安装器不会读取或复制 API key。
+如果启用 `browser.enabled`，还需要 Google Chrome 或 Chromium。使用受控 Git 远程工具还需要 `/usr/bin/git`，其审批与支持范围见 [Web 与 Git 审批](network-policy.md)。模型凭据由 Pi 自己管理；安装器不会读取或复制 API key。
 
 如果 Pi 是通过 `npm install --global @earendil-works/pi-coding-agent` 安装的，只需确认当前 shell 可以直接运行：
 
@@ -129,6 +129,8 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
 8. 初始化带 ownership marker 的私有目录与 `0600` token；
 9. 执行完整 `pi-work doctor`；
 10. 失败时对已执行步骤做有界回滚。
+
+本次 Web/Git 策略升级不需要手工修改配置：旧版缺少的 `network`、`web`、`git` 项会自动采用新版默认值，旧的“所有表单提交/输入都审批”行为不再生效。升级后重新启动服务，后续 Worker 即使用新工具和新策略；不是对正在运行的旧进程热更新。详情见 [Web 与 Git 审批](network-policy.md)。
 
 只有回退到 `~/.local` 且其 `bin` 不在 `PATH` 时，安装器才会提示。此时可在 shell 配置中加入：
 

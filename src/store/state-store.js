@@ -561,14 +561,6 @@ export class StateStore extends EventEmitter {
   }
 
   buildPermissionSnapshot(goal, id = ids.permission(), brief = null, grants = []) {
-    const requestedCapabilities = brief?.requestedCapabilities ?? [];
-    const approvedNetworkDomains = grants
-      .filter((grant) => grant.type === "network" && grant.requestedScope?.domain)
-      .map((grant) => String(grant.requestedScope.domain).toLowerCase());
-    const networkDomains = [...new Set([
-      ...requestedCapabilities.filter((item) => item.startsWith("network:")).map((item) => item.slice("network:".length).toLowerCase()),
-      ...approvedNetworkDomains,
-    ])];
     return {
       schemaVersion: 1,
       id,
@@ -582,8 +574,9 @@ export class StateStore extends EventEmitter {
       allowManagedProcessStart: Boolean(brief?.allowManagedProcessStart),
       managedProcessConstraints: brief?.processStartConstraints ?? null,
       network: {
-        mode: networkDomains.length ? "allowlist" : this.config.sandbox.network.mode,
-        domains: networkDomains,
+        mode: this.config.network.mode,
+        domains: [...this.config.network.allowedDomains],
+        policy: "scoped-http-and-git",
       },
       grants,
       createdAt: now(),

@@ -900,14 +900,16 @@ Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证�
 
 ### Web fetch、search 与浏览器
 
-这些是 Worker 工具，不是 `pi-work` CLI 子命令。只有 Brief capability 和冻结权限快照同时允许时才可使用：
+这些是 Worker 工具，不是 `pi-work` CLI 子命令；浏览器还要求配置启用且角色允许。完整示例和审批规则见 [Web 与 Git 审批策略](network-policy.md)：
 
-- `web-cli-fetch` / `web_cli_fetch`：有界 HTTP(S) GET；
+- `web-cli-fetch` / `web_cli_fetch`：有界 HTTP(S) 文本/JSON 读取，支持 GET/HEAD/POST 等方法；
 - `web-cli-search` / `web_cli_search`：通过明确搜索 endpoint 获取结果；
 - `browser_navigate`、`browser_structure`、`browser_screenshot`；
-- `browser_click`、`browser_input`。
+- `browser_click`、`browser_input`；
+- `web_download`：审批后保存到明确的新文件路径；
+- `git_clone`、`git_fetch`、`git_pull`、`git_push`：独立审批的受控 HTTP(S) Git 操作。
 
-HTTP 请求重新解析并固定 DNS，阻止 loopback、私网、链路本地、保留地址及越界重定向。浏览器使用每 Run 独立 profile 和强制 egress proxy。提交、发送、发布、删除、购买、授权、登录变化、上传和敏感输入都要求 Approval，且当前调用不会在批准后补执行。
+公开读取、普通搜索及不含敏感信息的只读 POST 默认放行。敏感传输、付款/发布/删除等外部更改、内网（包括中间重定向）和文件下载需要相应审批；管理端口禁止一般 Agent 工具访问。Git 下载与 push 分开审批；本地 Git 仍走离线 Shell。审批只用于未来 Run，不会自动补执行当前调用。
 
 ### API
 

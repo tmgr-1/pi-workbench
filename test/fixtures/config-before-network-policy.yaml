@@ -1,0 +1,134 @@
+# Default configuration before scoped Web/Git policy (48f7da8).
+schemaVersion: 3
+
+service:
+  host: 127.0.0.1
+  port: 43117
+  tokenFile: ~/.config/pi-work/api-token
+  requestBodyMaxBytes: 1048576
+  userProcessStartEnabled: false
+
+paths:
+  dataDir: ~/.local/share/pi-work
+  stateDir: ~/.local/state/pi-work
+  cacheDir: ~/.cache/pi-work
+  workspaceRoot: ~/pi-workspaces
+
+pi:
+  executable: pi
+  requiredVersion: "0.85.1"
+  packageName: "@earendil-works/pi-coding-agent"
+  autoCompaction: true
+  runMode: rpc
+  stopGraceMs: 10000
+  model: null
+  provider: null
+  thinking: medium
+  extraExtensions: []
+
+scheduler:
+  executionMode: serial
+  maxActiveAgentRuns: 1
+  maxActiveWorkers: 1
+  allowWorkerSpawnSubagent: false
+  maxConsecutiveGoalRuns: 4
+  heartbeatIntervalMs: 2000
+  leaseTimeoutMs: 10000
+  pollIntervalMs: 250
+  maxRecoveryAttemptsPerRun: 1
+
+supervisor:
+  autoPlan: true
+  maxWorkItemsPerDecision: 1
+  maxAutoCyclesPerGoal: 50
+  maxAutoCyclesPerDay: 20
+  requireUserConfirmationForSatisfied: true
+  requireCoreGoalReadEveryCycle: true
+
+direction:
+  maxFailures: 3
+
+worker:
+  defaultRole: RESEARCHER
+  defaultBudget:
+    tokenLimit: null
+    timeLimitSeconds: 1800
+    maxTurns: 15
+    maxToolCalls: 100
+  requireHandoff: true
+  checkpointAfterToolCalls: 10
+
+context:
+  disablePiAutomaticCompaction: false
+  hardInputBudgetTokens: 1000000
+  reserveOutputTokens: 128000
+  objectizeToolOutputAfterBytes: 65536
+  contextOpenMaxBytes: 131072
+  contextOpenChunkMaxBytes: 65536
+  retryOnContextOverflow: 1
+
+permissions:
+  defaultDecision: deny
+  askForUnknownPaths: true
+  environmentAllowlist: [PATH, LANG, LC_ALL, TERM, TMPDIR]
+  hardDeniedPaths:
+    - /var/run/docker.sock
+    - /run/docker.sock
+    - /run/podman/podman.sock
+    - /root/.ssh
+  hardDeniedCommands: [sudo, su, doas, pkexec]
+  approvals:
+    defaultTtlMinutes: 480
+    allowPermanentGlobalGrant: false
+    deduplicateEquivalentRequests: true
+
+sandbox:
+  requiredForUnattendedRuns: true
+  linuxBackend: bubblewrap
+  failOpen: false
+  network:
+    mode: browser-only
+    shellAllowedDomains: []
+  limits:
+    commandTimeoutMs: 1800000
+    maxProcesses: 128
+    maxMemoryMb: 4096
+
+managedProcess:
+  enabled: true
+  maxActive: 1
+  defaultHardTimeoutSeconds: 21600
+  maxHardTimeoutSeconds: 86400
+  stopGraceSeconds: 10
+  heartbeatIntervalMs: 2000
+  maxLogBytesPerStream: 104857600
+  maxLogReadBytes: 65536
+  maxArtifactBytes: 1073741824
+  workspaceAccess: read-only
+  limits:
+    maxProcesses: 128
+    maxMemoryMb: 4096
+
+browser:
+  enabled: true
+  executable: auto
+  profileRoot: ~/.local/share/pi-work/browser-profiles
+  inheritDefaultUserProfile: false
+  allowPublicReadNavigation: true
+  allowedDomains: []
+  requireApprovalFor:
+    - enter-sensitive-data
+    - upload-file
+    - submit-form
+    - send
+    - publish
+    - delete
+    - purchase
+    - grant-access
+    - login-change
+
+logging:
+  level: info
+  redactSecrets: true
+  maxFileMb: 50
+  keepFiles: 10

@@ -15,9 +15,11 @@
 
 ## 工具与进程
 
-- 原始 Shell 与 Managed Process 始终无网络。配置中的 raw shell hostname allowlist 不会打开网络；只支持 brokered `web-cli-fetch/search` 和 browser egress。
-- `web-cli-search` 不是内建搜索供应商客户端，需要 Brief 给出允许的 HTTP(S) endpoint；结果按不可信网页处理。
-- 浏览器支持导航、结构、截图、受控 CSS selector 点击和输入请求；不提供任意 JavaScript 执行、任意下载、文件上传、键盘宏、滚动脚本或复用用户浏览器登录 profile。
+- 原始 Shell 与 Managed Process 始终无网络；网络访问使用受控 Web/浏览器和独立 Git 工具。批准不会开放 Shell 网络，详见 [网络策略](network-policy.md)。
+- `web-cli-search` 默认调用 DuckDuckGo HTML 搜索，也支持显式 HTTP(S) endpoint；不是带 API 凭据的供应商 SDK，结果按不可信网页处理。
+- 浏览器支持受控页面的导航、结构、截图、CSS selector 点击和输入；文件下载须用 `web_download`。不支持 opaque 文件表单上传、WebSocket、后台 Worker/新窗口联网、任意 JavaScript、键盘宏或复用用户登录 profile。
+- Git 远程工具目前只支持不需认证的 HTTP(S) smart-HTTP 与 SHA-1 普通工作仓库；不支持 SSH、URL 凭据、linked worktree、bare 工作目录、LFS、递归 submodule、force push 或删除远程分支。pull 只允许干净工作树 fast-forward，fetch 只更新 FETCH_HEAD。
+- 敏感数据/业务副作用识别不是完备 DLP，依赖 Worker 声明、来源路径、模式和配置词；未知业务语义与编码秘密无法保证全部识别。
 - 高风险浏览器动作的 Approval 只授权未来的新 Run；UI 不提供“现在继续刚才点击”。
 - Managed Process 只有一个、只读工作区、一个 artifact 目录；没有队列、抢占、cgroup 总量核算或 `NEEDS_REVIEW` 强制释放命令。
 

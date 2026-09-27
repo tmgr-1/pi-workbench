@@ -1407,7 +1407,7 @@ components:
         goalId: {type: string}
         workItemId: {type: string}
         runId: {type: string}
-        type: {type: string, enum: [filesystem.read, filesystem.write, network, credential, process.start]}
+        type: {type: string, enum: [filesystem.read, filesystem.write, network, network.access, web.send, web.download, git.transfer, git.push, credential, process.start]}
         reason: {type: string}
         requestedScope: {type: object, additionalProperties: true}
         status: {$ref: '#/components/schemas/ApprovalState'}

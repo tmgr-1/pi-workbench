@@ -72,6 +72,7 @@ pi-work uninstall             # 在任意目录卸载，默认保留数据
 | [用户指南](docs/user-guide.md) | 完整命令参考、教程、运行概念和常见问题 |
 | [运维与恢复](docs/operations.md) | 日志、备份、进程管理与故障恢复 |
 | [安全模型](docs/security.md) | 角色、权限、沙箱、网络和审批边界 |
+| [Web 与 Git 审批](docs/network-policy.md) | 自动放行、下载/推送审批、工具示例与配置 |
 | [已知限制](docs/known-limitations.md) | 当前不支持的能力与剩余风险 |
 | [API 参考](openapi/openapi.yaml) | 本地控制 API 的 OpenAPI 定义 |
 | [开发与测试](docs/development.md) | 架构、检查命令与隔离测试 |

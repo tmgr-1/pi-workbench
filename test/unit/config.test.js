@@ -59,7 +59,7 @@ test("effective configuration rejects unsafe roots, overlaps, and weakened brows
   unsafe.paths.cacheDir = unsafe.paths.dataDir;
   assert.throws(() => validateConfig(unsafe), { code: "VALIDATION_FAILED" });
   const weakened = structuredClone(fx.config);
-  weakened.browser.requireApprovalFor = weakened.browser.requireApprovalFor.filter((action) => action !== "submit-form");
+  weakened.browser.requireApprovalFor = weakened.browser.requireApprovalFor.filter((action) => action !== "purchase");
   assert.throws(() => validateConfig(weakened), { code: "VALIDATION_FAILED" });
   const invalidBudget = structuredClone(fx.config);
   invalidBudget.worker.defaultBudget.maxToolCalls = 0;

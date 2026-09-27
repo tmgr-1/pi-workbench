@@ -5,11 +5,38 @@ import { chmod, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fixture } from "../helpers.js";
+import { loadConfig } from "../../src/core/config.js";
+import { BrowserAdapter } from "../../src/browser/browser-adapter.js";
+import { StateStore } from "../../src/store/state-store.js";
 
 const execFileAsync = promisify(execFile);
 const migration = new URL("../../scripts/migrate-token-defaults.mjs", import.meta.url).pathname;
 const environment = { ...process.env };
 delete environment.NODE_TEST_CONTEXT;
+
+test("upgrading the old default config automatically applies the new Web/Git defaults and approval behavior", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const legacy = await readFile(new URL("../fixtures/config-before-network-policy.yaml", import.meta.url), "utf8");
+  const configPath = join(fx.root, "legacy-network.yaml");
+  await writeFile(configPath, legacy, { mode: 0o600 });
+  const config = await loadConfig({ path: configPath, environment: { HOME: fx.root } });
+  const defaults = await loadConfig({ path: new URL("../../config/default.yaml", import.meta.url).pathname, environment: { HOME: fx.root } });
+  for (const section of ["network", "web", "git"]) assert.deepEqual(config[section], defaults[section], `${section} must use the new defaults after upgrade`);
+  const browser = new BrowserAdapter(config, { requestApproval() { assert.fail("ordinary legacy-config query input/submit must not ask for Approval"); } }, null);
+  const session = { currentOrigin: "https://example.org", policyErrors: [] };
+  browser.ensure = async () => session;
+  browser.elementInfo = async () => ({ tag: "button", type: "submit", text: "Search", formMethod: "post" });
+  browser.evaluate = async (_session, expression) => expression === "location.href" ? "https://example.org/search" : true;
+  browser.checkUrl = async url => new URL(url);
+  const context = { runId: "legacy-run", permission: { network: { mode: "browser-only", domains: [] }, grants: [] } };
+  assert.equal((await browser.input({ selector: "#q", value: "ordinary query" }, context)).changed, true);
+  assert.equal((await browser.click({ selector: "#search", action: "submit-form" }, context)).clicked, true);
+  const legacyGrant = { type: "network", requestedScope: { domain: "example.org", action: "fetch" } };
+  const future = new StateStore(config).buildPermissionSnapshot({ id: "goal", workspace: fx.workspace }, "permission", { role: "IMPLEMENTER", requestedCapabilities: ["network:example.org"] }, [legacyGrant]);
+  assert.equal(future.network.mode, "public");
+  assert.deepEqual(future.network.domains, [], "a legacy Brief/domain grant must not become a network exemption");
+  assert.deepEqual(future.grants, [legacyGrant]);
+});
 
 test("reinstallation migrates legacy budgets and compaction defaults while preserving other config", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());

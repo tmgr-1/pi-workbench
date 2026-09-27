@@ -81,6 +81,23 @@ permissions:
     allowPermanentGlobalGrant: false
     deduplicateEquivalentRequests: true
 
+network:
+  mode: public
+  allowedDomains: []
+  protectedLocalPorts: [43117]
+  sensitivePaths: [".env", ".env.*", "**/.env", "**/.env.*", "**/*.key", "**/*.pem", "**/secrets/**"]
+  sensitiveTerms: []
+
+web:
+  maxResponseBytes: 2097152
+  maxDownloadBytes: 104857600
+  maxRequestBytes: 2097152
+  timeoutMs: 30000
+
+git:
+  maxTransferBytes: 268435456
+  timeoutMs: 300000
+
 sandbox:
   requiredForUnattendedRuns: true
   linuxBackend: bubblewrap
@@ -117,8 +134,6 @@ browser:
   allowedDomains: []
   requireApprovalFor:
     - enter-sensitive-data
-    - upload-file
-    - submit-form
     - send
     - publish
     - delete

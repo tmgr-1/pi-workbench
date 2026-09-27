@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { lookup } from "node:dns/promises";
 import { readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
 import { ensureDir, sha256 } from "../core/fs.js";
-import { BrowserEgressProxy, hostnameMatches, normalizeHostname, privateAddress as isPrivateAddress } from "./egress-proxy.js";
+import { BrowserEgressProxy } from "./egress-proxy.js";
+import { NetworkPolicy, privateAddress as isPrivateAddress, sensitiveData } from "../permissions/network-policy.js";
+import { attachmentResponse, requestPinned } from "../network/http-client.js";
 
 async function waitForFile(path, child, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
@@ -96,6 +97,7 @@ export class BrowserAdapter {
     this.store = store;
     this.sandbox = sandbox;
     this.sessions = new Map();
+    this.network = new NetworkPolicy(config, store);
   }
 
   async executable() {
@@ -117,8 +119,10 @@ export class BrowserAdapter {
     const temporary = join(this.config.paths.stateDir, "tmp", context.runId, "browser");
     await ensureDir(profile);
     await ensureDir(temporary);
-    const allowedDomains = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])];
-    const egress = new BrowserEgressProxy(allowedDomains, {
+    // Fail closed for traffic outside the controlled page target (workers,
+    // popups, WebSockets, background Chrome traffic). Page HTTP(S) requests are
+    // fulfilled through the same inspecting, DNS-pinned transport as web-fetch.
+    const egress = new BrowserEgressProxy([], {
       onBlocked: (entry) => {
         let origin = "invalid-url";
         try { origin = new URL(entry.url).origin; } catch {}
@@ -180,22 +184,14 @@ export class BrowserAdapter {
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
       await cdp.send("Accessibility.enable");
-      const session = { child, cdp, egress, profile, temporary, port: Number(port), currentOrigin: null, mutatingRequestAllowance: null, stderr: () => stderr };
+      const session = { child, cdp, egress, profile, temporary, port: Number(port), currentOrigin: null, policyErrors: [], abort: new AbortController(), stderr: () => stderr };
       cdp.on("Fetch.requestPaused", (event) => {
-        const method = String(event.request?.method ?? "GET").toUpperCase();
-        const target = event.request?.url ?? "invalid-url";
-        let origin = null;
-        try { origin = new URL(target).origin; } catch {}
-        const allowance = session.mutatingRequestAllowance;
-        const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
-        const permitted = !mutating || allowance && allowance.remaining > 0 && allowance.expiresAt > Date.now() && allowance.origin === origin;
-        if (permitted) {
-          if (mutating) allowance.remaining -= 1;
-          cdp.send("Fetch.continueRequest", { requestId: event.requestId }).catch(() => {});
-        } else {
-          egress.recordBlocked(target, `mutating-method-${method}`);
-          cdp.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(() => {});
-        }
+        this.fulfillRequest(session, event, context).catch(async error => {
+          session.policyErrors.push(error);
+          if (session.policyErrors.length > 100) session.policyErrors.shift();
+          egress.recordBlocked(event.request?.url ?? "invalid-url", error.code ?? "request-failed");
+          await cdp.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+        });
       });
       await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "http://*", requestStage: "Request" }, { urlPattern: "https://*", requestStage: "Request" }] });
       await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => {});
@@ -208,44 +204,41 @@ export class BrowserAdapter {
     }
   }
 
-  async checkUrl(raw, context, session) {
-    let url;
-    try { url = new URL(raw); } catch { throw new PiWorkError("VALIDATION_FAILED", "Invalid browser URL"); }
-    invariant(["http:", "https:"].includes(url.protocol), "PERMISSION_DENIED", "Browser navigation only allows HTTP(S)");
-    invariant(!url.username && !url.password, "PERMISSION_DENIED", "Credentials in URLs are forbidden");
-    const allowedDomains = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])].map((item) => item.toLowerCase());
-    const explicitlyAllowed = allowedDomains.some((domain) => hostnameMatches(url.hostname, domain));
-    if (!explicitlyAllowed) {
-      invariant(this.config.browser.allowPublicReadNavigation, "APPROVAL_REQUIRED", `Browser domain requires Approval: ${url.hostname}`);
-      const addresses = await lookup(normalizeHostname(url.hostname), { all: true });
-      invariant(addresses.length > 0 && addresses.every((entry) => !isPrivateAddress(entry.address)), "PERMISSION_DENIED", "Browser navigation to private or loopback addresses requires an explicit domain allowlist");
-    }
-    if (session.currentOrigin && session.currentOrigin !== url.origin && !explicitlyAllowed) {
-      const approval = await this.store.requestApproval({
-        goalId: context.goalId,
-        workItemId: context.workItemId,
-        runId: context.runId,
-        type: "network",
-        reason: `Browser cross-origin navigation from ${session.currentOrigin} to ${url.origin}`,
-        requestedScope: { domain: normalizeHostname(url.hostname), action: "navigate" },
-        proposedAction: `Navigate to ${url.origin}`,
-      });
-      throw new PiWorkError("APPROVAL_REQUIRED", "Cross-origin browser navigation requires Approval", { details: { approvalId: approval.id, action: `navigate ${url.origin}` } });
-    }
-    return url;
+  async fulfillRequest(session, event, context) {
+    const request = event.request;
+    const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([key]) => !/^(host|connection|content-length|transfer-encoding|proxy-.*|accept-encoding)$/i.test(key)).map(([key, value]) => [key.toLowerCase(), String(value)]));
+    // CDP omits file parts from postData; silently forwarding it would approve a
+    // different request. Explicit uploads use web-cli-fetch bodyPath instead.
+    invariant((!request.postDataEntries || request.postDataEntries.every(entry => typeof entry.bytes === "string") && Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes, "base64"))).toString("utf8") === request.postData) && (!request.hasPostData || typeof request.postData === "string"), "PERMISSION_DENIED", "Opaque browser uploads are not supported; use web-cli-fetch with bodyPath and sensitive/sourcePaths declarations");
+    const input = { url: request.url, method: request.method, headers, body: request.postData ?? "", sensitive: session.sensitiveInput === true, effect: session.externalAction ? "external-change" : "read" };
+    const target = await this.network.request(input, context);
+    const response = await requestPinned(target.url, target.endpoint, {
+      ...input, signal: AbortSignal.any([session.abort.signal, AbortSignal.timeout(this.config.web.timeoutMs)]), maxBytes: this.config.web.maxResponseBytes,
+      onResponse: result => invariant(event.resourceType !== "Document" || !attachmentResponse(result.headers), "PERMISSION_DENIED", "Browser file download blocked; use web_download with an explicit destination to request download Approval"),
+    });
+    const responseHeaders = Object.entries(response.headers).filter(([key]) => !/^(transfer-encoding|connection|content-length)$/i.test(key)).flatMap(([name, value]) => (Array.isArray(value) ? value : [value]).filter(value => value !== undefined).map(value => ({ name, value: String(value) })));
+    await session.cdp.send("Fetch.fulfillRequest", { requestId: event.requestId, responseCode: response.status, responseHeaders, body: response.body.toString("base64") });
+  }
+
+  throwPolicyError(session) {
+    const error = session.policyErrors.shift();
+    if (error) throw error;
+  }
+
+  async checkUrl(raw, context) {
+    return (await this.network.request({ url: raw, method: "GET" }, context)).url;
   }
 
   hasActionGrant(action, input, context) {
     const session = this.sessions.get(context.runId);
     const currentUrl = session?.currentOrigin ?? null;
     return context.permission.grants.some((grant) => {
-      if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now()) return false;
+      if (!grant.expiresAt || Date.parse(grant.expiresAt) <= Date.now()) return false;
       if (grant.type !== "credential") return false;
       const scope = grant.requestedScope ?? {};
       if (scope.action !== action) return false;
-      if (scope.selector && scope.selector !== input.selector) return false;
-      if (scope.url && scope.url !== input.url && scope.url !== currentUrl) return false;
-      if (scope.valueSha256 && scope.valueSha256 !== sha256(String(input.value ?? ""))) return false;
+      if (scope.selector !== input.selector || scope.url !== currentUrl) return false;
+      if (input.value !== undefined && scope.valueSha256 !== sha256(String(input.value))) return false;
       return true;
     });
   }
@@ -253,17 +246,14 @@ export class BrowserAdapter {
   async navigate(raw, context) {
     const session = await this.ensure(context);
     const url = await this.checkUrl(raw, context, session);
-    const explicitlyAllowed = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])].some((domain) => hostnameMatches(url.hostname, domain));
-    session.egress.authorizeNavigation(url, { allowPrivate: explicitlyAllowed });
-    const blockedBefore = session.egress.blocked.length;
+    session.sensitiveInput = false;
+    session.externalAction = false;
     const loaded = session.cdp.once("Page.loadEventFired", 15000).catch(() => null);
     const result = await session.cdp.send("Page.navigate", { url: url.href });
-    if (result.errorText && session.egress.blocked.length > blockedBefore) {
-      const blocked = session.egress.blocked.at(-1);
-      await this.checkUrl(blocked.url, context, { ...session, currentOrigin: session.currentOrigin ?? url.origin });
-    }
+    this.throwPolicyError(session);
     invariant(!result.errorText, "VALIDATION_FAILED", `Browser navigation failed: ${result.errorText}`);
     await loaded;
+    this.throwPolicyError(session);
     const location = await this.evaluate(session, "location.href");
     const final = await this.checkUrl(location, context, { ...session, currentOrigin: session.currentOrigin ?? url.origin });
     session.currentOrigin = final.origin;
@@ -278,6 +268,7 @@ export class BrowserAdapter {
 
   async structure(context) {
     const session = await this.ensure(context);
+    this.throwPolicyError(session);
     const tree = await session.cdp.send("Accessibility.getFullAXTree", { depth: 12 });
     const nodes = (tree.nodes ?? []).filter((node) => !node.ignored).slice(0, 2000).map((node) => ({
       nodeId: node.nodeId,
@@ -329,20 +320,20 @@ export class BrowserAdapter {
     invariant(info, "NOT_FOUND", "Browser element was not found");
     const text = `${info.text} ${info.href ?? ""}`.toLowerCase();
     let action = input.action ?? "click";
-    if (info.type === "submit" || info.tag === "button" && /(submit|send|publish|delete|remove|buy|purchase|pay|grant|authorize|login|sign in)/i.test(text)) action = "submit-form";
+    const dangerous = (info.tag === "button" || info.type === "submit") && /(\b(send|publish|delete|remove|buy|purchase|pay|grant|authorize|login|sign in)\b|发送|发布|删除|购买|支付|付款|授权|登录)/i.test(text);
+    if (dangerous) action = "external-change";
     if (info.href) {
-      const target = await this.checkUrl(info.href, context, session);
-      const explicit = [...this.config.browser.allowedDomains, ...(context.permission.network.domains ?? [])].some((domain) => hostnameMatches(target.hostname, domain));
-      session.egress.authorizeNavigation(target, { allowPrivate: explicit });
+      await this.checkUrl(info.href, context);
     }
-    if (this.config.browser.requireApprovalFor.includes(action)) {
+    if (dangerous || action === "external-change" || !["submit-form", "upload-file"].includes(action) && this.config.browser.requireApprovalFor.includes(action)) {
       await this.requireActionApproval(action, input, context);
-      session.mutatingRequestAllowance = { origin: session.currentOrigin, remaining: 1, expiresAt: Date.now() + 10_000 };
+      session.externalAction = true;
     }
     const selector = JSON.stringify(input.selector);
     const loaded = info.href ? session.cdp.once("Page.loadEventFired", 3000).catch(() => null) : null;
     const clicked = await this.evaluate(session, `(() => { const e=document.querySelector(${selector}); if(!e) return false; e.click(); return true; })()`);
     if (loaded) await loaded;
+    this.throwPolicyError(session);
     const location = await this.evaluate(session, "location.href");
     const final = await this.checkUrl(location, context, session);
     session.currentOrigin = final.origin;
@@ -352,7 +343,13 @@ export class BrowserAdapter {
   async input(input, context) {
     const session = await this.ensure(context);
     invariant(typeof input.selector === "string" && typeof input.value === "string", "VALIDATION_FAILED", "browser_input requires selector and value");
-    await this.requireActionApproval(input.action ?? "enter-sensitive-data", input, context);
+    const info = await this.elementInfo(session, input.selector);
+    invariant(info, "NOT_FOUND", "Browser element was not found");
+    const sensitive = info.type === "password" || input.action === "enter-sensitive-data" || sensitiveData({ body: input.value, sensitive: input.sensitive === true, sourcePaths: input.sourcePaths ?? [] }, this.network.settings).length > 0;
+    if (sensitive) {
+      await this.requireActionApproval("enter-sensitive-data", input, context);
+      session.sensitiveInput = true;
+    }
     const selector = JSON.stringify(input.selector);
     const value = JSON.stringify(input.value);
     const changed = await this.evaluate(session, `(() => { const e=document.querySelector(${selector}); if(!e) return false; e.focus(); e.value=${value}; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return true; })()`);
@@ -363,6 +360,7 @@ export class BrowserAdapter {
     const session = this.sessions.get(runId);
     if (!session) return;
     this.sessions.delete(runId);
+    session.abort.abort();
     session.cdp.close();
     try { process.kill(-session.child.pid, "SIGTERM"); } catch {}
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));

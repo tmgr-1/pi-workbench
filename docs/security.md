@@ -47,17 +47,21 @@ Workbench 不把 hostname allowlist 转换为原始网络权限，因为 network
 
 ## Web 与浏览器出站
 
-`web-cli-fetch/search` 只执行 HTTP(S) GET，限制响应大小和超时。每个初始 URL 与重定向均：
+完整用法与配置见 [Web 与 Git 审批策略](network-policy.md)。公开 GET/HEAD、搜索和不含敏感信息的只读 POST 默认允许；敏感传输、外部系统变更、内网访问和文件下载分别审批。每个初始 URL 与重定向均：
 
 1. 规范化精确 hostname；
-2. 检查 Brief/配置/Approval 范围；
+2. 检查配置、精确审批范围和敏感/副作用声明；
 3. 解析 DNS；
-4. 拒绝 loopback、私网、链路本地、文档、基准、保留、组播与映射私网地址；
+4. 对 loopback、私网、链路本地、文档、基准、保留、组播与映射私网地址要求精确访问审批；禁止访问管理端口；
 5. 把实际连接固定到已检查的地址，减小 DNS rebinding 风险。
 
-私网/loopback 仅供显式测试，必须有与目标 authority 完全匹配且未过期的 network Approval。
+经过内网再重定向到公网，仍然要求内网那一跳的审批。审批绑定 origin（含端口）与解析 IP；下载另绑定最终 URL 与保存位置。旧域名批准不授予新权限。
 
-浏览器每 Run 使用独立 profile，强制经本地 egress proxy；Chrome 自身设置 host resolver block、禁用 QUIC/WebRTC 泄漏、拒绝下载。CDP Fetch 拦截非 GET 请求。输入敏感数据、上传、提交、发送、发布、删除、购买、授权和登录状态变化要求绑定 origin、selector、action 与 value hash 的 Approval，并且原动作不执行。
+浏览器每 Run 使用独立 profile；CDP Fetch 将受控页面的 HTTP(S) 请求交给同一策略和 DNS 固定传输层，再回填响应。默认拒绝的 egress proxy 封锁未受控的背景/新窗口出站，Chrome 禁用 QUIC/WebRTC 泄漏和原生下载。普通搜索输入及查询提交无需单独审批；敏感输入、高风险动作和实际敏感/副作用传输分别检查。只提供受控页面功能，不支持 opaque 文件表单上传或 WebSocket。
+
+Git 远程操作使用独立的下载/推送批准和 smart-HTTP 转发器，Git 进程仍处于断网 namespace。传输阶段不加载 workspace Git 配置和 hooks；撤销转发能力后才处理本地工作树。push 绑定提交及可达历史，审批前必须检查其中的秘密；授权下载不会授权 push 或 Shell 联网。
+
+敏感识别依赖声明、来源路径、凭据/字段模式与配置词，并非完备 DLP。模型必须如实声明未知业务副作用；协议检查不能理解所有项目秘密和业务含义。
 
 Chrome 使用 `--no-sandbox`，但只允许在外层强制 bubblewrap 沙箱中启动；若外层隔离不可用，BrowserAdapter 失败关闭。
 

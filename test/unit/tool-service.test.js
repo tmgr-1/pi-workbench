@@ -57,7 +57,7 @@ test("loopback web fetch requires an exact Approval and pins the approved addres
   await assert.rejects(tools.allowedNetworkTarget("http://127.0.0.1/", context), { code: "APPROVAL_REQUIRED" });
   assert.equal(approvals, 1);
 
-  context.permission.grants = [{ type: "network", requestedScope: { domain: "127.0.0.1", protocol: "http:", action: "fetch" } }];
+  context.permission.grants = [{ type: "network.access", expiresAt: new Date(Date.now() + 60000).toISOString(), requestedScope: { origin: "http://127.0.0.1", addresses: ["127.0.0.1"] } }];
   const target = await tools.allowedNetworkTarget("http://127.0.0.1/probe", context);
   assert.equal(target.url.hostname, "127.0.0.1");
   assert.equal(target.endpoint.address, "127.0.0.1");

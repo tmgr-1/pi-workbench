@@ -83,6 +83,25 @@ permissions:
     allowPermanentGlobalGrant: false
     deduplicateEquivalentRequests: true
 
+network:
+  # public: 公网默认允许；allowlist: 名单外须审批；off: 禁用受控联网。
+  # 内网始终审批，管理控制台始终禁止通用工具访问。
+  mode: public
+  allowedDomains: []
+  protectedLocalPorts: [43117]
+  sensitivePaths: [".env", ".env.*", "**/.env", "**/.env.*", "**/*.key", "**/*.pem", "**/secrets/**"]
+  sensitiveTerms: []
+
+web:
+  maxResponseBytes: 2097152
+  maxDownloadBytes: 104857600
+  maxRequestBytes: 2097152
+  timeoutMs: 30000
+
+git:
+  maxTransferBytes: 268435456
+  timeoutMs: 300000
+
 sandbox:
   requiredForUnattendedRuns: true
   linuxBackend: bubblewrap
@@ -121,8 +140,6 @@ browser:
   allowedDomains: []
   requireApprovalFor:
     - enter-sensitive-data
-    - upload-file
-    - submit-form
     - send
     - publish
     - delete

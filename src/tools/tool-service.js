@@ -1,13 +1,12 @@
 import { constants } from "node:fs";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { lookup } from "node:dns/promises";
-import { open, readdir } from "node:fs/promises";
+import { open, readdir, lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
 import { atomicWrite, ensureDir, sha256 } from "../core/fs.js";
 import { PermissionBroker } from "../permissions/permission-broker.js";
-import { hostnameMatches, normalizeHostname, privateAddress } from "../browser/egress-proxy.js";
+import { NetworkPolicy, urlScope, scopeHash } from "../permissions/network-policy.js";
+import { attachmentResponse, policyRequest } from "../network/http-client.js";
+import { GitService } from "./git-service.js";
 
 const TEXT_LIMIT = 1024 * 1024;
 
@@ -58,40 +57,6 @@ async function walk(root, options = {}) {
   return { items: results, truncated: results.length >= maximum };
 }
 
-function requestPinned(target, endpoint, options = {}) {
-  return new Promise((resolvePromise, reject) => {
-    const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
-    const request = transport({
-      protocol: target.protocol,
-      hostname: normalizeHostname(target.hostname),
-      port: target.port || undefined,
-      path: `${target.pathname}${target.search}`,
-      method: "GET",
-      headers: { "user-agent": "Pi-Workbench/0.3", accept: "*/*" },
-      family: endpoint.family,
-      lookup: (_hostname, _options, callback) => callback(null, endpoint.address, endpoint.family),
-    }, (response) => {
-      const chunks = [];
-      let length = 0;
-      response.on("data", (chunk) => {
-        length += chunk.length;
-        if (length > options.maxBytes) {
-          request.destroy(new PiWorkError("VALIDATION_FAILED", "Remote content is too large"));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      response.once("end", () => resolvePromise({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks) }));
-      response.once("error", reject);
-    });
-    request.once("error", reject);
-    const abort = () => request.destroy(new PiWorkError("VALIDATION_FAILED", "HTTP request was aborted", { retryable: true }));
-    options.signal?.addEventListener("abort", abort, { once: true });
-    request.once("close", () => options.signal?.removeEventListener("abort", abort));
-    request.end();
-  });
-}
-
 export class ToolService {
   constructor(config, store, sandbox, browser = null, processManager = null) {
     this.config = config;
@@ -100,6 +65,8 @@ export class ToolService {
     this.browser = browser;
     this.processManager = processManager;
     this.permissions = new PermissionBroker(config, store);
+    this.network = browser?.network ?? new NetworkPolicy(config, store);
+    this.git = new GitService(this);
   }
 
   async execute(name, input, context) {
@@ -130,6 +97,8 @@ export class ToolService {
       web_cli_search: this.webSearch.bind(this),
       "web-cli-fetch": this.webFetch.bind(this),
       "web-cli-search": this.webSearch.bind(this),
+      web_download: this.webDownload.bind(this),
+      ...Object.fromEntries(["clone", "fetch", "pull", "push"].map(operation => [`git_${operation}`, (input, context) => this.git.execute(operation, input, context)])),
       browser_navigate: this.browserNavigate.bind(this),
       browser_structure: this.browserStructure.bind(this),
       browser_screenshot: this.browserScreenshot.bind(this),
@@ -319,79 +288,71 @@ export class ToolService {
     return safeResult({ ...result, stdout: result.stdout.slice(0, this.config.context.objectizeToolOutputAfterBytes), stderr: result.stderr.slice(0, this.config.context.objectizeToolOutputAfterBytes), contextRefId });
   }
 
-  async allowedNetworkTarget(url, context, reason = "Fetch public web content for the current Brief") {
-    let parsed;
-    try { parsed = new URL(url); } catch { throw new PiWorkError("VALIDATION_FAILED", "Invalid URL"); }
-    invariant(["http:", "https:"].includes(parsed.protocol), "PERMISSION_DENIED", "Only HTTP(S) URLs are allowed");
-    invariant(!parsed.username && !parsed.password, "PERMISSION_DENIED", "Credentials in URLs are forbidden");
-    const hostname = normalizeHostname(parsed.hostname);
-    const allowed = context.permission.network.domains.some((domain) => hostnameMatches(hostname, domain));
-    if (!allowed) {
-      const approval = await this.store.requestApproval({
-        goalId: context.goalId,
-        workItemId: context.workItemId,
-        runId: context.runId,
-        type: "network",
-        reason,
-        requestedScope: { domain: hostname, protocol: parsed.protocol, action: "fetch" },
-        proposedAction: `Fetch bounded HTTP(S) content from ${hostname}`,
-      });
-      throw new PiWorkError("APPROVAL_REQUIRED", `Network domain is not in this Work Item allowlist: ${hostname}`, { details: { approvalId: approval.id, action: `network ${hostname}` } });
+  async allowedNetworkTarget(url, context) { return this.network.target(url, context); }
+
+  async webInput(input, context) {
+    this.ensureWorker(context);
+    const method = String(input.method ?? "GET").toUpperCase();
+    invariant(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"].includes(method), "VALIDATION_FAILED", "Unsupported HTTP method");
+    invariant(["read", "external-change"].includes(input.effect ?? "read"), "VALIDATION_FAILED", "effect must be read or external-change");
+    const headers = {};
+    invariant(!input.headers || typeof input.headers === "object" && !Array.isArray(input.headers), "VALIDATION_FAILED", "headers must be an object");
+    for (const [key, value] of Object.entries(input.headers ?? {})) {
+      invariant(/^[A-Za-z0-9-]+$/.test(key) && typeof value === "string" && !/[\r\n]/.test(value), "VALIDATION_FAILED", "Invalid HTTP header");
+      invariant(!/^(host|connection|content-length|transfer-encoding|proxy-.*|upgrade|te|trailer)$/i.test(key), "PERMISSION_DENIED", "Transport-controlled header is forbidden");
+      headers[key.toLowerCase()] = value;
     }
-    let addresses;
-    try { addresses = await lookup(hostname, { all: true, verbatim: true }); }
-    catch (error) { throw new PiWorkError("VALIDATION_FAILED", `DNS resolution failed for ${hostname}`, { cause: error, retryable: true }); }
-    invariant(addresses.length > 0, "VALIDATION_FAILED", `DNS returned no addresses for ${hostname}`);
-    if (addresses.some((entry) => privateAddress(entry.address))) {
-      const explicitlyApproved = context.permission.grants.some((grant) => {
-        const scope = grant.requestedScope ?? {};
-        return grant.type === "network" && scope.domain === hostname && scope.action === "fetch" && (!scope.protocol || scope.protocol === parsed.protocol) && (!grant.expiresAt || Date.parse(grant.expiresAt) > Date.now());
-      });
-      if (!explicitlyApproved) {
-        const approval = await this.store.requestApproval({
-          goalId: context.goalId,
-          workItemId: context.workItemId,
-          runId: context.runId,
-          type: "network",
-          reason: `Private or loopback HTTP target requires explicit user approval: ${hostname}`,
-          requestedScope: { domain: hostname, protocol: parsed.protocol, action: "fetch" },
-          risk: "high",
-          proposedAction: `Connect to the exact private HTTP(S) hostname ${hostname}`,
-        });
-        throw new PiWorkError("APPROVAL_REQUIRED", `Private or loopback network target requires Approval: ${hostname}`, { details: { approvalId: approval.id, action: `network ${hostname}` } });
-      }
+    let body = input.body === undefined ? "" : typeof input.body === "string" ? input.body : JSON.stringify(input.body);
+    invariant(input.sourcePaths === undefined || Array.isArray(input.sourcePaths) && input.sourcePaths.every(path => typeof path === "string"), "VALIDATION_FAILED", "sourcePaths must be an array of paths");
+    const sourcePaths = [...(input.sourcePaths ?? [])];
+    if (input.bodyPath) {
+      invariant(input.body === undefined, "VALIDATION_FAILED", "Specify body or bodyPath, not both");
+      const requested = await this.pathRequest(context, input.bodyPath, "read", "Read the HTTP request body");
+      body = (await readRegularNoFollow(requested.canonical, this.config.web?.maxRequestBytes ?? TEXT_LIMIT)).content;
+      sourcePaths.push(requested.displayPath);
     }
-    return { url: parsed, endpoint: addresses[0] };
+    invariant(!["GET", "HEAD"].includes(method) || !body, "VALIDATION_FAILED", "GET and HEAD cannot carry a request body");
+    invariant(Buffer.byteLength(body) <= (this.config.web?.maxRequestBytes ?? TEXT_LIMIT), "VALIDATION_FAILED", "Request body is too large");
+    if (body && !headers["content-type"]) headers["content-type"] = typeof input.body === "object" ? "application/json" : "text/plain; charset=utf-8";
+    return { url: input.url, method, headers, body, effect: input.effect ?? "read", sensitive: input.sensitive === true, sourcePaths };
   }
 
   async webFetch(input, context) {
-    this.ensureWorker(context);
-    const redirectCount = Number(input._redirectCount ?? 0);
-    invariant(redirectCount <= 5, "VALIDATION_FAILED", "Too many HTTP redirects");
-    const target = await this.allowedNetworkTarget(input.url, context);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.min(input.timeoutMs ?? 15000, 30000));
-    const signal = context.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal;
-    try {
-      const response = await requestPinned(target.url, target.endpoint, { signal, maxBytes: 2 * 1024 * 1024 });
-      invariant(response.status >= 200 && response.status < 400, "VALIDATION_FAILED", `HTTP request failed with status ${response.status}`);
-      if (response.status >= 300) {
-        const location = response.headers.location;
-        invariant(location, "VALIDATION_FAILED", "Redirect has no Location header");
-        const nextUrl = new URL(location, target.url).href;
-        await this.allowedNetworkTarget(nextUrl, context, `Follow a web redirect from ${target.url.hostname}`);
-        return this.webFetch({ ...input, url: nextUrl, _redirectCount: redirectCount + 1 }, context);
-      }
-      const contentLength = Number(response.headers["content-length"] ?? 0);
-      invariant(!contentLength || contentLength <= 2 * 1024 * 1024, "VALIDATION_FAILED", "Remote content is too large");
-      const body = response.body;
-      invariant(body.length <= 2 * 1024 * 1024, "VALIDATION_FAILED", "Remote content is too large");
-      const text = body.toString("utf8");
-      const ref = await this.store.createContext(context.goalId, { workItemId: context.workItemId, sessionId: context.sessionId, kind: "RESEARCH", title: target.url.href, summary: `HTTP ${response.status}; ${body.length} bytes of untrusted external content`, content: text, source: { url: target.url.href }, trustLevel: "untrusted-external" });
-      return safeResult({ url: target.url.href, status: response.status, mediaType: response.headers["content-type"] ?? null, content: text.slice(0, this.config.context.objectizeToolOutputAfterBytes), truncated: text.length > this.config.context.objectizeToolOutputAfterBytes, contextRefId: ref.id });
-    } finally {
-      clearTimeout(timer);
-    }
+    const request = await this.webInput(input, context);
+    const timeout = Math.max(1, Math.min(Number(input.timeoutMs) || this.config.web?.timeoutMs || 30000, this.config.web?.timeoutMs || 30000));
+    const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(context.signal ? [context.signal] : [])]);
+    const response = await policyRequest(this.network, request, context, {
+      signal, maxBytes: this.config.web?.maxResponseBytes ?? 2 * TEXT_LIMIT,
+      onResponse: result => {
+        invariant(result.status >= 200 && result.status < 300, "VALIDATION_FAILED", `HTTP request failed with status ${result.status}`);
+        invariant(request.method === "HEAD" || !attachmentResponse(result.headers), "PERMISSION_DENIED", "This response is a file download. Use web_download with an explicit destination and obtain download Approval.");
+      },
+    });
+    const text = response.body.toString("utf8");
+    invariant(!response.body.includes(0) && Buffer.from(text).equals(response.body), "PERMISSION_DENIED", "This response is not UTF-8 text. Use web_download with an explicit destination and obtain download Approval.");
+    const ref = await this.store.createContext(context.goalId, { workItemId: context.workItemId, sessionId: context.sessionId, kind: "RESEARCH", title: new URL(response.url).origin, summary: `HTTP ${response.status}; ${response.body.length} bytes of untrusted external content`, content: text, source: urlScope(response.url), trustLevel: "untrusted-external" });
+    const limit = this.config.context.objectizeToolOutputAfterBytes;
+    return safeResult({ url: response.url, status: response.status, mediaType: response.headers["content-type"] ?? null, content: text.slice(0, limit), truncated: text.length > limit, contextRefId: ref.id });
+  }
+
+  async webDownload(input, context) {
+    const request = await this.webInput({ ...input, method: "GET" }, context);
+    invariant(typeof input.path === "string" && input.path.length > 0, "VALIDATION_FAILED", "A download destination path is required");
+    const destination = await this.pathRequest(context, input.path, "write", "Save the downloaded file at the exact destination");
+    invariant(!await lstat(destination.canonical).catch(error => { if (error.code === "ENOENT") return null; throw error; }), "REVISION_CONFLICT", "Download destination already exists; files are never overwritten");
+    const signal = AbortSignal.any([AbortSignal.timeout(this.config.web?.timeoutMs ?? 30000), ...(context.signal ? [context.signal] : [])]);
+    const result = await policyRequest(this.network, request, context, {
+      signal, maxBytes: this.config.web?.maxDownloadBytes ?? 100 * TEXT_LIMIT,
+      onResponse: async response => {
+        invariant(response.status >= 200 && response.status < 300, "VALIDATION_FAILED", `HTTP request failed with status ${response.status}`);
+        await this.network.requireGrant(context, "web.download", { ...urlScope(response.url), destination: destination.canonical }, `Download from ${new URL(response.url).origin} to ${destination.displayPath}; the grant binds the final URL and does not authorize execution.`, "medium");
+      },
+    });
+    await ensureDir(dirname(destination.canonical));
+    invariant(await realpath(dirname(destination.canonical)) === dirname(destination.canonical), "PERMISSION_DENIED", "Download parent directory changed");
+    const handle = await open(destination.canonical, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { await handle.writeFile(result.body); await handle.sync(); } finally { await handle.close(); }
+    return safeResult({ path: destination.displayPath, bytesWritten: result.body.length, sha256: sha256(result.body), source: urlScope(result.url) });
   }
 
   async webSearch(input, context) {
@@ -400,7 +361,7 @@ export class ToolService {
     const endpoint = input.endpoint ?? "https://html.duckduckgo.com/html/";
     const url = new URL(endpoint);
     url.searchParams.set("q", query);
-    const result = await this.webFetch({ url: url.href }, context);
+    const result = await this.webFetch({ url: url.href, sensitive: input.sensitive, sourcePaths: input.sourcePaths }, context);
     return { ...result, query };
   }
 
@@ -445,6 +406,7 @@ export class ToolService {
   }
 
   auditInput(name, input) {
+    if (/web|browser_navigate|git_/.test(name)) return { requestSha256: scopeHash(input), method: input.method ?? "GET", effect: input.effect ?? null };
     if (["write", "edit", "browser_input"].includes(name)) return { ...input, content: undefined, oldText: undefined, newText: undefined, value: input.value ? `<redacted:${String(input.value).length}>` : undefined };
     if (name === "bash") return { commandHash: sha256(input.command ?? ""), cwd: input.cwd ?? null };
     return input;
@@ -452,7 +414,7 @@ export class ToolService {
 
   resultSummary(result) {
     if (!result || typeof result !== "object") return String(result).slice(0, 500);
-    return Object.fromEntries(Object.entries(result).filter(([key, value]) => !["content", "stdout", "stderr", "data"].includes(key) && typeof value !== "object").slice(0, 20));
+    return Object.fromEntries(Object.entries(result).filter(([key, value]) => !["content", "stdout", "stderr", "data", "url", "query"].includes(key) && typeof value !== "object").slice(0, 20));
   }
 }
 

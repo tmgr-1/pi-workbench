@@ -1,0 +1,132 @@
+import { createServer } from "node:http";
+import { mkdtemp, lstat, realpath, rm } from "node:fs/promises";
+import { dirname, join, relative, isAbsolute, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { atomicJson } from "../core/fs.js";
+import { PiWorkError, invariant } from "../core/errors.js";
+import { policyRequest } from "../network/http-client.js";
+
+export function gitRepository(raw) {
+  let url;
+  try { url = new URL(raw); } catch { throw new PiWorkError("VALIDATION_FAILED", "Git requires an explicit HTTP(S) repository URL"); }
+  invariant(["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash, "PERMISSION_DENIED", "Git remote tools support credential-free HTTP(S) URLs only; SSH, git://, URL credentials and query tokens are not supported");
+  return url.href.replace(/\/+$/, "");
+}
+
+export function gitBranch(value) {
+  invariant(typeof value === "string" && value.length <= 250 && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) && !value.includes("..") && !value.includes("//") && !value.includes("@{") && !value.endsWith(".") && value.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock")), "VALIDATION_FAILED", "Specify one plain branch name, not an option, refspec, wildcard or revision expression");
+  return value;
+}
+
+export function gitRequestPath(raw, method, operation) {
+  const url = new URL(raw, "http://relay.invalid");
+  const service = operation === "push" ? "git-receive-pack" : "git-upload-pack";
+  const advertisement = method === "GET" && url.pathname === "/repo/info/refs" && url.search === `?service=${service}`;
+  const exchange = method === "POST" && url.pathname === `/repo/${service}` && !url.search;
+  invariant(advertisement || exchange, "PERMISSION_DENIED", "Git relay only permits the approved smart-HTTP protocol operation");
+  return `${url.pathname.slice("/repo".length)}${url.search}`;
+}
+
+export class GitService {
+  constructor(tools) { this.tools = tools; }
+
+  async execute(operation, input, context) {
+    const { tools } = this;
+    tools.ensureWorker(context);
+    invariant(["clone", "fetch", "pull", "push"].includes(operation), "VALIDATION_FAILED", "Unknown Git operation");
+    invariant(typeof input.directory === "string" && input.directory.length > 0, "VALIDATION_FAILED", "Git requires an explicit workspace directory");
+    const repository = gitRepository(input.repository);
+    const branch = gitBranch(input.branch);
+    const path = await tools.pathRequest(context, input.directory, operation === "push" ? "read" : "write", `Git ${operation} at this directory`);
+    // Unlike file tools, the Git sandbox mounts only this workspace. Do not
+    // promise an outside-path grant that cannot safely be represented here.
+    const workspace = await realpath(context.permission.workspace);
+    const relation = relative(workspace, path.canonical);
+    invariant(relation !== ".." && !relation.startsWith(`..${sep}`) && !isAbsolute(relation), "PERMISSION_DENIED", "Git remote directory must be inside the Goal workspace");
+    const existing = await lstat(path.canonical).catch(error => { if (error.code === "ENOENT") return null; throw error; });
+    if (operation === "clone") invariant(!existing, "REVISION_CONFLICT", "Git clone destination must not exist");
+    else {
+      invariant(existing?.isDirectory() && !existing.isSymbolicLink(), "PERMISSION_DENIED", "Git directory must be a regular workspace directory");
+      const git = await lstat(join(path.canonical, ".git")).catch(() => null);
+      invariant(git?.isDirectory() && !git.isSymbolicLink(), "PERMISSION_DENIED", "Git remote tools require a normal .git directory; linked worktrees, submodules and bare working repositories are not supported");
+      const objects = await lstat(join(path.canonical, ".git", "objects")).catch(() => null);
+      invariant(objects?.isDirectory() && !objects.isSymbolicLink(), "PERMISSION_DENIED", "Git object storage must be a normal directory");
+    }
+    let commit = null;
+    if (operation === "push") {
+      const probe = await tools.sandbox.run(["/usr/bin/git", "-C", path.canonical, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`], {
+        workspace, workspaceWritable: false, cwd: workspace, temporary: path.runTemporary, cleanupTemporary: false, network: false,
+        environmentOverrides: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" }, signal: context.signal,
+      });
+      invariant(probe.exitCode === 0 && /^[a-f0-9]{40}\s*$/.test(probe.stdout), "VALIDATION_FAILED", "Cannot resolve this local branch to a SHA-1 commit");
+      commit = probe.stdout.trim();
+    }
+    const scope = { repository, operation, directory: path.canonical, branch, commit };
+    await tools.network.target(repository, context);
+    const type = operation === "push" ? "git.push" : "git.transfer";
+    await tools.network.requireGrant(context, type, scope, operation === "push"
+      ? `Push commit ${commit} and its reachable history from ${path.displayPath} to ${repository}, branch ${branch}. This changes the remote and may upload sensitive files from history; review the history before approving.`
+      : `Download Git branch ${branch} from ${repository} using ${operation} at ${path.displayPath}. No push, hooks or submodule downloads are authorized.`, operation === "push" ? "high" : "medium");
+    const temporary = await mkdtemp(join(tmpdir(), "pi-work-git-"));
+    const sockets = new Set();
+    let policyError = null;
+    let transfersClosed = false;
+    let transferred = 0;
+    const signal = AbortSignal.any([AbortSignal.timeout(tools.config.git.timeoutMs), ...(context.signal ? [context.signal] : [])]);
+    const relay = createServer((request, response) => {
+      (async () => {
+        if (request.method === "POST" && request.url === "/finish") { transfersClosed = true; response.writeHead(204).end(); return; }
+        invariant(!transfersClosed, "PERMISSION_DENIED", "Git relay is closed for workspace integration");
+        const suffix = gitRequestPath(request.url, request.method, operation);
+        const chunks = [];
+        for await (const chunk of request) {
+          transferred += chunk.length;
+          invariant(transferred <= tools.config.git.maxTransferBytes, "VALIDATION_FAILED", "Git transfer exceeds git.maxTransferBytes");
+          chunks.push(chunk);
+        }
+        const result = await policyRequest(tools.network, {
+          url: `${repository}${suffix}`, method: request.method, body: Buffer.concat(chunks),
+          headers: { "content-type": request.headers["content-type"] ?? "application/octet-stream", "git-protocol": "version=0" },
+        }, context, {
+          signal, targetOnly: true, maxBytes: tools.config.git.maxTransferBytes - transferred,
+          onRedirect: async next => {
+            const ending = suffix.split("?")[0];
+            invariant(next.pathname.endsWith(ending) && next.search === new URL(`http://relay.invalid${suffix}`).search, "PERMISSION_DENIED", "Git redirect must preserve the smart-HTTP endpoint");
+            const destination = gitRepository(`${next.origin}${next.pathname.slice(0, -ending.length)}`);
+            // Approval of an alias does not silently authorize a different repo.
+            await tools.network.requireGrant(context, type, { ...scope, repository: destination }, `Git ${operation} redirected to ${destination}; approve this repository with the same branch, directory and commit`);
+          },
+        });
+        transferred += result.body.length;
+        invariant(transferred <= tools.config.git.maxTransferBytes, "VALIDATION_FAILED", "Git transfer exceeds git.maxTransferBytes");
+        response.writeHead(result.status, { "content-type": result.headers["content-type"] ?? "application/octet-stream" });
+        response.end(result.body);
+      })().catch(error => {
+        policyError ??= error;
+        if (!response.headersSent) response.writeHead(403);
+        response.end("Pi Workbench Git policy denied this request");
+      });
+    });
+    relay.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
+    try {
+      await new Promise((resolvePromise, reject) => { relay.once("error", reject); relay.listen(join(temporary, "relay.sock"), resolvePromise); });
+      await atomicJson(join(temporary, "operation.json"), { ...scope, maxBytes: tools.config.git.maxTransferBytes, limits: tools.config.sandbox.limits });
+      const runner = fileURLToPath(new URL("../../scripts/git-runner.mjs", import.meta.url));
+      const node = await realpath(process.execPath);
+      const result = await tools.sandbox.run([node, runner, "/tmp/operation.json"], {
+        workspace, workspaceWritable: operation !== "push", cwd: workspace, temporary, cleanupTemporary: false,
+        network: false, runtimePaths: [runner, dirname(node)], signal,
+        environmentOverrides: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_SYSTEM: "/dev/null" },
+        timeoutMs: tools.config.git.timeoutMs, maxOutputBytes: 128 * 1024,
+      });
+      if (policyError) throw policyError;
+      invariant(result.exitCode === 0, "VALIDATION_FAILED", `Git ${operation} failed: ${result.stderr.slice(-4000) || result.stdout.slice(-4000)}`, { exitCode: result.exitCode });
+      return { ok: true, operation, repository, directory: path.displayPath, branch, commit, transferredBytes: transferred, stdout: result.stdout, stderr: result.stderr };
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolvePromise => relay.close(resolvePromise));
+      await rm(temporary, { recursive: true, force: true });
+    }
+  }
+}

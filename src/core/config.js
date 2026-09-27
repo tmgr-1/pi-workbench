@@ -18,6 +18,9 @@ const CONFIG_SHAPE = Object.freeze({
   worker: { defaultRole: null, defaultBudget: { tokenLimit: null, timeLimitSeconds: null, maxTurns: null, maxToolCalls: null }, requireHandoff: null, checkpointAfterToolCalls: null },
   context: { disablePiAutomaticCompaction: null, hardInputBudgetTokens: null, reserveOutputTokens: null, objectizeToolOutputAfterBytes: null, contextOpenMaxBytes: null, contextOpenChunkMaxBytes: null, retryOnContextOverflow: null },
   permissions: { defaultDecision: null, askForUnknownPaths: null, environmentAllowlist: null, hardDeniedPaths: null, hardDeniedCommands: null, approvals: { defaultTtlMinutes: null, allowPermanentGlobalGrant: null, deduplicateEquivalentRequests: null } },
+  network: { mode: null, allowedDomains: null, protectedLocalPorts: null, sensitivePaths: null, sensitiveTerms: null },
+  web: { maxResponseBytes: null, maxDownloadBytes: null, maxRequestBytes: null, timeoutMs: null },
+  git: { maxTransferBytes: null, timeoutMs: null },
   sandbox: { requiredForUnattendedRuns: null, linuxBackend: null, failOpen: null, network: { mode: null, shellAllowedDomains: null }, limits: { commandTimeoutMs: null, maxProcesses: null, maxMemoryMb: null } },
   managedProcess: { enabled: null, maxActive: null, defaultHardTimeoutSeconds: null, maxHardTimeoutSeconds: null, stopGraceSeconds: null, heartbeatIntervalMs: null, maxLogBytesPerStream: null, maxLogReadBytes: null, maxArtifactBytes: null, workspaceAccess: null, limits: { maxProcesses: null, maxMemoryMb: null } },
   browser: { enabled: null, executable: null, profileRoot: null, inheritDefaultUserProfile: null, allowPublicReadNavigation: null, allowedDomains: null, requireApprovalFor: null },
@@ -281,6 +284,16 @@ export function validateConfig(config) {
   strings(config.permissions.hardDeniedPaths, "permissions.hardDeniedPaths", 4096);
   for (const path of config.permissions.hardDeniedPaths) invariant(isAbsolute(path), "VALIDATION_FAILED", "Every hard-denied path must be absolute");
   strings(config.permissions.hardDeniedCommands, "permissions.hardDeniedCommands", 100);
+  invariant(["public", "allowlist", "off"].includes(config.network.mode), "VALIDATION_FAILED", "network.mode must be public, allowlist, or off");
+  strings(config.network.allowedDomains, "network.allowedDomains", 253);
+  config.network.allowedDomains.forEach(item => domain(item, "network.allowedDomains"));
+  invariant(Array.isArray(config.network.protectedLocalPorts), "VALIDATION_FAILED", "network.protectedLocalPorts must be an array");
+  config.network.protectedLocalPorts.forEach(port => integer(port, "network.protectedLocalPorts", 1, 65535));
+  strings(config.network.sensitivePaths, "network.sensitivePaths", 1000);
+  strings(config.network.sensitiveTerms, "network.sensitiveTerms", 1000);
+  for (const key of ["maxResponseBytes", "maxDownloadBytes", "maxRequestBytes", "timeoutMs"]) integer(config.web[key], `web.${key}`, 1, 1024 * 1024 * 1024);
+  integer(config.git.maxTransferBytes, "git.maxTransferBytes", 1, 1024 * 1024 * 1024);
+  integer(config.git.timeoutMs, "git.timeoutMs", 1000, 3600000);
   for (const key of ["dataDir", "stateDir", "cacheDir", "workspaceRoot"]) {
     invariant(typeof config.paths[key] === "string" && isAbsolute(config.paths[key]), "VALIDATION_FAILED", `paths.${key} must be absolute`);
     invariant(resolve(config.paths[key]) !== "/" && resolve(config.paths[key]) !== resolve(homedir()), "VALIDATION_FAILED", `paths.${key} cannot be the filesystem root or home directory`);
@@ -327,7 +340,7 @@ export function validateConfig(config) {
   strings(config.browser.allowedDomains, "browser.allowedDomains", 253);
   config.browser.allowedDomains.forEach((item) => domain(item, "browser.allowedDomains"));
   strings(config.browser.requireApprovalFor, "browser.requireApprovalFor", 100);
-  for (const action of ["enter-sensitive-data", "upload-file", "submit-form", "send", "publish", "delete", "purchase", "grant-access", "login-change"]) invariant(config.browser.requireApprovalFor.includes(action), "VALIDATION_FAILED", `browser.requireApprovalFor must include ${action}`);
+  for (const action of ["enter-sensitive-data", "send", "publish", "delete", "purchase", "grant-access", "login-change"]) invariant(config.browser.requireApprovalFor.includes(action), "VALIDATION_FAILED", `browser.requireApprovalFor must include ${action}`);
   invariant(["debug", "info", "warn", "error"].includes(config.logging.level), "VALIDATION_FAILED", "logging.level is invalid");
   boolean(config.logging.redactSecrets, "logging.redactSecrets");
   integer(config.logging.maxFileMb, "logging.maxFileMb", 1);
@@ -364,6 +377,7 @@ export async function loadConfig(options = {}) {
 export function redactConfig(config) {
   const redacted = structuredClone(config);
   if (redacted.service) redacted.service.tokenFile = "<redacted-path>";
+  if (redacted.network?.sensitiveTerms?.length) redacted.network.sensitiveTerms = ["<redacted-sensitive-terms>"];
   return redacted;
 }
 

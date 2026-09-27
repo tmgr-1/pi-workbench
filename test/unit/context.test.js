@@ -31,9 +31,13 @@ test("Worker resident context excludes Core Goal body and objectizes large tool 
   const item = await store.readWorkItem(decision.workItemId);
   const permission = await store.readPermissionSnapshot(goal.id, item.permissionSnapshotId);
   const manager = new ContextManager(fx.config, store);
+  permission.network = { mode: "browser-only", domains: [] }; // immutable pre-upgrade snapshot
   const context = { role: "WORKER", goalId: goal.id, workItemId: item.id, sessionId: item.sessionId, runId: "run_00000000000000ABCD", permission };
   const resident = await manager.residentContext(context);
   assert.equal(resident.includes("SECRET_CORE_MARKER"), false);
+  assert.match(resident, /Effective network policy: public/);
+  assert.doesNotMatch(resident, /network=browser-only/);
+  assert.equal(permission.network.mode, "browser-only", "context projection must not rewrite historical permission snapshots");
   const projected = await manager.project([{ role: "toolResult", toolName: "bash", content: [{ type: "text", text: "x".repeat(200) }] }], context);
   assert.match(JSON.stringify(projected), /上下文已卸载 ctx_/);
   assert.equal((await store.listContexts(goal.id)).length, 1);
