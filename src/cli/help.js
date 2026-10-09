@@ -251,25 +251,25 @@ const topics = {
   }),
 
   approval: topic("pi-work approval", "decide one approval request", {
-    usage: ["pi-work approval <approve|deny> <approval-id> [--comment TEXT] [--config FILE]"],
+    usage: ["pi-work approval approve <approval-id> [--once | --always] [--comment TEXT] [--config FILE]", "pi-work approval deny <approval-id> [--because TEXT] [--comment TEXT] [--config FILE]"],
     commands: [["approve", "Authorize the exact requested scope for a future permission snapshot."], ["deny", "Reject the requested scope."]],
     examples: [["pi-work help approval approve", "Read approval semantics."], ["pi-work approval deny approval_... --comment \"Not required\"", "Deny with an audit comment."]],
   }),
 
   "approval approve": topic("pi-work approval approve", "approve one exact requested scope", {
-    usage: ["pi-work approval approve <approval-id> [--comment TEXT] [--config FILE]"],
+    usage: ["pi-work approval approve <approval-id> [--once | --always] [--comment TEXT] [--config FILE]"],
     arguments: [["<approval-id>", "Required pending approval identifier."]],
-    options: [["--comment TEXT", "Optional audit comment, at most 2000 characters."], CONFIG_OPTION],
-    examples: [["pi-work approval approve approval_... --comment \"Allow this exact file on the next run\"", "Approve the request."]],
-    notes: ["Approval never resumes or replays the failed call. It creates a grant for a future Work Item permission snapshot and queues Supervisor Review."],
+    options: [["--once", "This time (default): one execution attempt by the next newly created Worker only. Unused permission does not pass to a later Worker."], ["--always", "Always in this Goal: reuse this exact approved scope in future Workers of this Goal, never globally."], ["--comment TEXT", "Optional audit comment, at most 2000 characters."], CONFIG_OPTION],
+    examples: [["pi-work approval approve approval_... --once", "Allow one attempt by the next new Worker."], ["pi-work approval approve approval_... --always", "Allow the exact requested scope throughout this Goal."]],
+    notes: ["Pending requests never expire; there is no duration or period approval. --once and --always are mutually exclusive. A one-shot is consumed before the protected attempt; failure or interruption never causes automatic replay. Another attempt needs a new request.", "Approval never resumes or replays the failed call. It creates a grant for a future Work Item permission snapshot and queues Supervisor Review."],
   }),
 
   "approval deny": topic("pi-work approval deny", "deny one approval request", {
-    usage: ["pi-work approval deny <approval-id> [--comment TEXT] [--config FILE]"],
+    usage: ["pi-work approval deny <approval-id> [--because TEXT] [--comment TEXT] [--config FILE]"],
     arguments: [["<approval-id>", "Required pending approval identifier."]],
-    options: [["--comment TEXT", "Optional audit explanation, at most 2000 characters."], CONFIG_OPTION],
-    examples: [["pi-work approval deny approval_... --comment \"Keep this path out of scope\"", "Deny the request."]],
-    notes: ["The decision is durable and queues Supervisor Review so the plan can adapt."],
+    options: [["--because TEXT", "Reject because: tell the Supervisor and later Workers how to adapt. Nonempty, at most 2000 characters."], ["--comment TEXT", "Optional audit explanation, also visible to Agents, at most 2000 characters."], CONFIG_OPTION],
+    examples: [["pi-work approval deny approval_...", "Reject without a reason."], ["pi-work approval deny approval_... --because \"Use public documentation instead of reading this shared file\"", "Reject and give planning guidance."]],
+    notes: ["The decision and reason are durable and enter Supervisor and Worker context. Supervisor Review can adapt the plan; rejection never grants permission."],
   }),
 
   process: topic("pi-work process", "operate the single Managed Process slot", {

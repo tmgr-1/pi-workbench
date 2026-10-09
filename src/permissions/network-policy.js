@@ -7,6 +7,7 @@ import { PiWorkError, invariant } from "../core/errors.js";
 import { sha256 } from "../core/fs.js";
 import { loadConfig } from "../core/config.js";
 import { scanPiWorkProcesses } from "../../scripts/process-scan.mjs";
+import { approvalFingerprint, authorizeGrant, scopeHash } from "./approval-grants.js";
 
 export const NETWORK_DEFAULTS = Object.freeze({ mode: "public", allowedDomains: [], protectedLocalPorts: [43117], sensitivePaths: [".env", ".env.*", "**/.env", "**/.env.*", "**/*.key", "**/*.pem", "**/secrets/**"], sensitiveTerms: [] });
 
@@ -41,13 +42,7 @@ export function privateAddress(address) {
   return /^2001:(?:0:|db8:|[12][0-9a-f]:)/.test(value) || value.startsWith("2002:");
 }
 
-function stable(value) {
-  if (Array.isArray(value)) return value.map(stable);
-  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]));
-  return value;
-}
-
-export function scopeHash(value) { return sha256(JSON.stringify(stable(value))); }
+export { scopeHash };
 export function urlScope(url) { const target = new URL(url); return { origin: target.origin, urlSha256: sha256(target.href) }; }
 
 export function sensitiveData({ url = "", headers = {}, body = "", sourcePaths = [], sensitive = false }, settings = NETWORK_DEFAULTS) {
@@ -109,12 +104,16 @@ export class NetworkPolicy {
     }
   }
 
-  hasGrant(context, type, scope) {
-    return (context.permission?.grants ?? []).some(grant => grant.type === type && grant.expiresAt && Date.parse(grant.expiresAt) > Date.now() && scopeHash(grant.requestedScope) === scopeHash(scope));
+  async hasGrant(context, type, scope) {
+    const grants = [...(context.permission?.grants ?? [])].sort((left, right) => Number(left.grantMode === "once") - Number(right.grantMode === "once"));
+    for (const grant of grants) {
+      if (grant.type === type && approvalFingerprint(type, grant.requestedScope) === approvalFingerprint(type, scope) && await authorizeGrant(this.store, grant, context)) return true;
+    }
+    return false;
   }
 
   async requireGrant(context, type, scope, reason, risk = "high") {
-    if (this.hasGrant(context, type, scope)) return;
+    if (await this.hasGrant(context, type, scope)) return;
     const approval = await this.store.requestApproval({ goalId: context.goalId, workItemId: context.workItemId, runId: context.runId, type, requestedScope: scope, reason, risk, proposedAction: reason });
     throw new PiWorkError("APPROVAL_REQUIRED", reason, { details: { approvalId: approval.id, type, requestedScope: scope } });
   }

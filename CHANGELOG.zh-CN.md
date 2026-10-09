@@ -16,6 +16,8 @@
 
 ### 变更
 
+- 人工审批无限等待（`defaultTtlMinutes: 0`），服务启动迁移旧待审批请求。新审批支持 This time（仅下个新 Worker 尝试一次）、Always in this Goal（仅本次精确范围）、Reject 和 Reject because（给两个 Agent 角色的处理建议）。Web、CLI、API 和 help 同步，不提供时间段授权。
+- 历史已过期审批仍默认收起，可展开查看；列表刷新和语言切换保留已展开状态，旧的有期限批准仍保留原有边界。
 - `PAUSED` 与 `WAITING_HUMAN` 在前端统一显示为任务已停止，并展示原因；使用单一恢复入口，恢复前检查条件。
 - Worker 默认 `tokenLimit` 改为 `null`，不再默认限制为 50,000 token；重装会迁移已知旧默认值。
 - 输入投影预算 `context.hardInputBudgetTokens` 调整为 1,000,000，输出预留 `context.reserveOutputTokens` 调整为 128,000；这些是 Workbench 的投影设置，不是模型能力或服务端配额。
@@ -24,6 +26,8 @@
 
 ### 修复
 
+- 等价待审批按规范化范围指纹原子去重，允许跨 Work Item 复用；新 Worker 上下文包含待审批 ID、范围、原因和最新用户决定，Handoff 可引用同一 Goal 的已有审批，禁止跨 Goal。一次授权持久化绑定和消费，防止并发或服务重启后复用。
+- 递归 find/grep 会重新校验遍历目录和读取文件，非递归目录审批不会静默扩展到子目录和文件内容。
 - 调度器在空队列或队列锁冲突时等待下一次定时轮询，避免空转持续占锁导致目标删除超时。
 - Pi 自动压缩或重试成功后，不再因先前已恢复的模型错误把 Run 错判为失败。
 

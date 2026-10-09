@@ -134,6 +134,8 @@ The installation workflow:
 
 The Web/Git policy upgrade needs no manual configuration changes. Missing `network`, `web`, and `git` sections use the new defaults; the old requirement to approve every form submission/input no longer applies. Restart the service after upgrading to use the new tools and policies in subsequent Workers. This is not a hot update to already running old processes. See [Web and Git approval policy](network-policy.md).
 
+Approval-policy upgrades also need no manual edits: effective human waiting TTL is always `0` and equivalent pending-request deduplication is always enabled, including old configurations. Reinstallation writes these settings to the configuration. Starting the updated service removes old deadlines from still-pending requests; it does not revive historical `EXPIRED` requests or widen older approved grants. The inbox then offers **This time**, **Always in this Goal**, **Reject**, and **Reject because**; CLI equivalents are in the [user guide](user-guide.md#pi-work-approvals-and-pi-work-approval).
+
 Only a fallback to `~/.local` whose `bin` is missing from PATH requires a PATH adjustment. The installer prints instructions; add this to your shell configuration:
 
 ```bash

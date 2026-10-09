@@ -374,9 +374,12 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     await writeFile(join(legacyTemporary, "old-cache"), "owned temporary");
     // Upgrade a pre-policy configuration, including its obsolete
     // broad form/upload requirements and absence of network/web/git sections.
+    const legacyApproval = await store.requestApproval({ goalId: goal.id, workItemId: reviewed.id, runId: "run_00000000000000APV1", type: "filesystem.read", reason: "LEGACY_PENDING_EVIDENCE", requestedScope: { path: "/opt/legacy-e2e-evidence", access: "read", recursive: false } });
+    const legacyApprovalIndex = await store.readIndex("approvals", legacyApproval.id);
+    await writeFile(legacyApprovalIndex.path, JSON.stringify({ ...legacyApproval, expiresAt: "2020-01-01T00:00:00.000Z" }), { mode: 0o600 });
     const legacyNetworkConfigText = configText.replace(/^network:\n[\s\S]*?(?=^sandbox:)/m, "").replace("    - enter-sensitive-data\n", "    - enter-sensitive-data\n    - upload-file\n    - submit-form\n");
     assert.doesNotMatch(legacyNetworkConfigText, /^(network|web|git):/m);
-    const legacyConfigText = legacyNetworkConfigText.replace("tokenLimit: null", "tokenLimit: 50000").replace("hardInputBudgetTokens: 1000000", "hardInputBudgetTokens: 170000");
+    const legacyConfigText = legacyNetworkConfigText.replace("tokenLimit: null", "tokenLimit: 50000").replace("hardInputBudgetTokens: 1000000", "hardInputBudgetTokens: 170000").replace("defaultTtlMinutes: 0", "defaultTtlMinutes: 480").replace("deduplicateEquivalentRequests: true", "deduplicateEquivalentRequests: false");
     assert.notEqual(legacyConfigText, configText);
     await writeFile(configPath, legacyConfigText, { mode: 0o600 });
     const reinstall = await execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--replace", "--stop-process", "--skip-checks"], { cwd: projectRoot, env: environment, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
@@ -391,7 +394,14 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     for (const section of ["network", "web", "git"]) assert.deepEqual(upgradedConfig[section], installedDefaults[section], `${section}: old installation did not automatically adopt the new defaults`);
     assert.equal(upgradedConfig.worker.defaultBudget.tokenLimit, null);
     assert.equal(upgradedConfig.context.hardInputBudgetTokens, 1000000);
+    assert.equal(upgradedConfig.permissions.approvals.defaultTtlMinutes, 0);
+    assert.equal(upgradedConfig.permissions.approvals.deduplicateEquivalentRequests, true);
+    assert.match(await readFile(configPath, "utf8"), /defaultTtlMinutes: 0/);
+    assert.match(await readFile(configPath, "utf8"), /deduplicateEquivalentRequests: true/);
     const upgradedStore = new StateStore(upgradedConfig);
+    const migratedApproval = await upgradedStore.readApproval(legacyApproval.id);
+    assert.equal(migratedApproval.status, "PENDING");
+    assert.equal(migratedApproval.expiresAt, null, "old pending request must not expire after package replacement");
     const preservedGoal = await upgradedStore.readGoal(goal.id);
     assert.ok(["ACTIVE", "NEEDS_REVIEW"].includes(preservedGoal.state), "safe stop may require review but must not lose the Goal");
     assert.equal(preservedGoal.activeCoreGoalRevision, 1);
@@ -415,6 +425,27 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     const installedController = new InstalledController(upgradedConfig, { store: installedStore, processManager: new InstalledProcesses(upgradedConfig, installedStore, sandbox), scheduler: null });
     await installedController.start();
     try {
+      const approvalModule = await fetch(`${baseUrl}/ui/approval-card.js`);
+      assert.equal(approvalModule.status, 200);
+      const approvalModuleText = await approvalModule.text();
+      for (const choice of ["once", "goal", "deny", "deny-reason"]) assert.ok(approvalModuleText.includes(`"${choice}"`), choice);
+      assert.match(await fetch(`${baseUrl}/`).then(response => response.text()), /id="approval-rejection-form"/);
+      const thisTime = await api("POST", `/api/v1/approvals/${migratedApproval.id}/decision`, { decision: "approve", grantMode: "once" }, { "if-match": `"${migratedApproval.revision}"` });
+      assert.equal(thisTime.grantMode, "once");
+      assert.equal(thisTime.boundWorkItemId, null);
+      assert.equal(thisTime.expiresAt, null);
+      for (const [name, args, expectedStatus, expectedMode] of [
+        ["goal", ["approve", "--always"], "APPROVED", "goal"],
+        ["reject", ["deny"], "DENIED", null],
+        ["because", ["deny", "--because", "Use public evidence instead"], "DENIED", null],
+      ]) {
+        const approval = await installedStore.requestApproval({ goalId: goal.id, workItemId: reviewed.id, runId: "run_00000000000000APV1", type: "filesystem.read", reason: `Installed CLI ${name}`, requestedScope: { path: `/opt/installed-cli-${name}`, access: "read", recursive: false } });
+        const result = await execFileAsync(cli, ["approval", args[0], approval.id, ...args.slice(1)], { cwd: workspace, env: environment, timeout: 30000 });
+        const decided = JSON.parse(result.stdout);
+        assert.equal(decided.status, expectedStatus);
+        assert.equal(decided.grantMode, expectedMode);
+        if (name === "because") assert.equal(decided.rejectionReason, "Use public evidence instead");
+      }
       assert.equal(await readFile(legacyFile, "utf8"), "must survive upgrade, then be deleted");
       const oldGoal = await api("GET", `/api/v1/goals/${legacyDeleteGoal.id}`);
       assert.equal(oldGoal.state, "ABANDONED");

@@ -16,6 +16,8 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Changed
 
+- Human approval waiting is unlimited (`defaultTtlMinutes: 0`), including old pending requests after startup migration. New approvals offer This time (one protected attempt by the next new Worker), Always in this Goal (exact scope only), Reject, and Reject because (planning guidance for both Agent roles). Web, CLI, API, and help describe the same semantics; no period/duration grant.
+- Historical expired approval cards remain collapsed by default, with expandable details. List refreshes and language changes preserve opened cards. Existing finite approved grants retain their original limits.
 - `PAUSED` and `WAITING_HUMAN` both display as stopped in the UI, with a stop reason and one resume action that checks prerequisites.
 - The default Worker `tokenLimit` is `null`, replacing the former 50,000-token cap. Reinstallation migrates recognized old defaults.
 - Input projection budget `context.hardInputBudgetTokens` is 1,000,000 and output reserve `context.reserveOutputTokens` is 128,000. These are Workbench projection settings, not model capabilities or server quotas.
@@ -24,6 +26,8 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Fixed
 
+- Pending requests deduplicate atomically across Work Items with canonical scope fingerprints. New Worker context includes pending IDs/scopes/reasons and latest user decisions; Handoffs may reuse same-Goal approvals without crossing Goal boundaries. One-shot grants are bound and consumed durably, including across concurrency and service restarts.
+- Recursive find/grep recheck traversed directories and read files, so an exact nonrecursive directory grant cannot silently authorize its children.
 - Idle or locked queues wait for the next scheduled poll, avoiding a busy loop that could monopolize the queue lock and cause Goal deletion to time out.
 - A successful Pi compaction or retry no longer leaves a Run incorrectly marked failed because of an earlier recovered model error.
 

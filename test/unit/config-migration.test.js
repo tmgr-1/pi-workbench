@@ -22,6 +22,7 @@ test("upgrading the old default config automatically applies the new Web/Git def
   const config = await loadConfig({ path: configPath, environment: { HOME: fx.root } });
   const defaults = await loadConfig({ path: new URL("../../config/default.yaml", import.meta.url).pathname, environment: { HOME: fx.root } });
   for (const section of ["network", "web", "git"]) assert.deepEqual(config[section], defaults[section], `${section} must use the new defaults after upgrade`);
+  assert.equal(config.permissions.approvals.defaultTtlMinutes, 0, "old installed human TTL cannot reinstate expiration");
   const browser = new BrowserAdapter(config, { requestApproval() { assert.fail("ordinary legacy-config query input/submit must not ask for Approval"); } }, null);
   const session = { currentOrigin: "https://example.org", policyErrors: [] };
   browser.ensure = async () => session;
@@ -36,6 +37,20 @@ test("upgrading the old default config automatically applies the new Web/Git def
   assert.equal(future.network.mode, "public");
   assert.deepEqual(future.network.domains, [], "a legacy Brief/domain grant must not become a network exemption");
   assert.deepEqual(future.grants, [legacyGrant]);
+});
+
+test("reinstallation replaces old human approval TTL and preserves unrelated settings", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const configPath = join(fx.root, "approval-ttl.yaml");
+  for (const value of [480, 60]) {
+    const original = `permissions:\n  approvals:\n    defaultTtlMinutes: ${value} # legacy human timeout\n    deduplicateEquivalentRequests: false\n`;
+    const expected = original.replace(`defaultTtlMinutes: ${value}`, "defaultTtlMinutes: 0").replace("deduplicateEquivalentRequests: false", "deduplicateEquivalentRequests: true");
+    await writeFile(configPath, original, { mode: 0o600 });
+    await execFileAsync(process.execPath, [migration, configPath], { env: environment });
+    assert.equal(await readFile(configPath, "utf8"), expected);
+    await execFileAsync(process.execPath, [migration, configPath], { env: environment });
+    assert.equal(await readFile(configPath, "utf8"), expected);
+  }
 });
 
 test("reinstallation migrates legacy budgets and compaction defaults while preserving other config", async (t) => {

@@ -187,7 +187,7 @@ export class HttpController {
     if (request.method === "GET" && url.pathname === "/api/v1/health") return sendJson(response, 200, { status: "ok", version: "0.3.1" });
     if (request.method === "GET" && url.pathname === "/api/v1/openapi.yaml") return this.openApi(response);
     await this.authenticatePublic(request);
-    // Public reads such as Approval expiry can write. Drain them before cleanup
+    // Public reads can materialize legacy records. Drain them before cleanup
     // and keep subsequent requests out until shared indexes/caches are consistent.
     // Agent tools use a separate route; unrelated Goals continue running.
     const operation = this.publicRequests.then(() => this.publicApi(request, response, url, requestId));

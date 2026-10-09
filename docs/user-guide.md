@@ -407,6 +407,25 @@ pi-work approvals [--state STATE] [--goal GOAL_ID] [--config FILE]
 
 States are `PENDING`, `APPROVED`, `DENIED`, `EXPIRED`, and `CANCELLED`.
 
+Human decisions have **no deadline**. `permissions.approvals.defaultTtlMinutes` is fixed at `0`, meaning unlimited waiting, not immediate expiration. Loading an old configuration automatically applies this rule; reinstallation also writes the setting as zero. On service startup, existing `PENDING` requests lose their old deadline. Historical `EXPIRED` requests are not revived, and older approved grants retain their original limits.
+
+The Web inbox offers four choices:
+
+| Choice | Meaning |
+| --- | --- |
+| **This time** | One protected execution attempt by the next Worker **created after approval**. Bound to that Work Item, never the old Worker or a later one. |
+| **Always in this Goal** | Reusable authorization for this exact resource/action/scope in future Workers of this Goal. Not a global or all-actions grant. |
+| **Reject** | Deny the request without creating permission. |
+| **Reject because…** | Deny and describe the reason or alternative approach. The Supervisor and later Workers receive your guidance. |
+
+There is no period/duration option. A one-shot is recorded as used **before** its protected attempt, so failure, cancellation, or a crash cannot silently replay a payment, publication, or similar operation. Another attempt needs a new request. If its assigned Worker never uses it, it still does not pass to later Workers. URL checks that do not send a request do not consume browser-network permission; actual browser requests cannot reuse it for background or repeated traffic. Multiple checks inside one controlled Web/Git operation share the same execution attempt. For example, a Goal-wide Git push approval still binds the exact commit; another commit needs a different approval.
+
+Every new Worker receives the Goal's pending approval IDs, scopes, and reasons, plus the latest decisions for each scope. It should reference an existing pending ID in its Handoff and continue independent work. The backend atomically deduplicates equivalent pending requests, including requests from different Work Items; references may never cross Goals. Rejection guidance is planning input, not permission to bypass the Brief or security policy.
+
+Historical `EXPIRED` cards remain collapsed by default. Click their disclosure arrow or heading to inspect them. Refreshes and language changes preserve opened cards; reloading starts collapsed again. Older grants' expiration never replays an action or resumes a stopped Goal.
+
+There is no single-approval deletion command/API. Do not delete approval JSON or indexes manually: Handoffs and audit records reference their IDs, and missing records can break lookups or Handoff publication. Permanent deletion of an abandoned Goal removes its approvals together with the rest of its owned records.
+
 ```bash
 pi-work approvals --state PENDING
 pi-work approvals --goal <goal-id>
@@ -415,23 +434,25 @@ pi-work approvals --goal <goal-id>
 Approve one request:
 
 ```bash
-pi-work approval approve <approval-id> [--comment TEXT] [--config FILE]
+pi-work approval approve <approval-id> [--once | --always] [--comment TEXT] [--config FILE]
 ```
 
 Deny one request:
 
 ```bash
-pi-work approval deny <approval-id> [--comment TEXT] [--config FILE]
+pi-work approval deny <approval-id> [--because TEXT] [--comment TEXT] [--config FILE]
 ```
 
 Examples:
 
 ```bash
-pi-work approval approve <approval-id> --comment "Allow only this exact file read in a future Run"
-pi-work approval deny <approval-id> --comment "This data is outside the current scope"
+pi-work approval approve <approval-id> --once
+pi-work approval approve <approval-id> --always
+pi-work approval deny <approval-id>
+pi-work approval deny <approval-id> --because "Use public documentation instead of uploading project source"
 ```
 
-Approval grants future permission. It does not automatically replay the failed call or resume the old Worker. Decisions are persisted and queue Supervisor Review to arrange future Work Items.
+`--once` is the default; it cannot be combined with `--always`. `--because` must be nonempty and at most 2,000 characters; `--comment` is optional audit text, also visible to Agents. Approval grants future permission. It does not automatically replay the failed call or resume the old Worker or a stopped Goal. Decisions are persisted and queue Supervisor Review to arrange future Work Items when the Goal is runnable.
 
 Command-specific help:
 
@@ -827,17 +848,17 @@ Review each exact scope. Approve:
 
 ```bash
 pi-work approval approve <approval-id> \
-  --comment "Allow this exact scope in a future Run"
+  --once --comment "Allow one attempt by the next newly created Worker"
 ```
 
 Or deny:
 
 ```bash
 pi-work approval deny <approval-id> \
-  --comment "This access is outside the Core Goal"
+  --because "This access is outside the Core Goal; use public information instead"
 ```
 
-Approval does not replay the original operation. The Supervisor uses the decision to create a future Work Item.
+You may wait as long as needed before deciding. Choose `--always` instead of `--once` only if the same exact scope should remain authorized for this Goal. Approval does not replay the original operation. The Supervisor receives the decision and your reason and uses them to create a future Work Item. A paused or waiting-for-human Goal remains stopped until its resume prerequisites are met.
 
 ### Step 10: pause and inspect with TUI (optional)
 

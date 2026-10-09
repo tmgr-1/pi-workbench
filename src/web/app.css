@@ -100,6 +100,13 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .approval-card { cursor: default; }
 .approval-card p { margin: 9px 0; }
 .approval-card pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #c8ceca; background: #0d0f0e; padding: 12px; border-radius: 8px; }
+.approval-summary { cursor: pointer; }
+.approval-summary::marker { color: var(--muted); }
+.approval-summary .row { display: inline-flex; width: calc(100% - 22px); vertical-align: top; }
+.approval-summary:focus-visible { outline: 2px solid var(--lime); outline-offset: 4px; border-radius: 4px; }
+.approval-expiry { font-size: 12px; }
+.approval-guidance { white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--lime); padding-left: 10px; }
+.badge.EXPIRED { color: var(--muted); }
 .metric-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 12px; margin-bottom: 18px; }
 .metric { border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius); padding: 18px; }
 .metric small { color: var(--muted); display: block; margin-bottom: 9px; }

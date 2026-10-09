@@ -278,7 +278,11 @@ export function validateConfig(config) {
   invariant(config.permissions.defaultDecision === "deny", "VALIDATION_FAILED", "permissions.defaultDecision must be deny");
   boolean(config.permissions.askForUnknownPaths, "permissions.askForUnknownPaths");
   boolean(config.permissions.approvals.deduplicateEquivalentRequests, "permissions.approvals.deduplicateEquivalentRequests");
+  config.permissions.approvals.deduplicateEquivalentRequests = true;
   integer(config.permissions.approvals.defaultTtlMinutes, "permissions.approvals.defaultTtlMinutes", 0, 525600);
+  // Human decisions never expire. Accept legacy TTL values on upgrade, but do
+  // not let an old installed configuration reinstate a decision deadline.
+  config.permissions.approvals.defaultTtlMinutes = 0;
   strings(config.permissions.environmentAllowlist, "permissions.environmentAllowlist", 100);
   for (const name of config.permissions.environmentAllowlist) invariant(/^[A-Za-z_][A-Za-z0-9_]*$/.test(name), "VALIDATION_FAILED", `Invalid environment allowlist name: ${name}`);
   strings(config.permissions.hardDeniedPaths, "permissions.hardDeniedPaths", 4096);

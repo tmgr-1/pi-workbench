@@ -134,6 +134,8 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
 
 本次 Web/Git 策略升级不需要手工修改配置：旧版缺少的 `network`、`web`、`git` 项会自动采用新版默认值，旧的“所有表单提交/输入都审批”行为不再生效。升级后重新启动服务，后续 Worker 即使用新工具和新策略；不是对正在运行的旧进程热更新。详情见 [Web 与 Git 审批](network-policy.zh-CN.md)。
 
+审批策略升级也不用手工改配置：人工等待期限固定为 `0`，等价待审批固定启用去重，旧配置也会自动采用；重装时会写入这两个配置。新版服务启动时取消仍为待审批状态的旧请求期限，不自动复活历史 `EXPIRED` 请求，也不扩大旧的已批准授权。审批箱随后提供 **This time**、**Always in this Goal**、**Reject** 和 **Reject because**；命令行对应方式见[用户指南](user-guide.zh-CN.md#pi-work-approvals-与-pi-work-approval)。
+
 只有回退到 `~/.local` 且其 `bin` 不在 `PATH` 时，安装器才会提示。此时可在 shell 配置中加入：
 
 ```bash

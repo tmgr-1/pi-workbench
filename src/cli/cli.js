@@ -16,7 +16,7 @@ import { stopService } from "./stop-service.js";
 import { assertPackageNotUninstalling } from "../install/lifecycle.js";
 import { CLI_VERSION, helpFor, helpRequest, usageHint } from "./help.js";
 
-const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-service", "stop-process", "hide-token", "purge-data", "restore-pi-profile", "yes"]);
+const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-service", "stop-process", "hide-token", "purge-data", "restore-pi-profile", "yes", "once", "always"]);
 const COMMAND_GROUPS = new Set(["config", "goal", "approval", "process"]);
 const INVOCATIONS = Object.freeze({
   init: { positionals: 1, flags: ["config", "json"] },
@@ -39,8 +39,8 @@ const INVOCATIONS = Object.freeze({
   "goal reopen": { positionals: 3, flags: ["config", "reason"] },
   supervisor: { positionals: 2, flags: ["config", "message"] },
   approvals: { positionals: 1, flags: ["config", "state", "goal"] },
-  "approval approve": { positionals: 3, flags: ["config", "comment"] },
-  "approval deny": { positionals: 3, flags: ["config", "comment"] },
+  "approval approve": { positionals: 3, flags: ["config", "comment", "once", "always"] },
+  "approval deny": { positionals: 3, flags: ["config", "comment", "because"] },
   "process status": { positionals: 2, flags: ["config"] },
   "process start": { positionals: 2, flags: ["config", "file"] },
   "process log": { positionals: 2, flags: ["config", "id", "stream", "lines"] },
@@ -288,7 +288,16 @@ export async function runCli(argv = process.argv.slice(2)) {
     if (!["approve", "deny"].includes(decision)) throw new Error(`Unknown approval subcommand '${decision ?? ""}'. ${usageHint("approval")}`);
     const approvalId = requireArgument(positional[2], "<approval-id>", ["approval", decision]);
     optionValue(flags, "comment", ["approval", decision], { allowEmpty: true });
-    print(await client.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, { decision, comment: flags.comment ?? "" }), true);
+    const body = { decision, comment: flags.comment ?? "" };
+    if (decision === "approve") {
+      for (const flag of ["once", "always"]) if (flags[flag] !== undefined && flags[flag] !== true) throw new Error(`--${flag} takes no value. ${usageHint("approval", "approve")}`);
+      if (flags.once && flags.always) throw new Error(`Choose --once or --always, not both. ${usageHint("approval", "approve")}`);
+      body.grantMode = flags.always ? "goal" : "once";
+    } else {
+      optionValue(flags, "because", ["approval", "deny"]);
+      if (flags.because !== undefined) body.rejectionReason = flags.because;
+    }
+    print(await client.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, body), true);
     return 0;
   }
   if (command === "process") {

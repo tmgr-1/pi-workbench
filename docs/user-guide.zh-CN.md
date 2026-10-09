@@ -407,6 +407,25 @@ pi-work approvals [--state STATE] [--goal GOAL_ID] [--config FILE]
 
 状态包括 `PENDING`、`APPROVED`、`DENIED`、`EXPIRED` 和 `CANCELLED`。
 
+**人工审批没有等待期限**。`permissions.approvals.defaultTtlMinutes` 固定为 `0`，表示无限等待，不是立即过期。加载旧配置也会自动采用这一规则，重装时会把该配置写为零。服务启动时，仍为 `PENDING` 的旧请求会取消原截止时间；历史 `EXPIRED` 请求不会自动复活，旧的已批准授权仍保留原有边界。
+
+Web 审批箱提供四种选择：
+
+| 选项 | 含义 |
+| --- | --- |
+| **This time（仅下个 Worker 执行一次）** | 只给**批准后新建**的下一个 Worker 一次执行该动作的机会，绑定该 Work Item，不给旧 Worker，也不传给更后面的 Worker。 |
+| **Always in this Goal（当前 Goal 内始终允许）** | 让此 Goal 后续 Worker 持续复用本次申请的精确资源、动作和范围，不是全局放行，也不是允许该项目做所有操作。 |
+| **Reject（拒绝）** | 拒绝本次申请，不产生权限。 |
+| **Reject because…（拒绝并说明原因）** | 拒绝并说明原因或替代方案；Supervisor 和后续 Worker 都会收到你的说明。 |
+
+没有时间段授权选项。一次授权在受保护的执行尝试**之前**持久化记为已使用，避免失败、取消或崩溃后重复付款、发布等操作；再次尝试需要重新申请。被绑定的 Worker 即使没有使用，也不会把它传给后续 Worker。浏览器只检查 URL、不发请求时不消费网络授权；真正的浏览器请求不能把一次授权用于重复或后台请求。一次受控 Web/Git 操作内部的多次权限校验共用同一次执行机会。例如，Goal 内 always 的 Git push 审批仍然绑定精确 commit，新的 commit 需要新的审批。
+
+每个新 Worker 都会收到当前 Goal 的待审批 ID、范围和原因，以及每种范围的最新决定；应在 Handoff 引用已有待审批 ID，继续其他不依赖审批的工作。后端会原子去重等价的待审批请求，允许同一 Goal 的不同 Work Item 复用，但禁止跨 Goal 引用。拒绝原因用于调整方案，不是绕过 Brief 或安全规则的授权。
+
+历史 `EXPIRED` 审批仍默认收起，点击小三角或标题可查看；列表刷新和切换语言会保留已展开状态，整页重新加载则默认收起。旧授权过期不会补执行操作或恢复已停止的 Goal。
+
+当前没有单条审批删除命令/API。不要手动删除审批 JSON 或索引：Handoff 和审计记录会引用审批 ID，缺失记录可能导致查询或 Handoff 提交失败。永久删除已放弃 Goal 时，其审批会与其他归属记录一起清理。
+
 ```bash
 pi-work approvals --state PENDING
 pi-work approvals --goal <goal-id>
@@ -415,23 +434,25 @@ pi-work approvals --goal <goal-id>
 批准一项：
 
 ```bash
-pi-work approval approve <approval-id> [--comment TEXT] [--config FILE]
+pi-work approval approve <approval-id> [--once | --always] [--comment TEXT] [--config FILE]
 ```
 
 拒绝一项：
 
 ```bash
-pi-work approval deny <approval-id> [--comment TEXT] [--config FILE]
+pi-work approval deny <approval-id> [--because TEXT] [--comment TEXT] [--config FILE]
 ```
 
 例子：
 
 ```bash
-pi-work approval approve <approval-id> --comment "仅允许下一次 Run 读取该精确文件"
-pi-work approval deny <approval-id> --comment "该数据不属于当前范围"
+pi-work approval approve <approval-id> --once
+pi-work approval approve <approval-id> --always
+pi-work approval deny <approval-id>
+pi-work approval deny <approval-id> --because "不要上传项目源代码，请改用公开资料"
 ```
 
-Approval 是未来权限：原来失败的工具调用不会在批准后自动重放，也不会恢复旧 Worker。每项决定都会持久化，并排队 Supervisor Review 来安排后续 Work Item。
+不指定时默认为 `--once`，不能与 `--always` 同时使用。`--because` 必须非空，最多 2,000 字符；`--comment` 是可选审计说明，也会提供给 Agent。Approval 是未来权限：不会补执行旧调用、恢复旧 Worker 或自动恢复已停止的 Goal。每项决定都会持久化并排队 Supervisor Review，在 Goal 可运行时安排后续 Work Item。
 
 专属帮助：
 
@@ -827,17 +848,17 @@ pi-work approvals --state PENDING --goal "${GOAL_ID}"
 
 ```bash
 pi-work approval approve <approval-id> \
-  --comment "允许后续 Run 使用该精确范围"
+  --once --comment "只允许批准后新建的下一个 Worker 尝试一次"
 ```
 
 或拒绝：
 
 ```bash
 pi-work approval deny <approval-id> \
-  --comment "该访问不属于 Core Goal"
+  --because "该访问不属于 Core Goal，请改用公开资料"
 ```
 
-批准不会补执行原调用；Supervisor 会根据决定创建未来 Work Item。
+你可以等到有空时再决定。仅当同一精确范围需要在此 Goal 中持续授权时，才改用 `--always`。批准不补执行原调用；Supervisor 会收到决定和原因，据此安排未来 Work Item。暂停或等待人工的 Goal 仍须满足恢复条件后才能运行。
 
 ### 第 10 步：人工暂停和 TUI 检查（可选）
 

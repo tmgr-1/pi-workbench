@@ -97,6 +97,8 @@ Old configurations missing these fields automatically merge the new defaults, wi
 
 Approvals enter only **future Runs' permission snapshots**; they never replay the original call automatically. After approval, the Supervisor schedules subsequent work, and a Worker retries with a new snapshot. The current Worker should continue independent work and document pending actions in its Handoff.
 
+Human decisions wait indefinitely (`defaultTtlMinutes: 0`). **This time** binds one protected attempt to the next newly created Worker; use is persisted before attempting access and is not replayable after failure or restart. **Always in this Goal** is reusable only for the exact approved scope and Goal, not every request to a domain or every future push. **Reject because** supplies planning guidance to both Agent roles without granting access. Pending scopes and IDs enter new Worker context and are atomically deduplicated across Work Items. See [approval usage and examples](user-guide.md#pi-work-approvals-and-pi-work-approval).
+
 ## Detection limits
 
 Sensitive-data checks combine model declarations, source-file rules, credential patterns, sensitive fields, and configured terms. External-change checks combine declared effects, HTTP methods, path/action terms, and GraphQL mutation detection. This is not a complete data-loss-prevention system: arbitrary encoded secrets, business semantics, or write operations disguised as reads may escape recognition. Prompts require avoiding uploads of project-sensitive information and not bypassing checks; Workers must accurately declare unknown business actions.

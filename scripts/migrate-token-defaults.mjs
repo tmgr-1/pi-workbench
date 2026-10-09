@@ -8,6 +8,8 @@ if (!configPath) throw new Error("Usage: node scripts/migrate-token-defaults.mjs
 const source = await readFile(configPath, "utf8");
 const config = parseSafeYaml(source);
 const legacyDefaults = new Map();
+if (Number.isInteger(config.permissions?.approvals?.defaultTtlMinutes) && config.permissions.approvals.defaultTtlMinutes !== 0) legacyDefaults.set("permissions.approvals.defaultTtlMinutes", [String(config.permissions.approvals.defaultTtlMinutes), "0"]);
+if (config.permissions?.approvals?.deduplicateEquivalentRequests === false) legacyDefaults.set("permissions.approvals.deduplicateEquivalentRequests", ["false", "true"]);
 if (config.worker?.defaultBudget?.tokenLimit === 50000) legacyDefaults.set("worker.defaultBudget.tokenLimit", ["50000", "null"]);
 if (config.context?.hardInputBudgetTokens === 170000) legacyDefaults.set("context.hardInputBudgetTokens", ["170000", "1000000"]);
 if (config.context?.reserveOutputTokens === 16000) legacyDefaults.set("context.reserveOutputTokens", ["16000", "128000"]);

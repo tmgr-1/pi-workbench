@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
@@ -6,6 +7,7 @@ import { ensureDir, sha256 } from "../core/fs.js";
 import { BrowserEgressProxy } from "./egress-proxy.js";
 import { NetworkPolicy, privateAddress as isPrivateAddress, sensitiveData } from "../permissions/network-policy.js";
 import { attachmentResponse, requestPinned } from "../network/http-client.js";
+import { authorizeGrant } from "../permissions/approval-grants.js";
 
 async function waitForFile(path, child, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
@@ -113,7 +115,11 @@ export class BrowserAdapter {
   }
 
   async ensure(context) {
-    if (this.sessions.has(context.runId)) return this.sessions.get(context.runId);
+    if (this.sessions.has(context.runId)) {
+      const session = this.sessions.get(context.runId);
+      session.context = context;
+      return session;
+    }
     const executable = await this.executable();
     const profile = join(this.config.browser.profileRoot, context.goalId, context.workItemId, context.runId);
     const temporary = join(this.config.paths.stateDir, "tmp", context.runId, "browser");
@@ -184,9 +190,9 @@ export class BrowserAdapter {
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
       await cdp.send("Accessibility.enable");
-      const session = { child, cdp, egress, profile, temporary, port: Number(port), currentOrigin: null, policyErrors: [], abort: new AbortController(), stderr: () => stderr };
+      const session = { child, cdp, egress, profile, temporary, context, port: Number(port), currentOrigin: null, policyErrors: [], abort: new AbortController(), stderr: () => stderr };
       cdp.on("Fetch.requestPaused", (event) => {
-        this.fulfillRequest(session, event, context).catch(async error => {
+        this.fulfillRequest(session, event, session.context).catch(async error => {
           session.policyErrors.push(error);
           if (session.policyErrors.length > 100) session.policyErrors.shift();
           egress.recordBlocked(event.request?.url ?? "invalid-url", error.code ?? "request-failed");
@@ -205,19 +211,26 @@ export class BrowserAdapter {
   }
 
   async fulfillRequest(session, event, context) {
-    const request = event.request;
-    const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([key]) => !/^(host|connection|content-length|transfer-encoding|proxy-.*|accept-encoding)$/i.test(key)).map(([key, value]) => [key.toLowerCase(), String(value)]));
-    // CDP omits file parts from postData; silently forwarding it would approve a
-    // different request. Explicit uploads use web-cli-fetch bodyPath instead.
-    invariant((!request.postDataEntries || request.postDataEntries.every(entry => typeof entry.bytes === "string") && Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes, "base64"))).toString("utf8") === request.postData) && (!request.hasPostData || typeof request.postData === "string"), "PERMISSION_DENIED", "Opaque browser uploads are not supported; use web-cli-fetch with bodyPath and sensitive/sourcePaths declarations");
-    const input = { url: request.url, method: request.method, headers, body: request.postData ?? "", sensitive: session.sensitiveInput === true, effect: session.externalAction ? "external-change" : "read" };
-    const target = await this.network.request(input, context);
-    const response = await requestPinned(target.url, target.endpoint, {
-      ...input, signal: AbortSignal.any([session.abort.signal, AbortSignal.timeout(this.config.web.timeoutMs)]), maxBytes: this.config.web.maxResponseBytes,
-      onResponse: result => invariant(event.resourceType !== "Document" || !attachmentResponse(result.headers), "PERMISSION_DENIED", "Browser file download blocked; use web_download with an explicit destination to request download Approval"),
-    });
-    const responseHeaders = Object.entries(response.headers).filter(([key]) => !/^(transfer-encoding|connection|content-length)$/i.test(key)).flatMap(([name, value]) => (Array.isArray(value) ? value : [value]).filter(value => value !== undefined).map(value => ({ name, value: String(value) })));
-    await session.cdp.send("Fetch.fulfillRequest", { requestId: event.requestId, responseCode: response.status, responseHeaders, body: response.body.toString("base64") });
+    const parent = context.approvalUse;
+    const use = { id: randomUUID(), toolName: "browser.request", active: Boolean(parent?.active), grants: new Map(), parent };
+    context = { ...context, approvalUse: use, approvalProbe: false };
+    try {
+      const request = event.request;
+      const headers = Object.fromEntries(Object.entries(request.headers ?? {}).filter(([key]) => !/^(host|connection|content-length|transfer-encoding|proxy-.*|accept-encoding)$/i.test(key)).map(([key, value]) => [key.toLowerCase(), String(value)]));
+      // CDP omits file parts from postData; silently forwarding it would approve a
+      // different request. Explicit uploads use web-cli-fetch bodyPath instead.
+      invariant((!request.postDataEntries || request.postDataEntries.every(entry => typeof entry.bytes === "string") && Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes, "base64"))).toString("utf8") === request.postData) && (!request.hasPostData || typeof request.postData === "string"), "PERMISSION_DENIED", "Opaque browser uploads are not supported; use web-cli-fetch with bodyPath and sensitive/sourcePaths declarations");
+      const input = { url: request.url, method: request.method, headers, body: request.postData ?? "", sensitive: session.sensitiveInput === true, effect: session.externalAction ? "external-change" : "read" };
+      const target = await this.network.request(input, context);
+      const response = await requestPinned(target.url, target.endpoint, {
+        ...input, signal: AbortSignal.any([session.abort.signal, AbortSignal.timeout(this.config.web.timeoutMs)]), maxBytes: this.config.web.maxResponseBytes,
+        onResponse: result => invariant(event.resourceType !== "Document" || !attachmentResponse(result.headers), "PERMISSION_DENIED", "Browser file download blocked; use web_download with an explicit destination to request download Approval"),
+      });
+      const responseHeaders = Object.entries(response.headers).filter(([key]) => !/^(transfer-encoding|connection|content-length)$/i.test(key)).flatMap(([name, value]) => (Array.isArray(value) ? value : [value]).filter(value => value !== undefined).map(value => ({ name, value: String(value) })));
+      await session.cdp.send("Fetch.fulfillRequest", { requestId: event.requestId, responseCode: response.status, responseHeaders, body: response.body.toString("base64") });
+    } finally {
+      use.active = false;
+    }
   }
 
   throwPolicyError(session) {
@@ -226,21 +239,24 @@ export class BrowserAdapter {
   }
 
   async checkUrl(raw, context) {
-    return (await this.network.request({ url: raw, method: "GET" }, context)).url;
+    // Admission/after-navigation checks perform no HTTP request. Only the
+    // inspected transport in fulfillRequest consumes a network one-shot.
+    return (await this.network.request({ url: raw, method: "GET" }, { ...context, approvalProbe: true })).url;
   }
 
-  hasActionGrant(action, input, context) {
+  async hasActionGrant(action, input, context) {
     const session = this.sessions.get(context.runId);
     const currentUrl = session?.currentOrigin ?? null;
-    return context.permission.grants.some((grant) => {
-      if (!grant.expiresAt || Date.parse(grant.expiresAt) <= Date.now()) return false;
-      if (grant.type !== "credential") return false;
+    const grants = [...context.permission.grants].sort((left, right) => Number(left.grantMode === "once") - Number(right.grantMode === "once"));
+    for (const grant of grants) {
+      if (grant.type !== "credential") continue;
       const scope = grant.requestedScope ?? {};
-      if (scope.action !== action) return false;
-      if (scope.selector !== input.selector || scope.url !== currentUrl) return false;
-      if (input.value !== undefined && scope.valueSha256 !== sha256(String(input.value))) return false;
-      return true;
-    });
+      if (scope.action !== action) continue;
+      if (scope.selector !== input.selector || scope.url !== currentUrl) continue;
+      if (input.value !== undefined && scope.valueSha256 !== sha256(String(input.value))) continue;
+      if (await authorizeGrant(this.store, grant, context)) return true;
+    }
+    return false;
   }
 
   async navigate(raw, context) {
@@ -294,7 +310,7 @@ export class BrowserAdapter {
   }
 
   async requireActionApproval(action, input, context) {
-    if (this.hasActionGrant(action, input, context)) return false;
+    if (await this.hasActionGrant(action, input, context)) return false;
     const session = this.sessions.get(context.runId);
     const approval = await this.store.requestApproval({
       goalId: context.goalId,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { StateStore } from "../../src/store/state-store.js";
 import { ProcessManager } from "../../src/process/process-manager.js";
 import { HttpController } from "../../src/controller/http-server.js";
-import { fixture, CORE_GOAL } from "../helpers.js";
+import { fixture, CORE_GOAL, brief } from "../helpers.js";
 
 class MemoryResponse extends EventEmitter {
   constructor() { super(); this.statusCode = 200; this.headers = {}; this.chunks = []; this.headersSent = false; this.destroyed = false; }
@@ -104,6 +104,41 @@ test("Goal Design API exposes editable drafts and explicit revision-checked comp
   const complete = await invoke(controller, "POST", `/api/v1/goals/${goal.id}/design/complete`, { headers: { ...headers, "idempotency-key": "complete-ok", "if-match": '"1"' }, body: { expectedDraftRevision: 2 } });
   assert.equal(complete.statusCode, 200);
   assert.equal((await store.readGoal(goal.id)).state, "ACTIVE");
+});
+
+test("Approval API exposes once/Goal/reject/reject-because with exact revisions and no pending expiry", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const controller = new HttpController(fx.config, { store, scheduler: {}, processManager: {}, agentTools: {}, contextManager: {} });
+  const goal = await store.createGoal({ title: "Approval API", initialPrompt: "test", workspacePath: fx.workspace });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: CORE_GOAL, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  const cycle = await store.createCycle(goal.id, "PLAN", []); await store.markCoreGoalRead(goal.id, cycle.id);
+  const direction = await store.stageDirection(goal.id, cycle.id, { intent: "approvals" });
+  const item = await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  const headers = { authorization: `Bearer ${await store.token()}` };
+  const choices = [
+    { decision: "approve", grantMode: "once" }, { decision: "approve", grantMode: "goal" },
+    { decision: "deny" }, { decision: "deny", rejectionReason: "Please use public evidence instead" },
+  ];
+  for (const [index, body] of choices.entries()) {
+    const approval = await store.requestApproval({ goalId: goal.id, workItemId: item.workItemId, runId: "run_00000000000000APRV", type: "filesystem.read", reason: "exact evidence", requestedScope: { path: `/opt/approval-evidence-${index}`, access: "read", recursive: false } });
+    const path = `/api/v1/approvals/${approval.id}/decision`;
+    const post = (suffix, decisionBody, revision) => invoke(controller, "POST", path, { headers: { ...headers, "idempotency-key": `approval-${index}-${suffix}`, "if-match": `"${revision}"` }, body: decisionBody });
+    assert.equal((await post("period", { decision: "approve", grantMode: "period" }, 1)).statusCode, 422);
+    assert.equal((await post("stale", body, 9)).statusCode, 409);
+    const result = await post("valid", body, 1);
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.json().expiresAt, null);
+    assert.equal(result.json().status, body.decision === "approve" ? "APPROVED" : "DENIED");
+    assert.equal(result.json().grantMode, body.grantMode ?? null);
+    assert.equal(result.json().rejectionReason, body.rejectionReason ?? null);
+    assert.deepEqual((await post("valid", body, 1)).json(), result.json(), "idempotency returns the same decision");
+    assert.equal((await post("second-decision", body, result.json().revision)).statusCode, 409);
+  }
+  const listed = await invoke(controller, "GET", `/api/v1/approvals?goalId=${goal.id}`, { headers });
+  assert.equal(listed.json().items.length, 4);
+  assert.equal((await store.readGoal(goal.id)).pendingApprovalCount, 0);
 });
 
 test("HTTP stop and resume require a current human answer and preserve the stop reason", async (t) => {

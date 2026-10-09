@@ -26,6 +26,7 @@ import {
 import { PiWorkError, invariant } from "../core/errors.js";
 import { claimOwnedDirectory } from "../core/owned-directory.js";
 import { initialCoreGoal } from "../domain/goal-design.js";
+import { approvalFingerprint } from "../permissions/approval-grants.js";
 import {
   ACTIVE_PROCESS_STATES,
   APPROVAL_STATES,
@@ -202,7 +203,30 @@ export class StateStore extends EventEmitter {
     }
     await chmod(this.config.service.tokenFile, 0o600);
     await this.repair();
+    await this.upgradeApprovalWaitingPolicy();
     return this;
+  }
+
+  async upgradeApprovalWaitingPolicy() {
+    // Only pending requests change. Historic decisions (including EXPIRED) and
+    // finite legacy grants must never silently turn into permanent authority.
+    for (const goalId of await listDirectories(this.paths.goals)) {
+      if (await readJson(this.deletionPath(goalId), null)) continue;
+      for (const file of await listJson(join(this.goalDir(goalId), "approvals"))) {
+        const path = join(this.goalDir(goalId), "approvals", file);
+        const approval = await readJson(path);
+        if (approval.status !== "PENDING" || !approval.expiresAt) continue;
+        await DirectoryLock.with(`${path}.lock`, async () => {
+          const current = await readJson(path);
+          if (current.status !== "PENDING" || !current.expiresAt) return;
+          const previousExpiresAt = current.expiresAt;
+          current.expiresAt = null;
+          current.revision += 1;
+          await atomicJson(path, current);
+          await this.appendEvent("approval.wait_unlimited", { approvalId: current.id, previousExpiresAt }, { goalId, workItemId: current.workItemId });
+        });
+      }
+    }
   }
 
   async repair() {
@@ -596,16 +620,85 @@ export class StateStore extends EventEmitter {
     };
   }
 
-  async approvedGrants(goalId) {
-    const currentTime = Date.now();
-    return (await this.listApprovals({ goalId, state: "APPROVED" }))
-      .filter((approval) => !approval.expiresAt || Date.parse(approval.expiresAt) > currentTime)
-      .map((approval) => ({
-        approvalId: approval.id,
-        type: approval.type,
-        requestedScope: approval.requestedScope,
-        expiresAt: approval.expiresAt,
-      }));
+  approvalGrant(approval) {
+    return {
+      approvalId: approval.id,
+      goalId: approval.goalId,
+      type: approval.type,
+      requestedScope: approval.requestedScope,
+      expiresAt: approval.expiresAt,
+      ...(approval.grantMode ? { grantMode: approval.grantMode, boundWorkItemId: approval.boundWorkItemId ?? null, consumedAt: approval.consumedAt ?? null } : {}),
+    };
+  }
+
+  async approvedGrants(goalId, workItemId = null) {
+    return DirectoryLock.with(join(this.paths.locks, `approvals-${assertId(goalId)}.lock`), async () => {
+      const grants = [];
+      for (let approval of await this.listApprovals({ goalId, state: "APPROVED" })) {
+        if (approval.expiresAt && !(Date.parse(approval.expiresAt) > Date.now())) continue;
+        if (approval.grantMode === "once") {
+          if (!workItemId || approval.consumedAt || approval.boundWorkItemId && approval.boundWorkItemId !== workItemId) continue;
+          const index = await this.readIndex("approvals", approval.id);
+          approval = await DirectoryLock.with(`${index.path}.lock`, async () => {
+            const current = await this.readApproval(approval.id);
+            if (current.consumedAt || current.boundWorkItemId && current.boundWorkItemId !== workItemId) return null;
+            if (!current.boundWorkItemId) {
+              current.boundWorkItemId = workItemId;
+              current.revision += 1;
+              await atomicJson(index.path, current);
+              await this.appendEvent("approval.grant_bound", { approvalId: current.id, workItemId }, { goalId, workItemId });
+            }
+            return current;
+          });
+          if (!approval) continue;
+        }
+        grants.push(this.approvalGrant(approval));
+      }
+      return grants;
+    });
+  }
+
+  async approvalGrantAvailable(grant, context) {
+    const approval = await this.readApproval(grant.approvalId);
+    return approval.status === "APPROVED" && approval.grantMode === "once" && !approval.consumedAt
+      && approval.goalId === context.goalId && approval.boundWorkItemId === context.workItemId
+      && grant.boundWorkItemId === context.workItemId
+      && approvalFingerprint(approval.type, approval.requestedScope) === approvalFingerprint(grant.type, grant.requestedScope);
+  }
+
+  async consumeApprovalGrant(grant, context) {
+    if (!context.approvalUse?.active || context.role !== "WORKER") return false;
+    const index = await this.readIndex("approvals", grant.approvalId);
+    return DirectoryLock.with(`${index.path}.lock`, async () => {
+      if (!context.approvalUse.active || context.approvalUse.parent && !context.approvalUse.parent.active || !await this.approvalGrantAvailable(grant, context)) return false;
+      const goal = await this.readGoal(context.goalId);
+      if (goal.cleanupPending || goal.state === "ABANDONED") return false;
+      const item = await this.readWorkItem(context.workItemId);
+      if (item.state !== "RUNNING" || item.runId !== context.runId) return false;
+      const approval = await this.readApproval(grant.approvalId);
+      approval.consumedAt = now();
+      approval.consumedBy = { workItemId: context.workItemId, runId: context.runId, invocationId: context.approvalUse.id, tool: context.approvalUse.toolName };
+      approval.revision += 1;
+      await atomicJson(index.path, approval);
+      await this.appendEvent("approval.grant_used", { approvalId: approval.id, ...approval.consumedBy }, { goalId: context.goalId, workItemId: context.workItemId, runId: context.runId });
+      return true;
+    });
+  }
+
+  async linkApprovalWorkItem(approvalId, workItemId, goalId) {
+    const index = await this.readIndex("approvals", approvalId);
+    return DirectoryLock.with(`${index.path}.lock`, async () => {
+      const approval = await this.readApproval(approvalId);
+      invariant(approval.goalId === goalId, "VALIDATION_FAILED", "Handoff references an Approval from another Goal");
+      const refs = approval.requesterWorkItemIds ?? [approval.workItemId];
+      if (!refs.includes(workItemId)) {
+        approval.requesterWorkItemIds = [...refs, workItemId];
+        approval.revision += 1;
+        await atomicJson(index.path, approval);
+        await this.appendEvent("approval.shared", { approvalId, requesterWorkItemIds: approval.requesterWorkItemIds }, { goalId, workItemId });
+      }
+      return approval;
+    });
   }
 
   async readActiveCoreGoal(goalId) {
@@ -1011,7 +1104,7 @@ export class StateStore extends EventEmitter {
     }
     if (brief.allowManagedProcessStart) invariant(brief.processStartConstraints, "VALIDATION_FAILED", "Managed Process authorization requires processStartConstraints");
     const permissionSnapshotId = ids.permission();
-    const permission = this.buildPermissionSnapshot(goal, permissionSnapshotId, brief, await this.approvedGrants(goalId));
+    const permission = this.buildPermissionSnapshot(goal, permissionSnapshotId, brief, await this.approvedGrants(goalId, id));
     const budget = {
       tokenLimit: this.config.worker.defaultBudget.tokenLimit === null
         ? brief.budgetHint.tokenLimit ?? null
@@ -1109,9 +1202,10 @@ export class StateStore extends EventEmitter {
       invariant(sha256(JSON.stringify(existing)) === sha256(JSON.stringify({ ...handoff, publishedAt: existing.publishedAt })), "REVISION_CONFLICT", "A different Handoff is already published");
       return existing;
     }
+    let pendingApprovalCount = 0;
     for (const approvalId of handoff.pendingApprovalIds) {
-      const approval = await this.readApproval(approvalId);
-      invariant(approval.workItemId === workItemId, "VALIDATION_FAILED", "Handoff references an Approval from another Work Item");
+      const approval = await this.linkApprovalWorkItem(approvalId, workItemId, item.goalId);
+      if (approval.status === "PENDING") pendingApprovalCount += 1;
     }
     handoff.publishedAt = now();
     const temporaryMarkdown = join(workDir, `.handoff-${handoff.id}.md.pending`);
@@ -1126,7 +1220,7 @@ export class StateStore extends EventEmitter {
     await this.updateWorkItem(workItemId, (current) => {
       current.state = "HANDOFF_READY";
       current.outcome = handoff.outcome;
-      current.pendingApprovalCount = handoff.pendingApprovalIds.length;
+      current.pendingApprovalCount = pendingApprovalCount;
       current.completedAt = handoff.publishedAt;
     });
     await this.appendEvent("work_item.handoff_ready", { handoffId: handoff.id, outcome: handoff.outcome }, { goalId: item.goalId, workItemId, runId: item.runId });
@@ -1470,37 +1564,59 @@ export class StateStore extends EventEmitter {
     const request = validateApprovalRequest(input);
     const item = await this.readWorkItem(input.workItemId);
     invariant(item.goalId === input.goalId, "VALIDATION_FAILED", "Approval Goal and Work Item do not match");
-    const fingerprint = sha256(JSON.stringify({ type: request.type, requestedScope: request.requestedScope }));
-    if (this.config.permissions.approvals.deduplicateEquivalentRequests) {
-      const existing = (await this.listApprovals({ goalId: input.goalId, state: "PENDING" })).find((approval) => approval.fingerprint === fingerprint);
-      if (existing) return existing;
-    }
-    const createdAt = now();
-    const ttl = this.config.permissions.approvals.defaultTtlMinutes * 60000;
-    const approval = {
-      id: ids.approval(),
-      goalId: input.goalId,
-      workItemId: input.workItemId,
-      runId: input.runId,
-      type: request.type,
-      reason: request.reason,
-      requestedScope: request.requestedScope,
-      risk: request.risk,
-      proposedAction: request.proposedAction,
-      expiresAt: new Date(Date.now() + ttl).toISOString(),
-      status: "PENDING",
-      permissionSnapshotId: item.permissionSnapshotId,
-      fingerprint,
-      revision: 1,
-      createdAt,
-      decidedAt: null,
-      decisionComment: null,
-    };
-    await atomicJson(join(this.goalDir(input.goalId), "approvals", `${approval.id}.json`), approval);
-    await this.writeIndex("approvals", approval.id, { goalId: input.goalId, path: join(this.goalDir(input.goalId), "approvals", `${approval.id}.json`) });
-    await this.updateGoal(input.goalId, (goal) => { goal.pendingApprovalCount += 1; });
-    await this.appendEvent("approval.requested", { approvalId: approval.id, type: approval.type, requestedScope: approval.requestedScope }, { goalId: input.goalId, workItemId: input.workItemId, runId: input.runId });
-    return approval;
+    return DirectoryLock.with(join(this.paths.locks, `approvals-${assertId(input.goalId)}.lock`), async () => {
+      const goal = await this.readGoal(input.goalId);
+      invariant(!goal.cleanupPending && goal.state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned or deleting Goal cannot request Approval");
+      const fingerprint = approvalFingerprint(request.type, request.requestedScope);
+      const approvals = await this.listApprovals({ goalId: input.goalId });
+      const equivalent = approvals.filter(approval => approvalFingerprint(approval.type, approval.requestedScope) === fingerprint);
+      const pending = equivalent.find(approval => approval.status === "PENDING");
+      if (pending) return this.linkApprovalWorkItem(pending.id, item.id, item.goalId);
+      // A decision may arrive while an old Worker is still running. It still
+      // cannot execute with its frozen snapshot, but should not ask the user to
+      // approve the same already-authorized future action again.
+      for (const approval of equivalent.filter(value => value.status === "APPROVED")) {
+        if (approval.expiresAt && !(Date.parse(approval.expiresAt) > Date.now())) continue;
+        if (approval.grantMode === "once") {
+          if (approval.consumedAt) continue;
+          if (approval.boundWorkItemId) {
+            const bound = await this.readWorkItem(approval.boundWorkItemId);
+            if (!["READY", "RUNNING"].includes(bound.state)) continue;
+          }
+        }
+        return this.linkApprovalWorkItem(approval.id, item.id, item.goalId);
+      }
+      const approval = {
+        id: ids.approval(),
+        goalId: input.goalId,
+        workItemId: input.workItemId,
+        runId: input.runId,
+        type: request.type,
+        reason: request.reason,
+        requestedScope: request.requestedScope,
+        risk: request.risk,
+        proposedAction: request.proposedAction,
+        expiresAt: null,
+        grantMode: null,
+        boundWorkItemId: null,
+        consumedAt: null,
+        consumedBy: null,
+        rejectionReason: null,
+        requesterWorkItemIds: [item.id],
+        status: "PENDING",
+        permissionSnapshotId: item.permissionSnapshotId,
+        fingerprint,
+        revision: 1,
+        createdAt: now(),
+        decidedAt: null,
+        decisionComment: null,
+      };
+      await atomicJson(join(this.goalDir(input.goalId), "approvals", `${approval.id}.json`), approval);
+      await this.writeIndex("approvals", approval.id, { goalId: input.goalId, path: join(this.goalDir(input.goalId), "approvals", `${approval.id}.json`) });
+      await this.updateGoal(input.goalId, (current) => { current.pendingApprovalCount += 1; });
+      await this.appendEvent("approval.requested", { approvalId: approval.id, type: approval.type, requestedScope: approval.requestedScope }, { goalId: input.goalId, workItemId: input.workItemId, runId: input.runId });
+      return approval;
+    });
   }
 
   async readApproval(approvalId) {
@@ -1517,20 +1633,7 @@ export class StateStore extends EventEmitter {
       if ((await this.readGoal(goalId)).cleanupPending) continue;
       for (const file of await listJson(join(this.goalDir(goalId), "approvals"))) {
         const path = join(this.goalDir(goalId), "approvals", file);
-        let approval = await readJson(path);
-        if (approval.status === "PENDING" && Date.parse(approval.expiresAt) <= Date.now()) {
-          approval = await DirectoryLock.with(`${path}.lock`, async () => {
-            const current = await readJson(path);
-            if (current.status !== "PENDING" || Date.parse(current.expiresAt) > Date.now()) return current;
-            current.status = "EXPIRED";
-            current.decidedAt = now();
-            current.revision += 1;
-            await atomicJson(path, current);
-            await this.updateGoal(goalId, (goal) => { goal.pendingApprovalCount = Math.max(0, goal.pendingApprovalCount - 1); });
-            await this.appendEvent("approval.expired", { approvalId: current.id }, { goalId, workItemId: current.workItemId, runId: current.runId });
-            return current;
-          });
-        }
+        const approval = await readJson(path);
         if (!filter.state || approval.status === filter.state) items.push(approval);
       }
     }
@@ -1539,24 +1642,25 @@ export class StateStore extends EventEmitter {
 
   async decideApproval(approvalId, input, expectedRevision) {
     object(input, "decision");
-    rejectUnknownKeys(input, ["decision", "comment"], "decision");
+    rejectUnknownKeys(input, ["decision", "comment", "grantMode", "rejectionReason"], "decision");
     const decision = enumeration(input.decision, ["approve", "deny"], "decision");
+    invariant(decision === "approve" || input.grantMode === undefined, "VALIDATION_FAILED", "Only approval can select a grantMode");
+    invariant(decision === "deny" || input.rejectionReason === undefined, "VALIDATION_FAILED", "Only rejection can include rejectionReason");
+    const grantMode = decision === "approve" ? enumeration(input.grantMode ?? "once", ["once", "goal"], "decision.grantMode") : null;
+    const rejectionReason = input.rejectionReason === undefined ? null : string(input.rejectionReason, "decision.rejectionReason", { max: 2000 });
     const index = await this.readIndex("approvals", approvalId);
     return DirectoryLock.with(`${index.path}.lock`, async () => {
       const approval = await this.readApproval(approvalId);
       invariant(!(await this.readGoal(approval.goalId)).cleanupPending, "GOAL_DELETE_BUSY", "Goal cleanup is pending; approvals cannot be changed");
       if (expectedRevision !== undefined && approval.revision !== expectedRevision) throw new PiWorkError("REVISION_CONFLICT", "Approval revision changed", { retryable: true });
       invariant(approval.status === "PENDING", "REVISION_CONFLICT", "Approval has already been decided");
-      if (Date.parse(approval.expiresAt) <= Date.now()) {
-        approval.status = "EXPIRED";
-        approval.decidedAt = now();
-        approval.revision += 1;
-        await atomicJson(index.path, approval);
-        await this.updateGoal(approval.goalId, (goal) => { goal.pendingApprovalCount = Math.max(0, goal.pendingApprovalCount - 1); });
-        await this.appendEvent("approval.expired", { approvalId }, { goalId: approval.goalId, workItemId: approval.workItemId, runId: approval.runId });
-        throw new PiWorkError("REVISION_CONFLICT", "Approval has expired");
-      }
       approval.status = decision === "approve" ? "APPROVED" : "DENIED";
+      approval.expiresAt = null;
+      approval.grantMode = grantMode;
+      approval.boundWorkItemId = null;
+      approval.consumedAt = null;
+      approval.consumedBy = null;
+      approval.rejectionReason = rejectionReason;
       approval.decisionComment = optionalString(input.comment, "decision.comment", { empty: true, max: 2000 });
       approval.decidedAt = now();
       approval.revision += 1;
@@ -1565,12 +1669,7 @@ export class StateStore extends EventEmitter {
         const goal = await this.readGoal(approval.goalId, { internal: true });
         const previous = await this.readPermissionSnapshot(approval.goalId, item.permissionSnapshotId);
         const permissionSnapshotId = ids.permission();
-        const grants = [...previous.grants.filter((grant) => grant.approvalId !== approval.id), {
-          approvalId: approval.id,
-          type: approval.type,
-          requestedScope: approval.requestedScope,
-          expiresAt: approval.expiresAt,
-        }];
+        const grants = [...previous.grants.filter((grant) => grant.approvalId !== approval.id), this.approvalGrant(approval)];
         const snapshot = this.buildPermissionSnapshot(goal, permissionSnapshotId, item.brief, grants);
         await atomicJson(join(this.goalDir(approval.goalId), "permissions", `${permissionSnapshotId}.json`), snapshot);
         approval.resultPermissionSnapshotId = permissionSnapshotId;
@@ -1578,9 +1677,9 @@ export class StateStore extends EventEmitter {
       }
       await atomicJson(index.path, approval);
       await this.updateGoal(approval.goalId, (goal) => { goal.pendingApprovalCount = Math.max(0, goal.pendingApprovalCount - 1); });
-      await this.appendEvent("approval.decided", { approvalId, decision, comment: approval.decisionComment }, { goalId: approval.goalId, workItemId: approval.workItemId, runId: approval.runId });
+      await this.appendEvent("approval.decided", { approvalId, decision, grantMode, rejectionReason, comment: approval.decisionComment }, { goalId: approval.goalId, workItemId: approval.workItemId, runId: approval.runId });
       const goal = await this.readGoal(approval.goalId, { internal: true });
-      await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: approval.goalId, workItemId: approval.workItemId, priority: goal.priority + 20, reason: `approval:${approvalId}` });
+      await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: approval.goalId, workItemId: goal.currentWorkItemId ?? approval.workItemId, priority: goal.priority + 20, reason: `approval:${approvalId}` });
       return approval;
     });
   }

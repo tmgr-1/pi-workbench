@@ -103,6 +103,16 @@
     <pre id="detail-content" class="markdown-preview detail-content"></pre>
   </dialog>
 
+  <dialog id="approval-rejection-dialog">
+    <form id="approval-rejection-form">
+      <p class="eyebrow">Human boundary</p><h2>拒绝并说明原因</h2>
+      <pre id="approval-rejection-scope" class="markdown-preview"></pre>
+      <label>拒绝原因或替代方案<textarea name="rejectionReason" rows="5" maxlength="2000" required placeholder="例如：不要上传项目源代码，请改用公开资料。"></textarea></label>
+      <p class="hint">说明会保留在审批记录，并提供给 Supervisor 和后续 Worker，帮助它们调整方案。不会产生任何授权。</p>
+      <div class="dialog-actions"><button type="button" data-close="approval-rejection-dialog" class="quiet">取消</button><button type="submit" class="danger">确认拒绝</button></div>
+    </form>
+  </dialog>
+
   <div id="toast" popover="manual" role="status" aria-live="polite"></div>
   <script type="module" src="/ui/app.js"></script>
 </body>

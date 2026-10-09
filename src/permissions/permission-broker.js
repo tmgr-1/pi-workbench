@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
+import { authorizeGrant, grantIsEligible } from "./approval-grants.js";
 
 function within(root, candidate) {
   const rel = relative(root, candidate);
@@ -64,7 +65,8 @@ export class PermissionBroker {
     return false;
   }
 
-  async decidePath(snapshot, path, access) {
+  async decidePath(snapshot, path, access, context = {}) {
+    context = { goalId: snapshot.goalId, ...context };
     const canonical = access === "write" ? await this.canonicalForCreate(path, snapshot.workspace) : await this.canonicalExisting(path, snapshot.workspace);
     if (await this.hardDenied(canonical)) return { decision: "DENY", canonical, rule: "hard-denied-path" };
     const roots = access === "write" ? snapshot.writableRoots : snapshot.readableRoots;
@@ -72,14 +74,16 @@ export class PermissionBroker {
       const canonicalRoot = await realpath(root).catch(() => resolve(root));
       if (within(canonicalRoot, canonical)) return { decision: "ALLOW", canonical, rule: "snapshot-root" };
     }
-    const grant = snapshot.grants.find((item) => {
-      if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) return false;
+    const candidates = snapshot.grants.filter((item) => {
+      if (!grantIsEligible(item, context)) return false;
       const scope = item.requestedScope ?? item;
       if (item.type !== `filesystem.${access}` || scope.access !== access || typeof scope.path !== "string") return false;
       const approved = resolve(scope.path);
       return scope.recursive === true ? within(approved, canonical) : approved === canonical;
-    });
-    if (grant) return { decision: "ALLOW", canonical, rule: "approval-grant", grant };
+    }).sort((left, right) => Number(left.grantMode === "once") - Number(right.grantMode === "once"));
+    for (const grant of candidates) {
+      if (await authorizeGrant(this.store, grant, context)) return { decision: "ALLOW", canonical, rule: "approval-grant", grant };
+    }
     return { decision: this.config.permissions.askForUnknownPaths ? "ASK" : "DENY", canonical, rule: "unknown-path" };
   }
 
@@ -95,7 +99,7 @@ export class PermissionBroker {
   }
 
   async requirePath(context, path, access, reason) {
-    const decision = await this.decidePath(context.permission, path, access);
+    const decision = await this.decidePath(context.permission, path, access, context);
     if (decision.decision === "ALLOW") return decision.canonical;
     if (decision.decision === "DENY") throw new PiWorkError("PERMISSION_DENIED", `Path access denied: ${decision.canonical}`, { details: decision });
     const approval = await this.store.requestApproval({

@@ -233,12 +233,14 @@ export function validateApprovalRequest(input) {
       invariant(["http:", "https:"].includes(origin.protocol) && origin.origin === requestedScope.origin, "VALIDATION_FAILED", "Approval requires an exact HTTP(S) origin including its port");
       if (type === "network.access") {
         invariant(Array.isArray(requestedScope.addresses) && requestedScope.addresses.length > 0 && requestedScope.addresses.every(address => isIP(address)), "VALIDATION_FAILED", "Network Approval must bind resolved IP addresses");
+        value.requestedScope.addresses = [...new Set(requestedScope.addresses)].sort();
       } else {
         invariant(/^[a-f0-9]{64}$/.test(requestedScope.urlSha256), "VALIDATION_FAILED", "Approval must bind a URL hash");
         if (type === "web.send") {
           enumeration(requestedScope.method, ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"], "method");
           invariant(/^[a-f0-9]{64}$/.test(requestedScope.requestSha256), "VALIDATION_FAILED", "Approval must bind a request hash");
           stringArray(requestedScope.reasons, "reasons", { nonEmpty: true });
+          value.requestedScope.reasons = [...new Set(requestedScope.reasons)].sort();
         } else invariant(isAbsolute(string(requestedScope.destination, "destination")), "VALIDATION_FAILED", "Download Approval must bind an absolute destination");
       }
     }

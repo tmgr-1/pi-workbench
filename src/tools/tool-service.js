@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { open, readdir, lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PiWorkError, invariant } from "../core/errors.js";
@@ -41,6 +42,7 @@ async function walk(root, options = {}) {
   const maximum = options.maximum ?? 5000;
   const visit = async (directory, depth) => {
     if (depth > (options.maxDepth ?? 20) || results.length >= maximum) return;
+    await options.authorizeDirectory?.(directory);
     const entries = await readdir(directory, { withFileTypes: true });
     entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
@@ -70,6 +72,7 @@ export class ToolService {
   }
 
   async execute(name, input, context) {
+    context = { ...context, approvalUse: { id: randomUUID(), toolName: name, active: true, grants: new Map() } };
     const started = Date.now();
     await this.store.appendEvent("tool.started", { tool: name, input: this.auditInput(name, input) }, context);
     try {
@@ -81,6 +84,8 @@ export class ToolService {
     } catch (error) {
       await this.store.appendEvent("tool.denied", { tool: name, durationMs: Date.now() - started, code: error.code ?? "TOOL_ERROR", message: error.message }, context);
       throw error;
+    } finally {
+      context.approvalUse.active = false;
     }
   }
 
@@ -211,7 +216,7 @@ export class ToolService {
     const requested = await this.pathRequest(context, input.path ?? ".", "read", "Find files for the current Brief");
     const root = requested.canonical;
     const pattern = input.pattern ? safeRegex(input.pattern, input.caseSensitive === false ? "i" : "") : null;
-    const walked = await walk(root, { maximum: Math.min(input.limit ?? 2000, 5000), maxDepth: Math.min(input.maxDepth ?? 20, 50), ignore: [".git", "node_modules"] });
+    const walked = await walk(root, { maximum: Math.min(input.limit ?? 2000, 5000), maxDepth: Math.min(input.maxDepth ?? 20, 50), ignore: [".git", "node_modules"], authorizeDirectory: directory => this.permissions.requirePath(requested.scoped, directory, "read", "Traverse this exact directory for find") });
     const paths = walked.items.filter((item) => {
       if (!pattern) return true;
       pattern.lastIndex = 0;
@@ -225,12 +230,13 @@ export class ToolService {
     const requested = await this.pathRequest(context, input.path ?? ".", "read", "Search files for the current Brief");
     const root = requested.canonical;
     const expression = safeRegex(input.pattern, input.caseSensitive === false ? "i" : "");
-    const walked = await walk(root, { maximum: 5000, maxDepth: 30, ignore: [".git", "node_modules"] });
+    const walked = await walk(root, { maximum: 5000, maxDepth: 30, ignore: [".git", "node_modules"], authorizeDirectory: directory => this.permissions.requirePath(requested.scoped, directory, "read", "Traverse this exact directory for grep") });
     const matches = [];
     const limit = Math.min(input.limit ?? 500, 2000);
     for (const item of walked.items) {
       if (matches.length >= limit) break;
-      const opened = await readRegularNoFollow(item.path, 2 * 1024 * 1024).catch(() => null);
+      const canonical = await this.permissions.requirePath(requested.scoped, item.path, "read", "Read this exact file for grep");
+      const opened = await readRegularNoFollow(canonical, 2 * 1024 * 1024).catch(() => null);
       if (!opened) continue;
       const content = opened.content;
       if (content === null || content.includes("\0")) continue;

@@ -81,6 +81,12 @@ test("boolean global options do not consume a following command", () => {
   assert.deepEqual(parseArguments(["--json", "status"]), { positional: ["status"], flags: { json: true } });
   assert.deepEqual(parseArguments(["--help", "goal", "list"]), { positional: ["goal", "list"], flags: { help: true } });
   assert.deepEqual(parseArguments(["--config", "/tmp/profile.yaml", "status"]), { positional: ["status"], flags: { config: "/tmp/profile.yaml" } });
+  assert.deepEqual(parseArguments(["approval", "approve", "--always", "approval_0123456789ABCDEF"]), { positional: ["approval", "approve", "approval_0123456789ABCDEF"], flags: { always: true } });
+  assert.deepEqual(validateInvocation(["approval", "approve", "approval_0123456789ABCDEF"], { once: true }), ["approval", "approve"]);
+  assert.deepEqual(validateInvocation(["approval", "deny", "approval_0123456789ABCDEF"], { because: "Use public docs" }), ["approval", "deny"]);
+  assert.match(helpFor(["approval", "approve"]), /next newly created Worker/);
+  assert.match(helpFor(["approval", "approve"]), /--always/);
+  assert.match(helpFor(["approval", "deny"]), /--because TEXT/);
 });
 
 test("invalid options and arguments fail with command-specific help", () => {

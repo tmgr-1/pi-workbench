@@ -77,7 +77,7 @@ permissions:
     - /root/.ssh
   hardDeniedCommands: [sudo, su, doas, pkexec]
   approvals:
-    defaultTtlMinutes: 480
+    defaultTtlMinutes: 0 # Human decisions never expire; zero is fixed / 人工审批无限等待，固定为 0。
     allowPermanentGlobalGrant: false
     deduplicateEquivalentRequests: true
 

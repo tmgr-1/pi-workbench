@@ -97,6 +97,8 @@ git:
 
 审批仍只进入**未来 Run 的权限快照**，不会自动重放原工具调用。批准后由 Supervisor 安排后续工作，Worker 用新快照重试。当前 Worker 应继续独立工作，并在 Handoff 中记录待批准操作。
 
+人工决定无限等待（`defaultTtlMinutes: 0`）。**This time** 只给批准后新建的下一个 Worker 一次受保护的执行机会，在尝试前持久化消费；失败或重启不能复用。**Always in this Goal** 只持续授权当前 Goal 的精确申请范围，不是放行该域名所有操作或以后所有 push。**Reject because** 会把拒绝原因提供给两个 Agent 角色调整方案，不授予权限。待审批范围和 ID 会注入新 Worker 上下文，并在同一 Goal 的不同 Work Item 间原子去重。完整用法见[审批操作及例子](user-guide.zh-CN.md#pi-work-approvals-与-pi-work-approval)。
+
 ## 识别能力的边界
 
 敏感检查组合了模型声明、来源文件规则、凭据模式、敏感字段及配置词；外部变更组合了动作声明、HTTP 方法、路径/操作词和 GraphQL mutation 检查。它不是能理解所有内容的防泄漏系统，不能保证识别任意编码秘密、业务语义或伪装成只读的接口。提示词要求不要上传项目敏感信息、不要规避检查，未知业务动作仍须 Worker 如实声明。

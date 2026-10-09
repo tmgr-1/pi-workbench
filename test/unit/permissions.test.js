@@ -37,13 +37,16 @@ test("an approved exact filesystem scope is present only in a future Work Item s
   const item = await store.readWorkItem(decision.workItemId);
   const outside = join(fx.root, "shared.txt"); await writeFile(outside, "shared");
   const approval = await store.requestApproval({ goalId: goal.id, workItemId: item.id, runId: "run_00000000000000ABCD", type: "filesystem.read", reason: "Read exact shared input", requestedScope: { path: outside, access: "read", recursive: false } });
-  const decided = await store.decideApproval(approval.id, { decision: "approve", comment: "okay" }, 1);
+  const decided = await store.decideApproval(approval.id, { decision: "approve", grantMode: "goal", comment: "okay" }, 1);
+  assert.equal(decided.expiresAt, null);
   const original = await store.readPermissionSnapshot(goal.id, item.permissionSnapshotId);
   const future = await store.readPermissionSnapshot(goal.id, decided.resultPermissionSnapshotId);
   assert.equal(original.grants.length, 0);
   assert.equal(future.grants[0].approvalId, approval.id);
   const broker = new PermissionBroker(fx.config, store);
-  assert.equal((await broker.decidePath(future, outside, "read")).decision, "ALLOW");
+  const scoped = snapshot => ({ ...snapshot, readableRoots: [fx.workspace] });
+  assert.equal((await broker.decidePath(scoped(original), outside, "read")).decision, "ASK", "the original snapshot is not widened");
+  assert.equal((await broker.decidePath(scoped(future), outside, "read")).decision, "ALLOW");
   assert.notEqual((await broker.decidePath(future, join(outside, "child"), "read").catch((error) => error.code)), "ALLOW");
 });
 
@@ -59,7 +62,7 @@ test("non-recursive grants authorize exactly one canonical path", async (t) => {
   assert.equal((await broker.decidePath(snapshot, two, "read")).decision, "ASK");
 });
 
-test("Approval scopes are bounded and expired requests are durably swept", async (t) => {
+test("Approval scopes are bounded and zero means unlimited human waiting", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   fx.config.permissions.approvals.defaultTtlMinutes = 0;
   const store = await new StateStore(fx.config).initialize();
@@ -72,7 +75,9 @@ test("Approval scopes are bounded and expired requests are durably swept", async
   const item = await store.readWorkItem(decision.workItemId);
   await assert.rejects(store.requestApproval({ goalId: goal.id, workItemId: item.id, runId: "run_00000000000000ABCD", type: "network", reason: "too broad", requestedScope: { domain: "*.example.com", action: "fetch" } }), { code: "VALIDATION_FAILED" });
   const approval = await store.requestApproval({ goalId: goal.id, workItemId: item.id, runId: "run_00000000000000ABCD", type: "filesystem.read", reason: "exact", requestedScope: { path: join(fx.root, "one.txt"), access: "read", recursive: false } });
-  assert.equal((await store.listApprovals({ goalId: goal.id, state: "PENDING" })).length, 0);
-  assert.equal((await store.readApproval(approval.id)).status, "EXPIRED");
+  assert.equal(approval.expiresAt, null);
+  assert.equal((await store.listApprovals({ goalId: goal.id, state: "PENDING" })).length, 1);
+  assert.equal((await store.readApproval(approval.id)).status, "PENDING");
+  assert.equal((await store.decideApproval(approval.id, { decision: "deny" }, 1)).status, "DENIED");
   assert.equal((await store.readGoal(goal.id)).pendingApprovalCount, 0);
 });

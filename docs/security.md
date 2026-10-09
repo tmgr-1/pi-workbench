@@ -84,7 +84,9 @@ Loopback does not make the service safe for untrusted local users. Do not expose
 Approval grants **future permission**, not permission to resume the current call:
 
 - The original operation ends when an approval request is created.
-- Every grant has a precise scope and TTL.
+- Human decisions never expire; the effective waiting TTL is fixed at zero. Equivalent pending requests are always deduplicated atomically within a Goal, even with a legacy opt-out configuration.
+- Approval is either one protected attempt by the next newly created Worker, or reusable exact-scope permission for this Goal. No period/duration grant. A one-shot is bound and consumed on disk before its attempt; failure, cancellation, concurrency, and restart cannot reuse it, and unused permission never passes to a later Worker.
+- Rejection reasons guide both Agent roles and never grant permission. New Workers receive pending scopes and IDs, reusing only same-Goal approval references in Handoffs.
 - Permanent global grants and wildcard domains are forbidden.
 - Approval produces a new immutable permission snapshot.
 - The old Worker does not resume or replay; the Supervisor decides on a new Work Item.

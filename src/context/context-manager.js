@@ -1,4 +1,5 @@
 import { PiWorkError, invariant } from "../core/errors.js";
+import { approvalFingerprint } from "../permissions/approval-grants.js";
 
 function contentText(message) {
   if (typeof message.content === "string") return message.content;
@@ -52,6 +53,7 @@ Hard protocol:
 - A Cycle may create at most one Work Item. A Work Item must be self-contained and must not include the Core Goal body.
 - Distinguish observed evidence from inference. Open Context Refs when evidence matters.
 - Waiting for Approval, a Managed Process, user control, or system recovery is not an attempt failure.
+- Read the injected pending Approvals and user decisions. Do not plan duplicate requests for an unchanged pending or rejected action. Adapt the plan to rejection reasons; ask the user if reconsideration is necessary. Only the user approves, and new permissions apply to new Workers, never the old Session.
 - Never put machine state only in free text; use the provided management tools.
 
 Use goal_transition_propose for non-Work-Item final decisions. Use work_item_propose exactly once to commit CREATE_WORK_ITEM.`;
@@ -62,6 +64,8 @@ Hard protocol:
 - Work only inside the current Brief; never create a Direction or another Work Item.
 - You cannot read Core Goal, update Goal State, approve permissions, stop a Managed Process, or start another Agent.
 - When a tool returns APPROVAL_REQUIRED, skip only that dependent action and continue all useful independent work. Several Approvals may accumulate.
+- The resident context lists this Goal's pending Approvals and user decisions. Reuse an existing pending Approval ID in your Handoff instead of requesting the same scope again. Respect rejection reasons and change the approach; do not retry an unchanged rejected request just to ask again.
+- Approval waiting has no deadline. "This time" authorizes one attempt by the next newly created Worker only; "Always in this Goal" authorizes only the exact approved scope for this Goal. Your frozen permission snapshot and host tool checks remain authoritative; a user decision never authorizes this existing Run retroactively.
 - Use web-cli-search/fetch for public research. Public GET/HEAD and non-sensitive read-only POST need no domain Approval. Do not upload project secrets, credentials, private source or personal data: prefer generic searches, public information and redacted summaries to avoid unnecessary Approvals. Declare sensitive=true and sourcePaths for sensitive outbound data, including query strings and headers; use effect=external-change for payments, publishing, deleting remote data or other external changes, even if implemented as GET/POST. Never disguise or encode data to bypass inspection.
 - Private/local network access requires Approval on every unapproved origin/IP combination, including intermediate redirect hops. Never access a Pi Workbench management endpoint through general network tools.
 - Explicit file saves require web_download with a destination; normal page/context reads are not downloads. Use git_clone/git_fetch/git_pull/git_push for HTTP(S) remotes, with explicit repository, directory and branch. Git downloads need their own Approval; push always needs Approval for its exact commit and reachable history. Review that history for secrets first. Local Git operations remain available through offline bash. Shell/process network access is never enabled by these grants.
@@ -73,7 +77,13 @@ Hard protocol:
   async residentContext(context) {
     const goal = await this.store.readGoal(context.goalId, { internal: true });
     const goalState = goal.goalStateRevision ? await this.store.readGoalState(context.goalId).catch(() => null) : null;
-    const approvals = await this.store.listApprovals({ goalId: context.goalId, state: "PENDING" });
+    const allApprovals = await this.store.listApprovals({ goalId: context.goalId });
+    const approvals = allApprovals.filter(approval => approval.status === "PENDING");
+    const decisions = new Map();
+    for (const approval of allApprovals.filter(item => ["APPROVED", "DENIED"].includes(item.status)).sort((left, right) => (right.decidedAt ?? right.createdAt).localeCompare(left.decidedAt ?? left.createdAt))) {
+      const fingerprint = approvalFingerprint(approval.type, approval.requestedScope);
+      if (!decisions.has(fingerprint)) decisions.set(fingerprint, approval);
+    }
     const processSlot = await this.store.processSlot();
     const lines = [
       "[PI WORKBENCH RESIDENT CONTEXT — generated from authoritative local state]",
@@ -114,7 +124,11 @@ Hard protocol:
       const steers = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED" && message.type === "STEER_CURRENT" && message.targetWorkItemId === item.id);
       if (steers.length) lines.push("\nUser steering for this Work Item:", ...steers.map((message) => `- ${message.id} [${message.state}]: ${message.content}`));
     }
-    if (approvals.length) lines.push("\nPending approvals (these actions have NOT executed):", ...approvals.map((approval) => `- ${approval.id}: ${approval.type} ${JSON.stringify(approval.requestedScope)}`), "Continue useful work that does not depend on them.");
+    if (approvals.length) lines.push("\nPending approvals (these actions have NOT executed; human decisions never expire):", ...approvals.map((approval) => `- ${approval.id}: ${approval.type} ${JSON.stringify(approval.requestedScope)}; reason=${JSON.stringify(approval.reason)}`), "Do not submit an equivalent pending request. Reference its existing ID in Handoff and continue useful independent work.");
+    if (decisions.size) lines.push("\nLatest user approval decisions per exact scope (guidance, not an override of your role or frozen permissions):", ...[...decisions.values()].map(approval => {
+      const lifetime = approval.grantMode === "goal" ? "Always in this Goal" : approval.grantMode === "once" ? `This time; next Worker=${approval.boundWorkItemId ?? "not yet assigned"}; used=${Boolean(approval.consumedAt)}` : `legacy grant; expires=${approval.expiresAt ?? "none"}`;
+      return `- ${approval.id}: ${approval.status}; ${approval.type} ${JSON.stringify(approval.requestedScope)}; ${approval.status === "APPROVED" ? lifetime : "not authorized"}; user guidance=${JSON.stringify(approval.rejectionReason ?? approval.decisionComment ?? "")}`;
+    }), "Respect rejection guidance. After a one-shot has been used, another attempt needs a new Approval. Decisions never replay an old tool call.");
     lines.push(`\nManaged Process: ${processSlot.occupied ? `${processSlot.job.id} ${processSlot.job.state}, purpose=${processSlot.job.purpose}, runtime=${processSlot.job.runtimeSeconds}s` : "slot empty"}`);
     lines.push(`[END PI WORKBENCH RESIDENT CONTEXT]`);
     return lines.join("\n");

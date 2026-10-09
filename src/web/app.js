@@ -1,5 +1,6 @@
 import { dateTime, enumLabel, errorMessage, getLocale, hasTranslation, selectLocale, setLocale, t, time } from "./i18n.js";
 import { canDeleteGoal, deleteGoalFromUi } from "./goal-deletion.js";
+import { expandedApprovalIds, nextApprovalExpiryDelay, renderApprovalCard } from "./approval-card.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
@@ -13,6 +14,9 @@ const state = {
   lastToastError: null,
   goalRenderVersion: 0,
   refreshTimer: null,
+  approvalExpiryTimer: null,
+  rejectionApproval: null,
+  approvalRenderVersion: 0,
   designEdits: new Map(),
   steerEdits: new Map(),
   events: [],
@@ -573,27 +577,37 @@ async function renderGoal(goalId) {
 }
 
 async function loadApprovals() {
+  const renderVersion = ++state.approvalRenderVersion;
   const payload = await api("/api/v1/approvals");
+  if (renderVersion !== state.approvalRenderVersion) return;
+  clearTimeout(state.approvalExpiryTimer);
+  const expiryDelay = nextApprovalExpiryDelay(payload.items);
+  state.approvalExpiryTimer = expiryDelay === null ? null : setTimeout(() => loadApprovals().catch(error => toast(error, true)), expiryDelay);
   const pending = payload.items.filter((item) => item.status === "PENDING");
   $("#approval-count").textContent = String(pending.length);
   const list = $("#approval-list");
+  const expanded = expandedApprovalIds(list);
   list.replaceChildren();
   if (!payload.items.length) { list.append(element("div", { class: "empty-state", text: t("没有 Approval。") })); return; }
   for (const approval of payload.items) {
-    const card = element("article", { class: "approval-card" });
-    card.append(element("div", { class: "row" }, [element("div", {}, [element("h3", { text: enumLabel(approval.type) }), code(approval.id)]), badge(approval.status)]));
-    card.append(element("p", { text: approval.reason }));
-    card.append(element("pre", { text: JSON.stringify(approval.requestedScope, null, 2) }));
-    if (approval.status === "PENDING") {
-      const actions = element("div", { class: "button-row" });
-      for (const decision of ["approve", "deny"]) {
-        const button = element("button", { text: t(decision === "approve" ? "批准后续快照" : "拒绝"), class: decision === "deny" ? "danger" : "primary" });
-        button.addEventListener("click", async () => { await mutate(`/api/v1/approvals/${approval.id}/decision`, { decision, comment: "Web UI decision" }, { "if-match": `\"${approval.revision}\"` }); await loadApprovals(); });
-        actions.append(button);
-      }
-      card.append(actions);
-    }
-    list.append(card);
+    if (state.rejectionApproval?.id === approval.id && approval.status === "PENDING") state.rejectionApproval = approval;
+    list.append(renderApprovalCard(approval, {
+      element, badge, code, expanded: expanded.has(approval.id),
+      onDecision: async (item, decision) => {
+        if (decision === "deny-reason") {
+          state.rejectionApproval = item;
+          $("#approval-rejection-scope").textContent = `${item.goalId}\n${item.id}\n${JSON.stringify(item.requestedScope, null, 2)}`;
+          $("#approval-rejection-form").reset();
+          $("#approval-rejection-dialog").showModal();
+          return;
+        }
+        const body = decision === "deny" ? { decision: "deny" } : { decision: "approve", grantMode: decision };
+        try {
+          await mutate(`/api/v1/approvals/${item.id}/decision`, body, { "if-match": `\"${item.revision}\"` });
+          await loadApprovals();
+        } catch (error) { toast(error, true); }
+      },
+    }));
   }
 }
 
@@ -712,6 +726,24 @@ $("#goal-form").addEventListener("submit", async (event) => {
 $("#core-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); const goalId = data.goalId; delete data.goalId;
   try { await mutate(`/api/v1/goals/${goalId}/core-goal/revisions`, data); $("#core-dialog").close(); await renderGoal(goalId); } catch (error) { toast(error, true); }
+});
+$("#approval-rejection-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const item = state.rejectionApproval;
+  if (!item) return;
+  const form = event.currentTarget;
+  const submit = $("button[type=submit]", form);
+  submit.disabled = true;
+  try {
+    const rejectionReason = form.elements.rejectionReason.value.trim();
+    if (!rejectionReason) throw new Error(t("请输入拒绝原因或希望 Agent 采用的替代方案。"));
+    await mutate(`/api/v1/approvals/${item.id}/decision`, { decision: "deny", rejectionReason }, { "if-match": `\"${item.revision}\"` });
+    $("#approval-rejection-dialog").close();
+    state.rejectionApproval = null;
+    form.reset();
+    await loadApprovals();
+  } catch (error) { toast(error, true); }
+  finally { submit.disabled = false; }
 });
 $$('[data-close]').forEach((button) => button.addEventListener("click", () => $(`#${button.dataset.close}`).close()));
 $("#refresh-approvals").addEventListener("click", () => loadApprovals().catch((error) => toast(error, true)));

@@ -1460,7 +1460,13 @@ components:
         requestedScope: {type: object, additionalProperties: true}
         status: {$ref: '#/components/schemas/ApprovalState'}
         decisionComment: {type: [string, 'null']}
-        expiresAt: {type: [string, 'null'], format: date-time}
+        rejectionReason: {type: [string, 'null'], maxLength: 2000, description: User guidance delivered to Supervisor and future Workers; not a permission grant.}
+        expiresAt: {type: [string, 'null'], format: date-time, description: Always null for new requests and grants. Finite values are preserved only for legacy approved grants and expired history.}
+        grantMode: {type: [string, 'null'], enum: [once, goal, null], description: once binds one execution attempt to the next newly created Worker; goal reuses only this exact scope within this Goal.}
+        boundWorkItemId: {type: [string, 'null']}
+        consumedAt: {type: [string, 'null'], format: date-time}
+        consumedBy: {type: [object, 'null'], additionalProperties: true}
+        requesterWorkItemIds: {type: array, items: {type: string}, description: Work Items in this Goal depending on the same approval.}
         revision: {$ref: '#/components/schemas/Revision'}
         createdAt: {$ref: '#/components/schemas/Timestamp'}
         decidedAt: {type: [string, 'null'], format: date-time}
@@ -1471,6 +1477,8 @@ components:
       properties:
         decision: {type: string, enum: [approve, deny]}
         comment: {type: string}
+        grantMode: {type: string, enum: [once, goal], default: once, description: Only for approve. once grants one attempt to the next new Worker; goal grants exact-scope authority for this Goal. No period or time limit is supported.}
+        rejectionReason: {type: string, minLength: 1, maxLength: 2000, description: Only for deny. Reject because supplies planning guidance to both Agent roles.}
 
     ContextRef:
       type: object

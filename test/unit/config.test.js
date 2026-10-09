@@ -42,6 +42,19 @@ test("Pi automatic compaction defaults on and accepts an explicit opt-out", asyn
   assert.throws(() => validateConfig(config), /pi\.autoCompaction must be boolean/);
 });
 
+test("human approval TTL is fixed at zero even when upgrading a nonzero setting", async () => {
+  const config = await loadConfig();
+  assert.equal(config.permissions.approvals.defaultTtlMinutes, 0);
+  config.permissions.approvals.deduplicateEquivalentRequests = false;
+  assert.equal(validateConfig(config).permissions.approvals.deduplicateEquivalentRequests, true);
+  for (const legacyValue of [480, 60, 525600]) {
+    config.permissions.approvals.defaultTtlMinutes = legacyValue;
+    assert.equal(validateConfig(config).permissions.approvals.defaultTtlMinutes, 0);
+  }
+  config.permissions.approvals.defaultTtlMinutes = -1;
+  assert.throws(() => validateConfig(config), { code: "VALIDATION_FAILED" });
+});
+
 test("PI_WORK_DATA_DIR relocates the isolated browser profile in an installed default config", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const dataDir = join(fx.root, "relocated-data");
