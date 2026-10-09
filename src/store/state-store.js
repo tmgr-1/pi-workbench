@@ -128,6 +128,7 @@ function publicGoal(goal) {
     latestGoalStateRevision: goal.goalStateRevision || null,
     priority: goal.priority,
     stopReason: goal.stopReason ?? null,
+    cleanupPending: goal.cleanupPending ?? false,
   };
 }
 
@@ -163,6 +164,7 @@ export class StateStore extends EventEmitter {
       indexes: join(this.dataDir, "indexes"),
       locks: join(this.stateDir, "locks"),
       logs: join(this.stateDir, "logs"),
+      deletions: join(this.stateDir, "goal-deletions"),
     };
   }
 
@@ -207,6 +209,7 @@ export class StateStore extends EventEmitter {
     const repairs = [];
     repairs.push({ path: this.paths.events, ...(await repairJsonLines(this.paths.events)) });
     for (const goalId of await listDirectories(this.paths.goals)) {
+      if (await readJson(this.deletionPath(goalId), null)) continue;
       const goalDir = this.goalDir(goalId);
       for (const file of [join(goalDir, "events.jsonl"), join(goalDir, "inbox.jsonl"), join(goalDir, "contexts", "index.jsonl")]) {
         repairs.push({ path: file, ...(await repairJsonLines(file)) });
@@ -220,6 +223,10 @@ export class StateStore extends EventEmitter {
 
   goalDir(goalId) {
     return join(this.paths.goals, assertId(goalId, "goalId"));
+  }
+
+  deletionPath(goalId) {
+    return join(this.paths.deletions, `${assertId(goalId, "goalId")}.json`);
   }
 
   async token() {
@@ -241,6 +248,8 @@ export class StateStore extends EventEmitter {
         runId: scope.runId ?? null,
         data,
       };
+      // Late callbacks must never recreate a deleted Goal's event tree.
+      if (scope.goalId) invariant(!(await this.readGoal(scope.goalId)).cleanupPending, "GOAL_DELETE_BUSY", "Goal cleanup is pending; no further records can be written");
       await appendJsonLine(this.paths.events, event);
       if (scope.goalId) await appendJsonLine(join(this.goalDir(scope.goalId), "events.jsonl"), event);
       if (scope.goalId && scope.workItemId) await appendJsonLine(join(this.goalDir(scope.goalId), "work-items", scope.workItemId, "events.jsonl"), event);
@@ -336,14 +345,18 @@ export class StateStore extends EventEmitter {
   }
 
   async readGoal(goalId, options = {}) {
-    const goal = await readJson(join(this.goalDir(goalId), "state.json"), null);
+    const pending = await readJson(this.deletionPath(goalId), null);
+    if (pending) invariant(pending.goalId === goalId && pending.goal?.id === goalId && pending.goal.state === "ABANDONED", "GOAL_DELETE_UNSAFE", "Cleanup journal ownership is inconsistent");
+    const goal = await readJson(join(this.goalDir(goalId), "state.json"), null) ?? pending?.goal;
     if (!goal) throw new PiWorkError("NOT_FOUND", "Goal not found", { details: { goalId } });
+    if (pending) goal.cleanupPending = true;
     return options.internal ? goal : publicGoal(goal);
   }
 
   async listGoals(filter = {}) {
     const goals = [];
-    for (const id of await listDirectories(this.paths.goals)) {
+    const ids = new Set([...await listDirectories(this.paths.goals), ...(await listJson(this.paths.deletions)).map(name => name.slice(0, -5))]);
+    for (const id of ids) {
       const goal = await this.readGoal(id);
       if (!filter.state || goal.state === filter.state) goals.push(goal);
     }
@@ -1272,6 +1285,7 @@ export class StateStore extends EventEmitter {
         if (alive) throw new PiWorkError("AGENT_SLOT_OCCUPIED", "Another Agent Run owns the global slot", { retryable: true, details: { runId: slot.run.id } });
         throw new PiWorkError("AGENT_SLOT_OCCUPIED", "Stale Agent Run requires recovery before the slot can be reused", { retryable: false, details: { runId: slot.run.id, stale: true } });
       }
+      invariant((await this.readGoal(input.goalId)).state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal cannot acquire an Agent Run");
       const acquiredAt = now();
       const run = {
         id: input.id ?? ids.run(),
@@ -1289,6 +1303,7 @@ export class StateStore extends EventEmitter {
       };
       slot.run = run;
       slot.revision += 1;
+      await atomicJson(join(this.goalDir(run.goalId), "runs", `${run.id}.json`), { id: run.id, goalId: run.goalId, role: run.role });
       await atomicJson(this.paths.activeRun, slot);
       return run;
     });
@@ -1499,6 +1514,7 @@ export class StateStore extends EventEmitter {
     const items = [];
     const goalIds = filter.goalId ? [assertId(filter.goalId, "goalId")] : await listDirectories(this.paths.goals);
     for (const goalId of goalIds) {
+      if ((await this.readGoal(goalId)).cleanupPending) continue;
       for (const file of await listJson(join(this.goalDir(goalId), "approvals"))) {
         const path = join(this.goalDir(goalId), "approvals", file);
         let approval = await readJson(path);
@@ -1528,6 +1544,7 @@ export class StateStore extends EventEmitter {
     const index = await this.readIndex("approvals", approvalId);
     return DirectoryLock.with(`${index.path}.lock`, async () => {
       const approval = await this.readApproval(approvalId);
+      invariant(!(await this.readGoal(approval.goalId)).cleanupPending, "GOAL_DELETE_BUSY", "Goal cleanup is pending; approvals cannot be changed");
       if (expectedRevision !== undefined && approval.revision !== expectedRevision) throw new PiWorkError("REVISION_CONFLICT", "Approval revision changed", { retryable: true });
       invariant(approval.status === "PENDING", "REVISION_CONFLICT", "Approval has already been decided");
       if (Date.parse(approval.expiresAt) <= Date.now()) {

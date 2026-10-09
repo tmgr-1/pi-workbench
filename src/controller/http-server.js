@@ -3,9 +3,10 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import { ids } from "../core/ids.js";
-import { PiWorkError, toErrorResponse } from "../core/errors.js";
+import { PiWorkError, invariant, toErrorResponse } from "../core/errors.js";
 import { sha256 } from "../core/fs.js";
 import { IdempotencyStore } from "../store/idempotency.js";
+import { GoalCleanup } from "../store/goal-cleanup.js";
 import { rejectUnknownKeys, string } from "../domain/validation.js";
 
 const MEDIA_TYPES = Object.freeze({
@@ -71,6 +72,9 @@ export class HttpController {
     this.agentTools = services.agentTools;
     this.contextManager = services.contextManager;
     this.idempotency = new IdempotencyStore(config.paths.stateDir);
+    this.agentRequests = new Map();
+    this.goalCleanup = new GoalCleanup(config, { ...services, idempotency: this.idempotency, hasPendingTools: goalId => (this.agentRequests.get(goalId) ?? 0) > 0 });
+    this.publicRequests = Promise.resolve();
     this.server = null;
     this.closing = false;
     this.closePromise = null;
@@ -166,7 +170,7 @@ export class HttpController {
       response.setHeader("access-control-allow-origin", origin);
       response.setHeader("vary", "Origin");
       response.setHeader("access-control-allow-headers", "authorization,content-type,idempotency-key,if-match,last-event-id");
-      response.setHeader("access-control-allow-methods", "GET,POST,OPTIONS");
+      response.setHeader("access-control-allow-methods", "GET,POST,DELETE,OPTIONS");
     }
   }
 
@@ -183,7 +187,12 @@ export class HttpController {
     if (request.method === "GET" && url.pathname === "/api/v1/health") return sendJson(response, 200, { status: "ok", version: "0.3.1" });
     if (request.method === "GET" && url.pathname === "/api/v1/openapi.yaml") return this.openApi(response);
     await this.authenticatePublic(request);
-    return this.publicApi(request, response, url, requestId);
+    // Public reads such as Approval expiry can write. Drain them before cleanup
+    // and keep subsequent requests out until shared indexes/caches are consistent.
+    // Agent tools use a separate route; unrelated Goals continue running.
+    const operation = this.publicRequests.then(() => this.publicApi(request, response, url, requestId));
+    this.publicRequests = operation.catch(() => {});
+    return operation;
   }
 
   async staticAsset(response, pathname) {
@@ -229,6 +238,8 @@ export class HttpController {
   async publicApi(request, response, url) {
     const method = request.method;
     let params;
+    const nestedGoal = url.pathname.match(/^\/api\/v1\/goals\/(goal_[0-9A-Z]{10,64})\//)?.[1];
+    if (nestedGoal) invariant(!(await this.store.readGoal(nestedGoal)).cleanupPending, "GOAL_DELETE_BUSY", "This Goal is partly deleted; use permanent deletion to finish cleanup");
     if (method === "GET" && url.pathname === "/api/v1/status") return sendJson(response, 200, await this.store.systemStatus());
     if (method === "GET" && url.pathname === "/api/v1/events") return this.eventStream(request, response, {});
     if (url.pathname === "/api/v1/goals" && method === "GET") return sendJson(response, 200, { items: await this.store.listGoals({ state: url.searchParams.get("state") ?? undefined }) });
@@ -240,6 +251,18 @@ export class HttpController {
     if ((params = route("/api/v1/goals/:goalId", url.pathname)) && method === "GET") {
       const goal = await this.store.readGoal(params.goalId);
       return sendJson(response, 200, goal, { etag: `"${goal.revision}"` });
+    }
+    if ((params = route("/api/v1/goals/:goalId", url.pathname)) && method === "DELETE") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      const result = await this.mutate(request, body, async () => {
+        await this.goalCleanup.assertAbandoned(params.goalId);
+        rejectUnknownKeys(body, ["confirmGoalId"], "Goal deletion request");
+        invariant(body.confirmGoalId === params.goalId, "VALIDATION_FAILED", "Confirm the exact Goal ID before deleting its files");
+        const revision = parseIfMatch(request);
+        invariant(revision !== undefined, "VALIDATION_FAILED", "If-Match is required for permanent Goal deletion");
+        return this.goalCleanup.delete(params.goalId, revision);
+      });
+      return sendJson(response, 200, result);
     }
     if ((params = route("/api/v1/goals/:goalId/design", url.pathname)) && method === "GET") return sendJson(response, 200, await this.store.readGoalDesign(params.goalId));
     if ((params = route("/api/v1/goals/:goalId/design/draft", url.pathname)) && method === "POST") {
@@ -335,17 +358,30 @@ export class HttpController {
   async internal(request, response, url) {
     if (request.method !== "POST") throw new PiWorkError("NOT_FOUND", "Internal route not found");
     const context = await this.runContext(request);
+    this.agentRequests.set(context.goalId, (this.agentRequests.get(context.goalId) ?? 0) + 1);
+    try { return await this.internalForRun(request, response, url, context); }
+    finally {
+      const remaining = this.agentRequests.get(context.goalId) - 1;
+      if (remaining) this.agentRequests.set(context.goalId, remaining);
+      else this.agentRequests.delete(context.goalId);
+    }
+  }
+
+  async internalForRun(request, response, url, context) {
+    invariant((await this.store.readGoal(context.goalId)).state !== "ABANDONED", "PERMISSION_DENIED", "An abandoned Goal cannot issue new Agent requests");
     const body = await bodyJson(request, Math.max(this.config.service.requestBodyMaxBytes, this.config.context.objectizeToolOutputAfterBytes * 4));
     let params;
     if ((params = route("/internal/v1/tools/:toolName", url.pathname))) {
       const abort = new AbortController();
       const onAborted = () => abort.abort();
       request.once("aborted", onAborted);
+      response.once("close", onAborted);
       let result;
       try {
         result = await this.agentTools.execute(params.toolName, body.input ?? {}, { ...context, toolCallId: body.toolCallId, signal: abort.signal });
       } finally {
         request.off("aborted", onAborted);
+        response.off("close", onAborted);
       }
       return sendJson(response, 200, result);
     }

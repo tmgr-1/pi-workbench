@@ -6,13 +6,13 @@ import { enumLabel, getLocale, hasTranslation, selectLocale, setLocale, t, trans
 
 test("Web UI translations are complete for static markup, literal calls, and public states", async () => {
   const html = await readFile(new URL("../../src/web/index.html", import.meta.url), "utf8");
-  const script = await readFile(new URL("../../src/web/app.js", import.meta.url), "utf8");
+  const script = (await Promise.all(["app.js", "goal-deletion.js"].map(name => readFile(new URL(`../../src/web/${name}`, import.meta.url), "utf8")))).join("\n");
   const plainText = [...html.matchAll(/>([^<>]+)</g)].map((match) => match[1].trim()).filter(Boolean);
   const untranslated = plainText.filter((value) => !hasTranslation(value) && !/^(?:π|\d+|Pi Workbench|API Token|Markdown|OpenAPI|\.|\.\.)$/.test(value));
   assert.deepEqual(untranslated, []);
   const attributes = [...html.matchAll(/(?:aria-label|placeholder)="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(attributes.filter((value) => !hasTranslation(value)), []);
-  const literals = [...script.matchAll(/\bt\("([^"]+)"/g)].map((match) => match[1]);
+  const literals = [...script.matchAll(/\bt\(("(?:\\.|[^"\\])*")/g)].map((match) => JSON.parse(match[1]));
   assert.deepEqual(literals.filter((key) => !hasTranslation(key)), []);
   for (const value of [...GOAL_STATES, ...WORK_ITEM_STATES, ...WORKER_ROLES, ...APPROVAL_STATES, ...PROCESS_STATES, ...DIRECTION_STATES]) {
     assert.equal(hasTranslation(`enum.${value}`), true, value);

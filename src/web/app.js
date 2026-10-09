@@ -1,4 +1,5 @@
 import { dateTime, enumLabel, errorMessage, getLocale, hasTranslation, selectLocale, setLocale, t, time } from "./i18n.js";
+import { canDeleteGoal, deleteGoalFromUi } from "./goal-deletion.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
@@ -15,6 +16,7 @@ const state = {
   designEdits: new Map(),
   steerEdits: new Map(),
   events: [],
+  deletedGoals: new Set(),
 };
 setLocale(state.locale);
 
@@ -150,7 +152,8 @@ function showView(name) {
 
 async function loadGoals() {
   const payload = await api("/api/v1/goals");
-  state.goals = payload.items;
+  state.goals = payload.items.filter(goal => !state.deletedGoals.has(goal.id));
+  if (state.selectedGoalId && !state.goals.some(goal => goal.id === state.selectedGoalId)) clearDeletedGoal(state.selectedGoalId);
   const list = $("#goal-list");
   list.className = "card-list";
   list.replaceChildren();
@@ -169,6 +172,18 @@ async function loadGoals() {
     list.append(card);
   }
   if (state.selectedGoalId) await renderGoal(state.selectedGoalId);
+}
+
+function clearDeletedGoal(goalId) {
+  state.deletedGoals.add(goalId);
+  state.designEdits.delete(goalId);
+  state.steerEdits.delete(goalId);
+  state.events = state.events.filter(event => event.goalId !== goalId);
+  renderEvents();
+  if (state.selectedGoalId !== goalId) return;
+  state.selectedGoalId = null;
+  state.goalRenderVersion += 1;
+  $("#goal-detail").replaceChildren(element("h2", { text: t("选择一个 Goal") }));
 }
 
 async function selectGoal(goalId) {
@@ -347,15 +362,26 @@ async function showWorkItem(workItemId) {
 
 async function renderGoal(goalId) {
   const renderVersion = ++state.goalRenderVersion;
-  const [goal, revisions, directions, workItems, design, contexts, system] = await Promise.all([
-    api(`/api/v1/goals/${goalId}`),
+  const summary = await api(`/api/v1/goals/${goalId}`).catch(error => {
+    if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return null;
+    if (error.code === "NOT_FOUND") { clearDeletedGoal(goalId); return null; }
+    throw error;
+  });
+  if (!summary || renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
+  const payload = summary.cleanupPending ? [summary, { items: [] }, { items: [] }, { items: [] }, { messages: [] }, { items: [] }, null] : await Promise.all([
+    summary,
     api(`/api/v1/goals/${goalId}/core-goal/revisions`),
     api(`/api/v1/goals/${goalId}/directions`),
     api(`/api/v1/goals/${goalId}/work-items`),
     api(`/api/v1/goals/${goalId}/design`),
     api(`/api/v1/goals/${goalId}/contexts`),
     api("/api/v1/status"),
-  ]);
+  ]).catch(error => {
+    if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return null;
+    throw error;
+  });
+  if (!payload) return;
+  const [goal, revisions, directions, workItems, design, contexts, system] = payload;
   if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
   if (goal.state === "WAITING_HUMAN" && !goal.stopReason) {
     const cycles = await api(`/api/v1/goals/${goalId}/cycles`);
@@ -374,6 +400,20 @@ async function renderGoal(goalId) {
   ]);
   panel.append(header);
   const buttons = element("div", { class: "button-row" });
+  if (canDeleteGoal(goal)) {
+    const remove = element("button", { class: "danger", text: t("永久删除目标及文件"), "data-delete-goal": goal.id });
+    remove.addEventListener("click", () => deleteGoalFromUi(goal, {
+      confirm: message => window.confirm(message), request: api, t,
+      setBusy: busy => { remove.disabled = busy; },
+      onError: async error => { toast(error, true); await loadGoals(); },
+      onDeleted: async () => {
+        clearDeletedGoal(goal.id);
+        await Promise.all([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]);
+        toast(t("目标及其内部数据已删除；项目外文件未改动。"));
+      },
+    }));
+    buttons.append(remove);
+  }
   if (!["DESIGNING", "ABANDONED"].includes(goal.state)) {
     const coreButton = element("button", { text: t("编辑 Core Goal（保存新版本）") });
     coreButton.addEventListener("click", async () => {
@@ -418,6 +458,10 @@ async function renderGoal(goalId) {
     buttons.append(button);
   }
   panel.append(buttons);
+  if (goal.cleanupPending) {
+    panel.append(element("p", { class: "error-text", text: t("上次清理未完成，部分文件可能已删除。排除错误后，可再次点击删除继续清理；不要在原路径放入新项目。") }), code(goal.workspacePath));
+    return;
+  }
   if (["PAUSED", "WAITING_HUMAN"].includes(goal.state)) {
     const stopping = system.agentSlot.occupied && system.agentSlot.goalId === goal.id;
     const reason = goal.stopReason;
@@ -433,7 +477,7 @@ async function renderGoal(goalId) {
     panel.append(stop);
   }
   if (design.workspaceConflict) panel.append(element("p", { class: "error-text", text: t("历史数据中的工作区与 Goal“{title}”重叠，不能开始研究。现有文件未移动；请在独立子目录创建新 Goal 并复制已确认的草稿。", { title: design.workspaceConflict.title }) }));
-  if (goal.state === "ABANDONED") panel.append(element("p", { class: "hint", text: t("此 Goal 已永久放弃，不能重新执行。历史和工作区内容仍保留；新 Goal 必须选择独立工作区。") }));
+  if (goal.state === "ABANDONED") panel.append(element("p", { class: "hint", text: t("此目标已放弃，历史和项目文件仍保留。可点击“永久删除目标及文件”彻底清理，删除后该工作区路径可重新使用。") }));
   panel.append(element("div", { class: "markdown-preview", text: `${t("Initial prompt")}\n\n${goal.initialPrompt}\n\n${t("Background")}\n\n${goal.background || "—"}\n\n${t("Workspace")}\n\n${goal.workspacePath}` }));
 
   if (goal.latestGoalStateRevision) {
@@ -631,6 +675,7 @@ async function streamEvents() {
           if (id) state.lastEventId = id;
           if (data) {
             const event = JSON.parse(data); appendEvent(event);
+            if (event.type === "goal.deleted") clearDeletedGoal(event.data.deletedGoalId);
             if (/^(goal|goal_design|supervisor|scheduler|message|work_item|core_goal|approval|process)\./.test(event.type)) {
               clearTimeout(state.refreshTimer);
               state.refreshTimer = setTimeout(() => Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]), 100);

@@ -7,6 +7,7 @@ import { validateProcessSpec } from "../domain/validation.js";
 import { ACTIVE_PROCESS_STATES } from "../domain/constants.js";
 import { PermissionBroker } from "../permissions/permission-broker.js";
 import { processIdentity } from "../sandbox/sandbox-adapter.js";
+import { assertProcessGroupExited } from "../core/safe-removal.js";
 
 const TERMINAL = new Set(["EXITED", "FAILED", "STOPPED", "TIMED_OUT"]);
 
@@ -34,6 +35,7 @@ export class ProcessManager {
     this.timers = new Map();
     this.monitors = new Map();
     this.observations = new Map();
+    this.finalizations = new Map();
   }
 
   lockPath() {
@@ -50,6 +52,7 @@ export class ProcessManager {
   }
 
   async start(input, context) {
+    invariant((await this.store.readGoal(context.goalId)).state !== "ABANDONED", "REVISION_CONFLICT", "An abandoned Goal cannot start a new Managed Process");
     invariant(this.config.managedProcess.enabled, "PERMISSION_DENIED", "Managed Process is disabled");
     invariant(context.role === "WORKER" || context.role === "USER", "PERMISSION_DENIED", "Only an authorized Worker or user can start the Managed Process");
     if (context.role === "WORKER") invariant(context.permission.allowManagedProcessStart, "PERMISSION_DENIED", "The current Brief does not authorize Managed Process start");
@@ -198,8 +201,46 @@ export class ProcessManager {
   attachChild(processId, child) {
     this.children.set(processId, child);
     child.once("exit", (code, signal) => {
-      this.finalizeExit(processId, code, signal).catch(() => {});
+      const pending = this.finalizeExit(processId, code, signal).catch(() => {}).finally(() => this.finalizations.delete(processId));
+      this.finalizations.set(processId, pending);
     });
+  }
+
+  async prepareGoalDeletion(goalId, processIds) {
+    // Refuse unverifiable jobs before stopping even one process.
+    const slot = await readJson(this.store.paths.processActive);
+    if (slot.jobId) {
+      const active = await this.store.readProcess(slot.jobId);
+      invariant(active.goalId !== goalId || processIds.includes(slot.jobId), "GOAL_DELETE_UNSAFE", "Active Managed Process is missing from this Goal's cleanup inventory");
+    }
+    for (const id of processIds) {
+      const state = await this.store.readProcess(id).catch(error => { if (error.code === "NOT_FOUND") return null; throw error; });
+      if (!state) continue; // An interrupted cleanup may already have removed it.
+      invariant(state.goalId === goalId, "GOAL_DELETE_UNSAFE", "Managed Process belongs to another Goal");
+      invariant(state.state !== "NEEDS_REVIEW", "PROCESS_SLOT_NEEDS_REVIEW", "Managed Process identity is uncertain; deletion is refused");
+      if (!TERMINAL.has(state.state)) {
+        const identity = await processIdentity(state.pid);
+        invariant(slot.jobId === id && identity && identity.startTimeTicks === state.processStartTime && identity.pgid === state.pgid,
+          "PROCESS_SLOT_NEEDS_REVIEW", "Managed Process identity cannot be confirmed; deletion is refused");
+      } else if (state.pid) {
+        const identity = await processIdentity(state.pid);
+        invariant(!identity || identity.startTimeTicks !== state.processStartTime, "GOAL_DELETE_BUSY", "A finished Managed Process still has a live process; deletion is refused");
+      }
+    }
+    if (slot.jobId && processIds.includes(slot.jobId)) {
+      await this.stop("Delete abandoned Goal and its owned files", { actor: "USER", expectedProcessId: slot.jobId });
+    }
+    for (const id of processIds) {
+      await this.observations.get(id);
+      await this.finalizations.get(id);
+      this.cleanupTracking(id);
+      const state = await this.store.readProcess(id).catch(error => { if (error.code === "NOT_FOUND") return null; throw error; });
+      if (state?.pid) {
+        const identity = await processIdentity(state.pid);
+        invariant(!identity || identity.startTimeTicks !== state.processStartTime, "GOAL_DELETE_BUSY", "Managed Process has not exited yet; retry after it stops");
+        if (!identity) await assertProcessGroupExited(state.pgid);
+      }
+    }
   }
 
   scheduleTimeout(processId, hardTimeoutAt) {

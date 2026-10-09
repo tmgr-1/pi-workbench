@@ -184,7 +184,7 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     await waitUntil(() => serviceOutput.includes(`API Token: ${token}`));
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const api = async (method, path, body, extraHeaders = {}) => {
-      const response = await fetch(`${baseUrl}${path}`, { method, headers: { ...headers, ...(method === "POST" ? { "idempotency-key": randomUUID() } : {}), ...extraHeaders }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const response = await fetch(`${baseUrl}${path}`, { method, headers: { ...headers, ...(["POST", "DELETE"].includes(method) ? { "idempotency-key": randomUUID() } : {}), ...extraHeaders }, body: body === undefined ? undefined : JSON.stringify(body) });
       const payload = await response.json();
       if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(payload)}\nService output:\n${serviceOutput}`);
       return payload;
@@ -359,6 +359,19 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     await assert.rejects(execFileAsync(join(projectRoot, "scripts", "install.sh"), ["--replace", "--skip-checks"], { cwd: projectRoot, env: environment, timeout: 30000 }), (error) => { assert.match(error.stderr, /Managed Process is active/); return true; });
     assert.equal((await fetch(`${baseUrl}/api/v1/health`)).status, 200, "unapproved replacement stopped the service");
     assert.equal((await fetch(`http://127.0.0.1:${otherPort}/api/v1/health`)).status, 200, "unapproved replacement stopped another instance");
+    // Persist the old schema/layout before replacement. Deletion must not depend
+    // on new ownership markers or require recreating an existing abandoned Goal.
+    const legacyDeleteGoal = await api("POST", "/api/v1/goals", { title: "Legacy cleanup", initialPrompt: "retained before upgrade", workspaceSubpath: "legacy-cleanup" });
+    await api("POST", `/api/v1/goals/${legacyDeleteGoal.id}/control`, { action: "abandon" });
+    await waitUntil(async () => (await api("GET", "/api/v1/status")).agentSlot.goalId !== legacyDeleteGoal.id);
+    await waitUntil(async () => !(await store.readQueue()).jobs.some(job => job.goalId === legacyDeleteGoal.id && job.state === "RUNNING"));
+    const legacyFile = join(legacyDeleteGoal.workspacePath, "original.txt");
+    await writeFile(legacyFile, "must survive upgrade, then be deleted");
+    const legacyRun = "run_00000000000000UPG1";
+    await store.appendEvent("agent.lifecycle", { event: "old-run" }, { goalId: legacyDeleteGoal.id, runId: legacyRun });
+    const legacyTemporary = join(stateDir, "tmp", legacyRun);
+    await mkdir(legacyTemporary, { recursive: true });
+    await writeFile(join(legacyTemporary, "old-cache"), "owned temporary");
     // Upgrade a pre-policy configuration, including its obsolete
     // broad form/upload requirements and absence of network/web/git sections.
     const legacyNetworkConfigText = configText.replace(/^network:\n[\s\S]*?(?=^sandbox:)/m, "").replace("    - enter-sensitive-data\n", "    - enter-sensitive-data\n    - upload-file\n    - submit-form\n");
@@ -395,6 +408,29 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     await assert.rejects(upgradedTools.git.execute("clone", { repository: "https://example.org/repo.git", directory: "upgraded-clone", branch: "main" }, upgradedContext), error => error.code === "APPROVAL_REQUIRED" && error.details.type === "git.transfer");
     await assert.rejects(access(join(workspace, "upgraded-clone")), "an unapproved Git operation must not write files during upgrade");
     assert.ok((await upgradedStore.listApprovals({ goalId: goal.id })).some(approval => approval.type === "git.transfer"));
+    const { HttpController: InstalledController } = await import(pathToFileURL(join(packageRoot, "src/controller/http-server.js")).href);
+    const { ProcessManager: InstalledProcesses } = await import(pathToFileURL(join(packageRoot, "src/process/process-manager.js")).href);
+    const { StateStore: InstalledStore } = await import(pathToFileURL(join(packageRoot, "src/store/state-store.js")).href);
+    const installedStore = new InstalledStore(upgradedConfig);
+    const installedController = new InstalledController(upgradedConfig, { store: installedStore, processManager: new InstalledProcesses(upgradedConfig, installedStore, sandbox), scheduler: null });
+    await installedController.start();
+    try {
+      assert.equal(await readFile(legacyFile, "utf8"), "must survive upgrade, then be deleted");
+      const oldGoal = await api("GET", `/api/v1/goals/${legacyDeleteGoal.id}`);
+      assert.equal(oldGoal.state, "ABANDONED");
+      const script = await fetch(`${baseUrl}/ui/app.js`);
+      assert.match(await script.text(), /canDeleteGoal\(goal\)/);
+      const deletionModule = await fetch(`${baseUrl}/ui/goal-deletion.js`);
+      assert.equal(deletionModule.status, 200);
+      assert.match(await deletionModule.text(), /method: "DELETE"/);
+      const result = await api("DELETE", `/api/v1/goals/${oldGoal.id}`, { confirmGoalId: oldGoal.id }, { "if-match": `"${oldGoal.revision}"` });
+      assert.equal(result.deleted, true);
+      await assert.rejects(access(legacyDeleteGoal.workspacePath), { code: "ENOENT" });
+      await assert.rejects(access(legacyTemporary), { code: "ENOENT" });
+      assert.equal((await fetch(`${baseUrl}/api/v1/goals/${oldGoal.id}`, { headers })).status, 404);
+      assert.equal(await readFile(join(workspace, "mock-result.txt"), "utf8"), "Pi Workbench deterministic Worker completed.\n");
+      assert.equal(await installedStore.token(), token);
+    } finally { await installedController.close(); }
     const uninstall = await execFileAsync(cli, ["uninstall", "--stop-process", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
     service = null;
     installed = false;

@@ -153,6 +153,51 @@ paths:
                 $ref: '#/components/schemas/Goal'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Goals]
+      operationId: deleteAbandonedGoal
+      summary: Permanently delete an abandoned Goal, its workspace and owned runtime data
+      description: |
+        Only ABANDONED is accepted. Other states return GOAL_NOT_ABANDONED and
+        instruct the user to abandon the Goal first. Requires an exact confirmation,
+        If-Match revision, and Idempotency-Key. Verified owned Managed Processes are
+        stopped first. Active Agent/tool requests, unverifiable processes, overlapping
+        workspaces, substituted symlink roots and nested mounts block cleanup.
+        Removes Goal history, indexes, scoped events, request caches, browser profiles,
+        owned process artifacts and Run temporary directories. External files, shared
+        system configuration and other Goals are preserved. No filesystem paths from
+        this request are accepted. A minimal system deletion audit remains.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmGoalId]
+              properties:
+                confirmGoalId: {type: string, description: Must equal the Goal ID in the URL}
+      responses:
+        '200':
+          description: Permanent cleanup completed; repeated identical requests return the same result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted, goalId, externalFilesPreserved]
+                properties:
+                  deleted: {const: true}
+                  goalId: {type: string}
+                  externalFilesPreserved: {const: true}
+        '409':
+          description: Abandon first, stale revision, busy resources, or unsafe cleanup target
+        '422':
+          description: Missing confirmation, revision or idempotency key
+        '500':
+          description: Cleanup incomplete; retained journal permits safe retry after resolving the failure
 
   /api/v1/goals/{goalId}/design:
     parameters:
@@ -1024,6 +1069,9 @@ components:
         activeDirectionId: {type: [string, 'null']}
         activeWorkItemId: {type: [string, 'null']}
         pendingApprovalCount: {type: integer, minimum: 0}
+        cleanupPending:
+          type: boolean
+          description: An interrupted permanent cleanup can be retried from this abandoned Goal; detailed history may already be removed.
         stopReason:
           type: [object, 'null']
           description: Persisted reason for PAUSED or WAITING_HUMAN; null while running. Older Goals may have no saved reason.

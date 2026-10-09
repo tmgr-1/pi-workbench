@@ -1,9 +1,9 @@
 import { createServer } from "node:http";
-import { mkdtemp, lstat, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdtemp, lstat, open, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
-import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { atomicJson } from "../core/fs.js";
+import { atomicJson, ensureDir } from "../core/fs.js";
 import { PiWorkError, invariant } from "../core/errors.js";
 import { policyRequest } from "../network/http-client.js";
 
@@ -68,7 +68,10 @@ export class GitService {
     await tools.network.requireGrant(context, type, scope, operation === "push"
       ? `Push commit ${commit} and its reachable history from ${path.displayPath} to ${repository}, branch ${branch}. This changes the remote and may upload sensitive files from history; review the history before approving.`
       : `Download Git branch ${branch} from ${repository} using ${operation} at ${path.displayPath}. No push, hooks or submodule downloads are authorized.`, operation === "push" ? "high" : "medium");
-    const temporary = await mkdtemp(join(tmpdir(), "pi-work-git-"));
+    const runTemporary = join(tools.config.paths.stateDir, "tmp", context.runId);
+    await ensureDir(runTemporary);
+    const temporary = await mkdtemp(join(runTemporary, "git-"));
+    let temporaryHandle;
     const sockets = new Set();
     let policyError = null;
     let transfersClosed = false;
@@ -110,7 +113,10 @@ export class GitService {
     });
     relay.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
     try {
-      await new Promise((resolvePromise, reject) => { relay.once("error", reject); relay.listen(join(temporary, "relay.sock"), resolvePromise); });
+      // Keep the Unix socket address short even for long configured state paths.
+      // Its inode still lives in the owned Run directory, mounted as /tmp below.
+      temporaryHandle = await open(temporary, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      await new Promise((resolvePromise, reject) => { relay.once("error", reject); relay.listen(`/proc/self/fd/${temporaryHandle.fd}/relay.sock`, resolvePromise); });
       await atomicJson(join(temporary, "operation.json"), { ...scope, maxBytes: tools.config.git.maxTransferBytes, limits: tools.config.sandbox.limits });
       const runner = fileURLToPath(new URL("../../scripts/git-runner.mjs", import.meta.url));
       const node = await realpath(process.execPath);
@@ -126,6 +132,7 @@ export class GitService {
     } finally {
       for (const socket of sockets) socket.destroy();
       await new Promise(resolvePromise => relay.close(resolvePromise));
+      await temporaryHandle?.close();
       await rm(temporary, { recursive: true, force: true });
     }
   }

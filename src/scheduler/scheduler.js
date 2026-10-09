@@ -47,9 +47,11 @@ export class Scheduler {
   async pump() {
     if (!this.running || this.pumping || this.current) return;
     this.pumping = true;
+    let processedJob = false;
     try {
       const job = await this.store.takeNextJob();
       if (!job) return;
+      processedJob = true;
       try {
         if (job.type === "WORKER_RUN") await this.runWorker(job);
         else await this.runSupervisor(job);
@@ -63,7 +65,9 @@ export class Scheduler {
       }
     } finally {
       this.pumping = false;
-      if (this.running) queueMicrotask(() => this.pump().catch(() => {}));
+      // Drain completed jobs promptly, but let the polling timer retry an idle
+      // or locked queue instead of constantly reacquiring its filesystem lock.
+      if (this.running && processedJob) queueMicrotask(() => this.pump().catch(() => {}));
     }
   }
 

@@ -32,6 +32,18 @@ pi-work doctor --json
 
 Goal、Work Item、Context 和 Process 使用独立目录；JSON 状态以临时文件、fsync 与 rename 原子替换，事件为 JSONL 追加。目录中的 `.lock` 是有 owner/heartbeat 的锁目录，不应手工删除。
 
+## 删除已放弃目标
+
+在 Web 详情中使用“永久删除目标及文件”，不要直接删除 workspace 或整个 data/state 目录。详见[用户指南](user-guide.md#如何彻底删除一个项目)。
+
+API 为 `DELETE /api/v1/goals/{goalId}`，需要 Bearer Token、`Idempotency-Key`、当前 Goal revision 的 `If-Match`，以及 JSON `{ "confirmGoalId": "目标ID" }`。非 ABANDONED 状态一律返回 HTTP 409 / `GOAL_NOT_ABANDONED`，不会自动放弃或停止活动目标。确认只授权删除服务根据持久化归属计算的路径，不接受客户端传入删除路径。
+
+删除先检查全部目标目录，核验并停止本目标的受管进程，再移除项目与内部数据。公共 API 请求与清理串行，尚未结束的 Agent 工具请求阻止清理；队列和全局事件使用各自的锁更新，不移除其他 Goal 的记录。旧版 Goal 无须添加标记即可按现有 ID 和记录归属清理；新的 Run 在 Goal 下记录身份。
+
+中断清理的 `stateDir/goal-deletions/<goalId>.json` 保存目标摘要、路径的设备/inode/创建时间身份及已完成项。它独立于待删目录；即使目标记录目录已被删掉，重启后仍会显示待完成清理的目标。不要手工编辑该文件或用一个新项目替换这些目录。重新点击删除可继续；路径身份变化或已删路径重新出现时拒绝。成功后进度文件一并删除。磁盘跨目录删除不是原子事务，已移除的内容不能恢复，请事先备份。
+
+系统共享缓存、无法证明归属的旧临时目录、用户在项目外的文件不清理；不扫描模型上下文推测外部副作用。服务保留最小 `goal.deleted` 系统审计，原目标的结构化事件和实体记录会删除。
+
 ## 安全停止
 
 没有 Managed Process：

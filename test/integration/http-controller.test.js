@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { StateStore } from "../../src/store/state-store.js";
+import { ProcessManager } from "../../src/process/process-manager.js";
 import { HttpController } from "../../src/controller/http-server.js";
 import { fixture, CORE_GOAL } from "../helpers.js";
 
@@ -145,6 +146,46 @@ test("SSE broadcast honors Goal and Work Item filters", async (t) => {
   controller.broadcast({ id: "3", type: "x", goalId: "goal_A", workItemId: "work_A" });
   assert.equal(writes.length, 1);
   assert.match(writes[0], /id: 3/);
+});
+
+test("permanent deletion requires abandonment, authentication, confirmation and revision, and is idempotent", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const manager = new ProcessManager(fx.config, store, {});
+  const controller = new HttpController(fx.config, { store, scheduler: null, processManager: manager });
+  const goal = await store.createGoal({ title: "Delete through API", initialPrompt: "test", workspacePath: fx.workspace });
+  const path = `/api/v1/goals/${goal.id}`;
+  const headers = { authorization: `Bearer ${await store.token()}`, "idempotency-key": "delete-request-key" };
+  assert.equal((await invoke(controller, "DELETE", path)).statusCode, 401);
+  const active = await invoke(controller, "DELETE", path, { headers, body: {} });
+  assert.equal(active.statusCode, 409);
+  assert.equal(active.json().error.code, "GOAL_NOT_ABANDONED");
+  assert.match(active.json().error.message, /请先放弃该目标/);
+  const abandoned = await store.controlGoal(goal.id, "abandon");
+  assert.equal((await invoke(controller, "DELETE", path, { headers, body: {} })).statusCode, 422);
+  const body = { confirmGoalId: goal.id };
+  assert.equal((await invoke(controller, "DELETE", path, { headers, body })).statusCode, 422);
+  assert.equal((await invoke(controller, "DELETE", path, { headers: { ...headers, "if-match": '"1"' }, body })).statusCode, 409);
+  const request = () => invoke(controller, "DELETE", path, { headers: { ...headers, "if-match": `"${abandoned.revision}"` }, body });
+  controller.agentRequests.set(goal.id, 1);
+  assert.equal((await request()).json().error.code, "GOAL_DELETE_BUSY");
+  controller.agentRequests.delete(goal.id);
+  const prune = controller.goalCleanup.removeSharedRecords;
+  controller.goalCleanup.removeSharedRecords = async () => { throw new Error("simulated cleanup interruption"); };
+  assert.equal((await request()).json().error.code, "GOAL_DELETE_FAILED");
+  assert.equal((await invoke(controller, "GET", path, { headers })).json().cleanupPending, true);
+  assert.equal((await invoke(controller, "GET", `${path}/design`, { headers })).json().error.code, "GOAL_DELETE_BUSY");
+  controller.goalCleanup.removeSharedRecords = prune;
+  const first = await request();
+  assert.equal(first.statusCode, 200, JSON.stringify(first.json()));
+  assert.equal(first.json().deleted, true);
+  assert.deepEqual((await request()).json(), first.json());
+  assert.equal((await invoke(controller, "GET", path, { headers })).statusCode, 404);
+  const script = await invoke(controller, "GET", "/ui/goal-deletion.js");
+  assert.equal(script.statusCode, 200);
+  assert.match(Buffer.concat(script.chunks).toString(), /method: "DELETE"/);
+  const cors = await invoke(controller, "OPTIONS", path, { headers: { origin: "http://127.0.0.1:43117" } });
+  assert.match(cors.getHeader("access-control-allow-methods"), /DELETE/);
 });
 
 test("HTTP shutdown stops accepting connections before ending SSE clients", async (t) => {

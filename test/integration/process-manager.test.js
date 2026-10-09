@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import { StateStore } from "../../src/store/state-store.js";
 import { ProcessManager } from "../../src/process/process-manager.js";
+import { GoalCleanup } from "../../src/store/goal-cleanup.js";
+import { IdempotencyStore } from "../../src/store/idempotency.js";
+import { atomicJson, readJson } from "../../src/core/fs.js";
 import { fixture } from "../helpers.js";
 
 async function waitUntil(callback, timeoutMs = 3000) {
@@ -14,6 +18,35 @@ async function waitUntil(callback, timeoutMs = 3000) {
   }
   throw new Error("condition timed out");
 }
+
+test("deleting an abandoned Goal stops its verified Managed Process and drains writers before removing data", async t => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const sandbox = { async spawnManaged(command, options) {
+    return spawn(command[0], command.slice(1), { cwd: options.cwd, stdio: ["ignore", options.stdoutFd, options.stderrFd], detached: true });
+  } };
+  const manager = new ProcessManager(fx.config, store, sandbox);
+  t.after(async () => { await manager.close({ stopActive: true }).catch(() => {}); await fx.cleanup(); });
+  const goal = await store.createGoal({ title: "Owned process", initialPrompt: "test", workspacePath: fx.workspace });
+  const permission = { workspace: fx.workspace, readableRoots: [fx.workspace], writableRoots: [], grants: [] };
+  const job = await manager.start({ argv: ["/bin/sleep", "20"], cwd: fx.workspace, purpose: "owned", hardTimeoutSeconds: 30, environment: {} }, { role: "USER", goalId: goal.id, permission });
+  await writeFile(join(job.outputDir, "owned.bin"), "owned artifact");
+  const stopped = await store.controlGoal(goal.id, "abandon");
+  const cleanup = new GoalCleanup(fx.config, { store, processManager: manager, idempotency: new IdempotencyStore(fx.config.paths.stateDir) });
+  // Unverifiable PID identity must not lead to a kill or a partial cleanup.
+  const statePath = join(manager.jobDir(job.id), "state.json");
+  const state = await readJson(statePath);
+  await atomicJson(statePath, { ...state, processStartTime: "invalid" });
+  await assert.rejects(cleanup.delete(goal.id, stopped.revision), { code: "PROCESS_SLOT_NEEDS_REVIEW" });
+  assert.equal(await readFile(join(job.outputDir, "owned.bin"), "utf8"), "owned artifact");
+  await atomicJson(statePath, state);
+  await cleanup.delete(goal.id, stopped.revision);
+  assert.equal((await store.processSlot()).occupied, false);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  await assert.rejects(readFile(join(store.goalDir(goal.id), "state.json")), { code: "ENOENT" });
+  await assert.rejects(readFile(statePath), { code: "ENOENT" });
+  assert.equal(manager.finalizations.size, 0);
+});
 
 test("Managed Process enforces one slot, captures logs, and terminates its PGID", async (t) => {
   const fx = await fixture();

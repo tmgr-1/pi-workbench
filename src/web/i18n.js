@@ -1,5 +1,15 @@
 // UI-only translations. Goal content, AI output, file paths, IDs, and diagnostics stay unchanged.
 export const translations = Object.freeze({
+  "上次清理未完成，部分文件可能已删除。排除错误后，可再次点击删除继续清理；不要在原路径放入新项目。": "Previous cleanup is incomplete; some files may already be deleted. Resolve the error and click delete again to finish. Do not put a new project at the old path.",
+  "永久删除目标及文件": "Permanently delete Goal and files",
+  "永久删除“{title}”？\n\n将删除整个项目目录（包括原有文件）：\n{workspace}\n\n同时删除该目标的对话、规划、会话、审批、日志、浏览器数据、后台任务产物和临时文件，并停止可确认归属的后台任务。\n\n项目外文件、其他目标和系统配置不会删除。此操作不可撤销。": "Permanently delete “{title}”?\n\nThe entire project directory, including pre-existing files, will be removed:\n{workspace}\n\nThis also removes this Goal's conversations, plans, sessions, approvals, logs, browser data, process artifacts and temporary files, and stops its verified Managed Process.\n\nExternal files, other Goals and system configuration are preserved. This cannot be undone.",
+  "目标及其内部数据已删除；项目外文件未改动。": "Goal and owned data deleted; external files were not changed.",
+  "此目标已放弃，历史和项目文件仍保留。可点击“永久删除目标及文件”彻底清理，删除后该工作区路径可重新使用。": "This Goal is abandoned; its history and project files remain. Use “Permanently delete Goal and files” to remove them and release the workspace path.",
+  "error.GOAL_NOT_ABANDONED": ["请先放弃该目标。只有已放弃的目标才能删除。", "Abandon this Goal first. Only abandoned Goals can be deleted."],
+  "error.GOAL_DELETE_BUSY": ["仍有进程或任务使用该目标，暂未执行删除；请等停止完成或关闭相关会话后重试。", "A process or task still uses this Goal. Wait for shutdown or close the related session before retrying."],
+  "error.GOAL_DELETE_UNSAFE": ["目录归属或路径安全检查未通过，已拒绝继续删除；请查看诊断详情。", "Ownership or path safety checks failed. Cleanup was refused; inspect diagnostics."],
+  "error.GOAL_DELETE_FAILED": ["清理未全部完成，目标仍保留。请查看诊断详情，排除问题后重试。", "Cleanup is incomplete and the Goal is retained. Resolve the diagnostic error, then retry."],
+  "event.goal.deleted": ["目标及文件已删除", "Goal and files deleted"],
   "single-agent control plane": ["单 Agent 控制台", "single-agent control plane"],
   "Pi Workbench home": ["Pi Workbench 首页", "Pi Workbench home"],
   "Main navigation": ["主导航", "Main navigation"],

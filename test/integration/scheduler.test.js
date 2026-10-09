@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { StateStore } from "../../src/store/state-store.js";
 import { ContextManager } from "../../src/context/context-manager.js";
 import { Scheduler } from "../../src/scheduler/scheduler.js";
@@ -13,6 +14,26 @@ async function waitUntil(callback, timeoutMs = 5000) {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
   }
   throw new Error("condition timed out");
+}
+
+for (const blocked of [false, true]) {
+  test(blocked ? "Scheduler waits for its polling timer after queue lock contention" : "an idle Scheduler does not continuously reacquire the queue lock", async t => {
+    const store = new EventEmitter();
+    let polls = 0;
+    const scheduler = new Scheduler({ scheduler: { pollIntervalMs: 60000 } }, { store });
+    store.takeNextJob = async () => {
+      // Bound the old busy loop so a regression fails instead of hanging tests.
+      if (++polls >= 5) scheduler.running = false;
+      if (blocked) throw new Error("State lock is occupied");
+      return null;
+    };
+    t.after(() => scheduler.stop());
+    scheduler.start("http://127.0.0.1:1");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(polls, 1);
+    assert.equal(scheduler.pumping, false);
+    assert.equal(scheduler.running, true);
+  });
 }
 
 test("Scheduler runs Plan, Worker, and paired Review through the one Agent slot", async (t) => {
