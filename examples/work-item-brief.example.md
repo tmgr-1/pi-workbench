@@ -1,5 +1,7 @@
 # Work Item Brief
 
+English | [简体中文](work-item-brief.example.zh-CN.md) · [Documentation index](../docs/README.md)
+
 > Work Item: `work_01JEXAMPLE`<br>
 > Direction: `dir_01JEXAMPLE`<br>
 > Role: `VERIFIER`<br>
@@ -7,53 +9,55 @@
 
 ## Purpose
 
-验证Pi自动compaction与context hook同时启用时，压缩后的模型视图仍包含当前任务和项目状态，同时保留原始Session。
+Verify that, with Pi automatic compaction and the context hook both enabled, the compacted model view still includes the current task and project state while the original Session is retained.
 
 ## Known context
 
 - `ctx_pi_context_api_extract`
 - `ctx_previous_handoff_claims`
-- 固定工作区版本：`git:4d3c2b1`
+- Pinned workspace version: `git:4d3c2b1`
 
 ## In scope
 
-- 阅读锁定Pi版本的官方源码与类型定义；
-- 编写最小探针；
-- 记录模型收到的视图和Session落盘内容；
-- 给出VERIFIED、REFUTED或INCONCLUSIVE。
+- Read official source and type definitions for the pinned Pi version;
+- write a minimal probe;
+- record the model's view and the on-disk Session;
+- report VERIFIED, REFUTED, or INCONCLUSIVE.
 
 ## Exclusions
 
-- 不修改业务实现；
-- 不读取其他Worker的完整Session；
-- 不安装无关依赖；
-- 不访问工作区外路径；
-- 不启动Managed Process。
+- Do not change the business implementation;
+- do not read another Worker's full Session;
+- do not install unrelated dependencies;
+- do not access paths outside the workspace;
+- do not start a Managed Process.
 
 ## Available tools and permissions
 
-- 工作区只读；
-- `/tmp/pi-work/work_01JEXAMPLE`可写；
-- 允许执行本地探针和测试；
-- 允许按引用读取指定上下文；
-- `allowManagedProcessStart=false`。
+- Read-only workspace;
+- writable `/tmp/pi-work/work_01JEXAMPLE`;
+- local probes and tests allowed;
+- access to specified context by reference;
+- `allowManagedProcessStart=false`.
 
 ## Local exit criteria
 
-- 有可重放探针与输出；或
-- 已证明当前权限或接口不足以验证；或
-- 达到本轮预算；或
-- 剩余工作全部依赖用户Approval。
+- A replayable probe and output are available; or
+- current permissions/APIs are proven insufficient for verification; or
+- this Run's budget is reached; or
+- all remaining work depends on user Approval.
 
 ## Return contract
 
-- 一份原子发布的Handoff；
-- finding的事实等级与证据引用；
-- 探针路径、命令、退出码和绑定版本；
-- Pending Approval ID；
-- 未解决的不确定性和外部副作用。
+- One atomically published Handoff;
+- evidence levels and references for findings;
+- probe paths, commands, exit codes, and bound version;
+- pending Approval IDs;
+- unresolved uncertainties and external side effects.
 
 ## Effective budget
+
+These are this illustrative Work Item's chosen limits, not Workbench defaults.
 
 - 30 minutes
 - 30k tokens

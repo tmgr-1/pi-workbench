@@ -1,37 +1,40 @@
-# 变更记录
+# Changelog
 
-记录面向使用者的重要变化。查看已安装版本可运行 `pi-work --version`；安装和更新流程见[安装与卸载](docs/installation.md)。
+English | [简体中文](CHANGELOG.zh-CN.md) · [Documentation](docs/README.md)
 
-## 未发布
+User-facing changes are recorded here. Run `pi-work --version` to inspect your installation; see [installation and removal](docs/installation.md) for updates.
 
-### 新增
+## Unreleased
 
-- 已放弃目标的详情页新增永久删除：清理项目目录、目标记录和可归属的内部数据，保护其他目标与系统配置；支持旧目标升级后使用，危险路径及未结束任务拒绝清理。
-- 项目采用 MIT License，同步 npm 包元数据、API 许可信息和第三方说明。
-- 新增贡献指南，整理 README 与用户文档导航。
-- Web UI 增加中英文切换。
+### Added
 
-### 变更
+- English-first GitHub documentation, complete English and Simplified Chinese guides, paired language links, and documentation indexes.
+- Permanent deletion in abandoned Goal details: remove the workspace, Goal records, and attributable internal data while protecting other Goals and system configuration. Existing Goals are supported; unsafe paths and unfinished tasks block cleanup.
+- MIT License, with npm metadata, API licensing information, and third-party notices.
+- Contributing guide and reorganized README and documentation navigation.
+- English/Chinese language switching in the Web UI.
 
-- `PAUSED` 与 `WAITING_HUMAN` 在前端统一显示为任务已停止，并展示原因；使用单一恢复入口，恢复前检查条件。
-- Worker 默认 `tokenLimit` 改为 `null`，不再默认限制为 50,000 token；重装会迁移已知旧默认值。
-- 输入投影预算 `context.hardInputBudgetTokens` 调整为 1,000,000，输出预留 `context.reserveOutputTokens` 调整为 128,000；这些是 Workbench 的投影设置，不是模型能力或服务端配额。
-- Handoff 改为要求 Supervisor 通读完整内容后总结，不再硬截取前 16,000 字符作为交接摘要。
-- Supervisor 与 Worker 默认开启 Pi 自动上下文压缩，保留任务上下文注入；重装迁移旧版的默认关闭组合，保留显式关闭选择。
+### Changed
 
-### 修复
+- `PAUSED` and `WAITING_HUMAN` both display as stopped in the UI, with a stop reason and one resume action that checks prerequisites.
+- The default Worker `tokenLimit` is `null`, replacing the former 50,000-token cap. Reinstallation migrates recognized old defaults.
+- Input projection budget `context.hardInputBudgetTokens` is 1,000,000 and output reserve `context.reserveOutputTokens` is 128,000. These are Workbench projection settings, not model capabilities or server quotas.
+- The Supervisor reads and summarizes the complete Handoff instead of truncating the summary input to its first 16,000 characters.
+- Pi automatic context compaction is enabled by default for both Supervisor and Worker, alongside task context injection. Reinstallation migrates the old disabled default combination and preserves an explicit opt-out.
 
-- 调度器在空队列或队列锁冲突时等待下一次定时轮询，避免空转持续占锁导致目标删除超时。
-- Pi 自动压缩或重试成功后，不再因先前已恢复的模型错误把 Run 错判为失败。
+### Fixed
+
+- Idle or locked queues wait for the next scheduled poll, avoiding a busy loop that could monopolize the queue lock and cause Goal deletion to time out.
+- A successful Pi compaction or retry no longer leaves a Run incorrectly marked failed because of an earlier recovered model error.
 
 ## 0.3.1
 
-### 新增与修复
+### Added and fixed
 
-- 共同设计 Goal：多轮 AI 对话、可编辑 Core Goal 草稿、保存和显式激活。
-- 模型配置失败时保留草稿与反馈，并支持修复配置后重试设计。
-- 保护未保存输入和新草稿，避免异步回复或刷新覆盖。
-- 安全重装复用共享卸载器，检查同一安装包的其他实例，并分别请求停止授权。
-- 工作区子目录安全创建、独立归属检查，以及卸载与 profile 复原保护。
+- Collaborative Goal Design with multiple AI conversation rounds, an editable Core Goal draft, saving, and explicit activation.
+- Drafts and feedback survive model configuration errors, with design retries after configuration is repaired.
+- Unsaved input and newer drafts are protected from asynchronous replies and refreshes.
+- Reinstallation uses the shared uninstaller, checks other instances using the same package, and requests each required stop authorization.
+- Safe workspace subdirectory creation, exclusive ownership checks, uninstall protection, and Pi profile restoration.
 
-详细使用变化、升级注意事项和当时的验证记录见[发布说明](docs/release-notes-0.3.1.md)。
+See the [release notes](docs/release-notes-0.3.1.md) for workflow changes, upgrade considerations, and the validation recorded for that release.

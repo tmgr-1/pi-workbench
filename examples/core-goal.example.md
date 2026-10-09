@@ -1,76 +1,78 @@
 # Core Goal
 
+English | [简体中文](core-goal.example.zh-CN.md) · [Documentation index](../docs/README.md)
+
 > Candidate revision: 3<br>
 > Only the user can save and activate this document.<br>
 > Natural language cannot loosen hard permissions.
 
-## 原始目标
+## Original goal
 
-在不修改Pi核心的前提下，构建一个供单人长期使用的自主AI工作系统。它应能围绕抽象目标持续研究、实现和验证，并在人不在线时安全推进。
+Build an autonomous AI work system for long-term, single-user use without changing Pi core. It should continuously research, implement, and verify abstract goals, making safe progress while the user is offline.
 
-## 背景
+## Background
 
-用户不能实时监控Agent，希望晚间集中查看进展、Approval和反馈。系统必须保留原始证据与可恢复上下文，避免只依赖模型记忆。
+The user cannot monitor Agents in real time and wants to review progress, Approvals, and feedback in the evening. The system must preserve original evidence and recoverable context rather than relying only on model memory.
 
-## 范围
+## Scope
 
-- Linux首发；
-- 通过Pi Package、Extension、RPC和Session集成；
-- 一个Supervisor和一个串行Worker；
-- 自定义上下文、权限门禁、Approval、浏览器和本地UI；
-- 一个跨Worker运行的Managed Process槽位；
-- 文档、OpenAPI、安装与测试。
+- Linux first;
+- integration through Pi Package, Extension, RPC, and Session APIs;
+- one Supervisor and one serial Worker;
+- custom context, permission gates, Approval, browser, and local UI;
+- one Managed Process slot shared across Worker Runs;
+- documentation, OpenAPI, installation, and tests.
 
-## 不在范围内
+## Out of scope
 
-- 多用户与云控制面；
-- 多Worker并行；
-- 多Managed Process或Process队列；
-- 自动Git合并；
-- macOS与Windows；
-- 生产环境自动发布。
+- Multi-user and cloud control planes;
+- parallel Workers;
+- multiple Managed Processes or a Process queue;
+- automatic Git merges;
+- macOS and Windows;
+- automatic production deployment.
 
-## 期望产物
+## Expected deliverables
 
-- 可安装的Pi Package；
-- `pi-work`启动入口；
-- 本地Web UI与OpenAPI；
-- 可重放的Goal、Direction、Work Item、Handoff、Approval和事件；
-- 人可读使用、运维和开发文档。
+- An installable Pi Package;
+- the `pi-work` entry point;
+- local Web UI and OpenAPI;
+- replayable Goal, Direction, Work Item, Handoff, Approval, and event records;
+- human-readable user, operations, and development documentation.
 
-## 成功与停止信号
+## Success and stop signals
 
-- 可以从抽象目标完成Goal Design、Plan、Worker、Handoff和Review闭环；
-- 任一时刻最多一个Agent Run和一个Managed Process；
-- Worker无法越过工作区、`/tmp`和批准路径；
-- 服务重启后能从磁盘恢复，不盲目重放外部副作用；
-- Context Ref可以按需卸载和展开，原始Session不丢失；
-- 若锁定Pi版本缺少必要公开接口、沙箱不能失败关闭或硬预算耗尽，则停止自动推进并请求用户决定。
+- An abstract goal can complete the Goal Design, Plan, Worker, Handoff, and Review loop;
+- at most one Agent Run and one Managed Process at any time;
+- Workers cannot leave their workspace, `/tmp`, or approved paths;
+- the service can recover from disk after restart without blindly replaying external side effects;
+- Context Refs can be unloaded and expanded on demand without losing original Sessions;
+- automatic progress stops for user input if the pinned Pi version lacks required public APIs, the sandbox cannot fail closed, or a hard budget is exhausted.
 
-## Supervisor自由度
+## Supervisor discretion
 
-Supervisor可以自主创建和切换研究、实现、验证或恢复Direction。一次只能创建一个Work Item；不得修改项目代码、Core Goal、硬配置或Approval决定。
+The Supervisor may create and switch research, implementation, verification, or recovery Directions. It may create only one Work Item at a time and cannot modify project code, the Core Goal, hard configuration, or Approval decisions.
 
-## Worker行为要求
+## Worker behavior
 
-Worker只执行当前Brief，不自行创建后续任务。遇到Approval时跳过受阻动作并继续不依赖审批的工作；只有剩余工作全部受阻时才提交Handoff。长期任务必须使用Managed Process工具。
+Workers execute only the current Brief and do not create follow-up tasks. When an action needs Approval, skip that action and continue independent work. Submit a Handoff only when all remaining work is blocked. Long-running tasks must use Managed Process tools.
 
-## 必须询问用户的情况
+## When to ask the user
 
-- 扩大工作区外的读写权限；
-- 登录、上传、发送、发布、删除、购买或授予访问；
-- 修改总体目标、范围或硬预算；
-- 合并保护分支或执行生产变更；
-- 存在不可逆或无法确认的副作用。
+- Expanding read/write permissions beyond the workspace;
+- signing in, uploading, sending, publishing, deleting, purchasing, or granting access;
+- changing the overall goal, scope, or hard budget;
+- merging protected branches or making production changes;
+- irreversible or uncertain side effects.
 
-## 研究、实现与验证偏好
+## Research, implementation, and verification preferences
 
-优先查阅Pi官方文档和锁定版本源码；先完成最小垂直闭环；高影响结论通过独立Verifier Work Item验证。
+Prefer official Pi documentation and the pinned version's source code. Complete a minimal vertical loop first. Verify high-impact claims with an independent Verifier Work Item.
 
-## 资源使用倾向
+## Resource preferences
 
-每个Worker默认不超过30分钟、15轮或50k token；每日自动循环不超过20次。长期Process硬超时不超过24小时。
+This example project chooses limits of 30 minutes, 15 turns, or 50k tokens per Worker, and 20 automatic cycles per day. Long-running Processes have a hard timeout of 24 hours. These are illustrative project requirements, not Workbench defaults; the current default Worker `tokenLimit` is `null`.
 
-## 工作区约定
+## Workspace conventions
 
-工作区为用户选择的单一目录。代码Direction创建时记录`baseCommit`；成功后提交，失败达到上限后由Supervisor安排恢复到基线。不得自动合并到保护分支。
+The workspace is one user-selected directory. Record `baseCommit` when creating a code Direction; commit on success. After the failure limit, the Supervisor arranges recovery to the baseline. Never merge automatically into a protected branch.

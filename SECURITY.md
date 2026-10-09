@@ -1,8 +1,10 @@
 # Security Policy
 
+English | [简体中文](SECURITY.zh-CN.md) · [Documentation](docs/README.md)
+
 ## Supported versions
 
-Only Pi Workbench `0.3.x` is currently supported. Use the exact runtime baseline documented in the [installation guide](docs/installation.md#前置条件).
+Only Pi Workbench `0.3.x` is currently supported. Use the exact runtime baseline documented in the [installation guide](docs/installation.md#prerequisites).
 
 ## Reporting a vulnerability
 

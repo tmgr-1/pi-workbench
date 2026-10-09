@@ -1,4 +1,6 @@
+# Complete, directly loadable Pi Workbench configuration example.
 # Pi Workbench 可直接加载的完整配置示例。
+# No credentials; expand ~ and ${ENV_NAME}, then validate absolute paths.
 # 不包含凭据；路径会先展开 ~ 和 ${ENV_NAME}，再验证为绝对路径。
 schemaVersion: 3
 
@@ -84,7 +86,9 @@ permissions:
     deduplicateEquivalentRequests: true
 
 network:
+  # public: allow public networking; allowlist: approve unlisted domains; off: disable controlled networking.
   # public: 公网默认允许；allowlist: 名单外须审批；off: 禁用受控联网。
+  # Private-network access always needs approval; general tools cannot access management ports.
   # 内网始终审批，管理控制台始终禁止通用工具访问。
   mode: public
   allowedDomains: []
@@ -107,6 +111,7 @@ sandbox:
   linuxBackend: bubblewrap
   failOpen: false
   network:
+    # Raw Shell/Managed Processes stay offline; controlled Web/browser tools enforce domain policy.
     # raw Shell/Managed Process 始终离线；域名范围只由
     # web-cli-fetch/search 和强制代理的 browser 工具执行。
     mode: browser-only

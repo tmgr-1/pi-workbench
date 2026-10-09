@@ -1,28 +1,30 @@
-# Web 与 Git 审批策略
+# Web and Git approval policy
 
-[用户指南](user-guide.md) · [安全模型](security.md) · [已知限制](known-limitations.md)
+English | [简体中文](network-policy.zh-CN.md) · [Documentation index](README.md)
 
-这些规则由 **pi-work** 实现，不是 Pi 的内置审批。下面的工具是 Worker 工具，不是 `pi-work` 命令行子命令；日常使用时告诉任务你需要什么，由 Worker 调用。审批仍在 Web 的 Approval 页面或 `pi-work approval` 中处理。
+[User guide](user-guide.md) · [Security model](security.md) · [Known limitations](known-limitations.md)
 
-## 哪些操作需要批准
+These rules are implemented by **pi-work**, not Pi's built-in approval system. The tools below are Worker tools, not `pi-work` CLI subcommands. Describe the task you need and let the Worker call them. Handle approvals in the Web Approval page or with `pi-work approval`.
 
-| 操作 | 默认处理 |
+## What needs approval?
+
+| Operation | Default handling |
 | --- | --- |
-| 公开网站的普通 GET、HEAD、搜索、跨域阅读 | 自动允许，无须域名白名单 |
-| 不含敏感信息、不改变外部系统的 POST 查询 | 自动允许 |
-| URL、查询、请求头或正文包含敏感信息 | 请求精确的传输审批 |
-| 付款、发送、发布、授权、删除远程数据等外部更改 | 请求审批，不取决于 HTTP 方法 |
-| IP 或域名解析结果含内网、本机、链路本地或非公网地址 | 请求该 origin 和解析地址的访问审批 |
-| 将远程文件保存到指定路径 | 请求下载审批 |
-| 远程 Git clone、fetch、pull | 请求单独的 Git 下载审批 |
-| Git push | 请求单独的 Git 推送审批，绑定提交及目标分支 |
-| 一般 Agent 网络工具访问本机 pi-work 管理端口 | 直接拒绝，不能通过审批放行 |
+| Ordinary GET, HEAD, search, and cross-origin reading on public websites | Automatically allowed; no domain allowlist required |
+| POST queries with no sensitive information and no external-system changes | Automatically allowed |
+| Sensitive information in the URL, query, headers, or body | Exact transfer approval required |
+| External changes such as payment, sending, publishing, authorization, or remote-data deletion | Approval required regardless of HTTP method |
+| IP/hostname resolving to private, local, link-local, or nonpublic addresses | Access approval for the origin and resolved addresses required |
+| Saving a remote file to a specified path | Download approval required |
+| Remote Git clone, fetch, or pull | Separate Git download approval required |
+| Git push | Separate Git push approval, bound to commit and target branch |
+| General Agent network tools accessing local pi-work management ports | Denied; cannot be approved |
 
-浏览器显示页面所需的图片等资源、读取文本/JSON 后生成 Context Ref，不算文件下载。显式保存网页、文本、压缩包、可执行文件等都使用下载工具；下载批准不包含运行文件的权限。浏览器原生下载仍关闭。
+Images and other resources needed to display a browser page, and text/JSON reads stored as Context Refs, are not file downloads. Explicitly saving a page, text, archive, executable, or other file uses the download tool. Download approval does not authorize execution. Native browser downloads remain disabled.
 
-## Web 工具怎么用
+## Using Web tools
 
-Worker 调用示例（不是终端命令）：
+Worker call examples, not terminal commands:
 
 ```json
 {"tool":"web-cli-fetch","input":{"url":"https://example.org/docs"}}
@@ -30,23 +32,23 @@ Worker 调用示例（不是终端命令）：
 {"tool":"web_download","input":{"url":"https://example.org/releases/tool.zip","path":"downloads/tool.zip"}}
 ```
 
-- `web-cli-search`：`query` 必填；`endpoint` 可选，默认 DuckDuckGo HTML 搜索。不要把项目秘密放进搜索词。
-- `web-cli-fetch`：`url` 必填；`method` 默认 GET，也支持 HEAD、OPTIONS、POST、PUT、PATCH、DELETE；可给 `headers`、字符串/对象 `body`，或用 `bodyPath` 读取文本请求体（与 `body` 二选一）。结果是有界文本/JSON及 Context Ref。附件或二进制响应改用 `web_download`。
-- `sensitive: true`：声明请求含敏感信息。`sourcePaths` 说明数据来自哪些文件；`bodyPath` 自动加入来源检查。`effect: "external-change"` 声明会改变外部系统；声明为 `read` 不能覆盖已检测出的敏感信息或高风险动作。
-- `web_download`：`url`、`path` 必填，支持请求头与敏感声明。路径相对当前 workspace，或使用工具的私有 `/tmp`。自动建父目录，但绝不覆盖已存在文件，也不会执行下载结果。
-- 浏览器的普通搜索输入/查询提交不再一律审批。密码、敏感输入、高风险按钮和实际传输仍检查；输入授权和传输授权是不同范围，因此必要时会出现两项审批。
+- `web-cli-search`: requires `query`; optional `endpoint`, defaulting to DuckDuckGo HTML search. Never put project secrets in search terms.
+- `web-cli-fetch`: requires `url`; `method` defaults to GET and also supports HEAD, OPTIONS, POST, PUT, PATCH, and DELETE. Supply `headers`, a string/object `body`, or `bodyPath` for a text request body; `body` and `bodyPath` are mutually exclusive. Results are bounded text/JSON and Context Refs. Use `web_download` for attachments or binary responses.
+- `sensitive: true`: declares sensitive request data. `sourcePaths` identifies source files; `bodyPath` is automatically included in source checks. `effect: "external-change"` declares a change to an external system. Declaring `read` cannot override detected sensitive data or high-risk actions.
+- `web_download`: requires `url` and `path`; supports request headers and sensitive-data declarations. Paths are relative to the current workspace or use the tool's private `/tmp`. Parent directories are created automatically, but existing files are never overwritten and downloaded content is never executed.
+- Ordinary browser search input/query submission no longer always requires approval. Passwords, sensitive input, high-risk buttons, and actual transfers are still checked. Input authorization and transfer authorization have different scopes, so two approvals may be required.
 
-请求体、完整 URL 和敏感值不直接写入这些工具的审计摘要或新网络审批范围；审批用 origin、请求哈希和风险原因标识。批准绑定方法、完整 URL、请求头、正文及效果；换正文、目标或已失效的批准都要重新审批。
+Request bodies, complete URLs, and sensitive values are not directly written into these tools' audit summaries or new network approval scopes. Approvals identify the origin, request hash, and risk reasons. Authorization binds method, full URL, headers, body, and effect. A different body/target or expired grant requires a new approval.
 
-### 重定向、DNS 和管理端口
+### Redirects, DNS, and management ports
 
-每跳都先重新解析 DNS、检查地址，并把实际连接固定在通过检查的 IP 上。经过内网再跳回公网，也必须先批准内网那一跳。跨 origin 重定向不会沿用 Authorization、Cookie 等凭据头。
+Every hop resolves DNS again, checks addresses, and pins the actual connection to a checked IP. A private-network hop requires approval even if it redirects back to a public site. Cross-origin redirects do not retain credential headers such as Authorization or Cookie.
 
-文件下载审批绑定**最终 URL + 保存位置**，不是初始短链接或整个域名。为了知道最终地址和响应类型，会先发出 GET 并检查响应头；未经下载批准不消费文件正文，也不落盘。GET 自身可能改变外部系统时，仍须先声明外部更改。
+Download approval binds the **final URL and destination**, not the initial short link or an entire domain. A GET is first issued to inspect final address and response headers; before download approval, the file body is neither consumed nor written. If the GET itself changes an external system, declare that change first.
 
-本机 `43117`、当前实例管理端口，以及从同一安装包的运行实例中核验到的管理端口均禁止通过一般网络工具访问；支持配置额外受保护端口。检查涵盖本机网卡地址、loopback、域名别名和 IPv4-mapped IPv6。其他安装副本或代理转发到管理服务的端口须显式加入配置。正常内部工具 RPC、CLI 和用户 Web UI 不受此禁令影响。
+General network tools cannot access local port `43117`, the current instance's management port, or verified management ports of other running instances using the same installed package. Additional protected ports can be configured. Checks cover local interface addresses, loopback, hostname aliases, and IPv4-mapped IPv6. Ports belonging to other installation copies or proxies forwarding to management services must be explicitly configured. Normal internal tool RPC, CLI, and user Web UI access are unaffected.
 
-## Git 是独立策略
+## Git has a separate policy
 
 ```json
 {"tool":"git_clone","input":{"repository":"https://example.org/team/project.git","directory":"vendor/project","branch":"main"}}
@@ -55,48 +57,48 @@ Worker 调用示例（不是终端命令）：
 {"tool":"git_push","input":{"repository":"https://example.org/team/project.git","directory":"vendor/project","branch":"main"}}
 ```
 
-四个工具都要求明确的 `repository`、workspace 内的 `directory` 和普通分支名 `branch`：
+All four tools require an explicit `repository`, `directory` inside the workspace, and ordinary branch name `branch`:
 
-- `git_clone`：目标目录必须不存在，只下载选择的分支及其历史；不递归下载子模块。
-- `git_fetch`：只更新本地 `FETCH_HEAD`，不改工作树，也不顺带更新其他远程跟踪分支。
-- `git_pull`：要求正在所选分支上、工作树干净，只允许 fast-forward；不自动解决冲突、覆盖改动或产生合并提交。
-- `git_push`：将所选本地分支的具体 commit 推送到同名远程分支；不允许 force、删除、mirror、任意 refspec 或推送其他标签。审批涵盖该提交可达的历史，不只是当前文件差异；推送前必须检查历史是否含秘密。
+- `git_clone`: the destination must not exist. Downloads only the selected branch and its history, without recursive submodules.
+- `git_fetch`: updates only local `FETCH_HEAD`, not the worktree or other remote-tracking branches.
+- `git_pull`: requires the selected branch and a clean worktree. Fast-forward only; no automatic conflict resolution, overwriting changes, or merge commits.
+- `git_push`: pushes the selected local branch's specific commit to the same-named remote branch. No force, deletion, mirror, arbitrary refspec, or other tags. Approval covers reachable commit history, not just the current diff; check that history for secrets before pushing.
 
-Git 下载批准只覆盖**仓库 URL + 操作 + 目录 + 分支**；clone 的批准不能拿去 fetch、换仓库或 push。push 还绑定 **commit**，等待期间分支新增提交需要新审批。Git 重定向换仓库也需要对应仓库批准；经过私网还需要网络访问批准。
+Git download approval covers **repository URL, operation, directory, and branch**. A clone approval cannot authorize fetch, another repository, or push. Push additionally binds the **commit**; commits added while waiting need new approval. A Git redirect to another repository requires that repository's approval; private-network hops also need network access approval.
 
-执行使用干净的临时 Git 仓库和仅允许 smart-HTTP 协议端点的转发器。Git 进程仍在断网沙箱内；传输结束后撤销转发能力，再操作本地工作树。不会开放原始 Shell 网络，不继承用户 credential helper、SSH agent、全局 Git 配置或 hooks。
+Execution uses a clean temporary Git repository and a relay permitting only smart-HTTP protocol endpoints. Git stays in an offline sandbox. After transfer, relay capability is revoked before local worktree operations. Raw Shell networking stays disabled; user credential helpers, SSH agent, global Git configuration, and hooks are not inherited.
 
-当前只支持不需认证的 HTTP(S) smart-HTTP、SHA-1 普通工作仓库；需要凭据的远程仓库、SSH、`git://`、linked worktree、bare 工作目录、Git LFS、递归 submodule 不在本次实现范围。授权不会使这些尚未支持的能力变得可用。
+Only unauthenticated HTTP(S) smart-HTTP and SHA-1 ordinary working repositories are supported. Credentialed remotes, SSH, `git://`, linked worktrees, bare working directories, Git LFS, and recursive submodules are out of scope. Authorization does not enable unimplemented capabilities.
 
-本地 `git status/diff/add/commit`、本地路径 clone 等仍通过离线 `bash` 使用；不因 Git 网络策略额外审批，但仍受原有文件权限限制。直接在 `bash` 中运行远程 `git clone` 不会自动转成审批工具，仍然无法联网。
+Local `git status/diff/add/commit` and local-path clone still run through offline `bash`. They need no extra Git-network approval but remain subject to existing file permissions. A remote `git clone` run directly in `bash` is not converted into an approval tool; it remains offline.
 
-## 配置与兼容
+## Configuration and compatibility
 
 ```yaml
 network:
-  mode: public                # public（默认）/ allowlist / off
-  allowedDomains: []          # allowlist 模式的精确域名，不自动覆盖子域
+  mode: public                # public (default), allowlist, or off
+  allowedDomains: []          # Exact domains in allowlist mode; no automatic subdomain grants
   protectedLocalPorts: [43117]
   sensitivePaths: [".env", ".env.*", "**/.env", "**/.env.*", "**/*.key", "**/*.pem", "**/secrets/**"]
-  sensitiveTerms: []          # 项目特定敏感标识，不要在共享配置中保存真实密码
+  sensitiveTerms: []          # Project-sensitive identifiers; never real passwords in shared config
 web:
-  maxResponseBytes: 2097152    # 普通读取 2 MiB
-  maxDownloadBytes: 104857600  # 单个文件 100 MiB
+  maxResponseBytes: 2097152    # Ordinary reads: 2 MiB
+  maxDownloadBytes: 104857600  # Per file: 100 MiB
   maxRequestBytes: 2097152
   timeoutMs: 30000
 git:
-  maxTransferBytes: 268435456  # 单次累计传输/本地 push 对象快照上限
+  maxTransferBytes: 268435456  # Cumulative transfer/local push-object snapshot limit
   timeoutMs: 300000
 ```
 
-`mode: off` 关闭受控网络工具；`allowlist` 对名单外公网域名请求精确访问审批。白名单不能越过私网、敏感数据、外部变更、下载或管理端口规则。大小和超时是工具资源保护，不是 token 限制。
+`mode: off` disables controlled network tools. `allowlist` requests precise access approval for public domains outside the list. Allowlisting never bypasses private-network, sensitive-data, external-change, download, or management-port rules. Size/time limits protect tool resources; they are not token limits.
 
-旧配置缺少这些字段时自动合并新默认值，无须重装。旧 `browser.allowedDomains`、`browser.allowPublicReadNavigation`、`sandbox.network.mode`、Brief 的 `network:域名` 和旧 `network` 域名审批不再授予受控 Web/Git 访问能力；它们不能扩大新策略。旧字段暂保留以读取旧配置，控制受控网络请改用 `network`。Shell 和 Managed Process 始终断网。
+Old configurations missing these fields automatically merge the new defaults, without reinstalling. Legacy `browser.allowedDomains`, `browser.allowPublicReadNavigation`, `sandbox.network.mode`, Brief `network:domain` entries, and old domain-only `network` approvals no longer grant controlled Web/Git access. They cannot widen the new policy. Old fields remain readable for compatibility; use `network` to control networking. Shell and Managed Processes stay offline.
 
-审批仍只进入**未来 Run 的权限快照**，不会自动重放原工具调用。批准后由 Supervisor 安排后续工作，Worker 用新快照重试。当前 Worker 应继续独立工作，并在 Handoff 中记录待批准操作。
+Approvals enter only **future Runs' permission snapshots**; they never replay the original call automatically. After approval, the Supervisor schedules subsequent work, and a Worker retries with a new snapshot. The current Worker should continue independent work and document pending actions in its Handoff.
 
-## 识别能力的边界
+## Detection limits
 
-敏感检查组合了模型声明、来源文件规则、凭据模式、敏感字段及配置词；外部变更组合了动作声明、HTTP 方法、路径/操作词和 GraphQL mutation 检查。它不是能理解所有内容的防泄漏系统，不能保证识别任意编码秘密、业务语义或伪装成只读的接口。提示词要求不要上传项目敏感信息、不要规避检查，未知业务动作仍须 Worker 如实声明。
+Sensitive-data checks combine model declarations, source-file rules, credential patterns, sensitive fields, and configured terms. External-change checks combine declared effects, HTTP methods, path/action terms, and GraphQL mutation detection. This is not a complete data-loss-prevention system: arbitrary encoded secrets, business semantics, or write operations disguised as reads may escape recognition. Prompts require avoiding uploads of project-sensitive information and not bypassing checks; Workers must accurately declare unknown business actions.
 
-浏览器只转发受控页面的 HTTP(S) 请求。未受控的新窗口、后台 Worker、WebSocket 流量失败关闭；依赖这些功能的站点可能无法完整工作。文件表单的 opaque 上传未实现，可使用显式文本 `bodyPath`，不能通过浏览器隐式上传文件。
+The browser relays only controlled pages' HTTP(S) requests. Uncontrolled new windows, background Workers, and WebSocket traffic fail closed; sites relying on them may not fully work. Opaque file-form uploads are unsupported. Use explicit text `bodyPath` where appropriate, not implicit browser file uploads.

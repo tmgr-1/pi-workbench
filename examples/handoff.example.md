@@ -1,36 +1,38 @@
 # Worker Handoff
 
+English | [简体中文](handoff.example.zh-CN.md) · [Documentation index](../docs/README.md)
+
 > Handoff: `handoff_01JEXAMPLE`<br>
 > Work Item: `work_01JEXAMPLE`<br>
 > Outcome: `EVIDENCE_SUFFICIENT_FOR_REVIEW`
 
 ## Progress summary
 
-完成最小探针并比较模型输入与Session文件；观察到hook返回的新消息数组只改变本轮模型视图，原始Session仍保留未压缩记录。读取工作区外配置的动作需要Approval，已跳过该动作并完成其余验证。
+Completed a minimal probe and compared model input with the Session file. The new message array returned by the hook changed only the current model view; the original Session retained its uncompacted record. Reading configuration outside the workspace required Approval, so that action was skipped while the remaining checks were completed.
 
 ## Findings
 
-1. **OBSERVED / HIGH** — hook返回值进入模型调用。证据：`ctx_probe_model_view`。
-2. **OBSERVED / HIGH** — 原始Session保留完整消息。证据：`ctx_probe_session_file`。
-3. **INFERRED / MEDIUM** — 接口可能足以支持长期上下文策略；仍需大输入和恢复测试。
+1. **OBSERVED / HIGH** — The hook's return value reaches the model call. Evidence: `ctx_probe_model_view`.
+2. **OBSERVED / HIGH** — The original Session preserves complete messages. Evidence: `ctx_probe_session_file`.
+3. **INFERRED / MEDIUM** — The API may support long-term context management; large-input and recovery tests are still needed.
 
 ## Failed attempts
 
-- 首次探针使用错误事件名；根据锁定版本类型定义修正。证据：`ctx_probe_attempt_1`。
+- The first probe used the wrong event name. It was corrected using the pinned version's type definitions. Evidence: `ctx_probe_attempt_1`.
 
 ## Pending approvals
 
-- `approval_01JEXAMPLE`：读取`/etc/example`；该动作未执行。
+- `approval_01JEXAMPLE`: read `/etc/example`; the action was not executed.
 
 ## Blockers and uncertainties
 
-- 当前仍可完成的工作已经完成；进一步核对配置需要上述Approval；
-- context overflow后的错误重试路径尚未验证；
-- 服务崩溃后的引用重建尚未验证。
+- All work possible with current permissions is complete; further configuration checks require the Approval above.
+- The error/retry path after context overflow is unverified.
+- Reference reconstruction after a service crash is unverified.
 
 ## Managed Process
 
-无。
+None.
 
 ## Artifacts
 
@@ -45,7 +47,7 @@
 
 ## Side effects
 
-仅在工作区写入探针和测试；未执行待审批动作，无外部账号或网络副作用。
+Only probe and test files were written inside the workspace. No pending-approval action was executed, and there were no external-account or network side effects.
 
 ## Resource usage
 

@@ -93,10 +93,15 @@ test("invalid options and arguments fail with command-specific help", () => {
   assert.throws(() => validateInvocation(["unknown"], {}), /pi-work help/);
 });
 
-test("the user guide references every documented CLI topic", async () => {
-  const guide = await readFile(new URL("../../docs/user-guide.md", import.meta.url), "utf8");
-  for (const key of EXPECTED_TOPICS.filter(Boolean)) {
-    assert.ok(guide.includes(`pi-work ${key}`), `docs/user-guide.md is missing pi-work ${key}`);
-  }
-  assert.match(guide, /^## 从零完成一个 Goal：完整教程$/m);
-});
+for (const [file, tutorialHeading] of [
+  ["user-guide.md", /^## Tutorial: complete a Goal from start to finish$/m],
+  ["user-guide.zh-CN.md", /^## 从零完成一个 Goal：完整教程$/m],
+]) {
+  test(`${file} references every documented CLI topic and the full tutorial`, async () => {
+    const guide = await readFile(new URL(`../../docs/${file}`, import.meta.url), "utf8");
+    for (const key of EXPECTED_TOPICS.filter(Boolean)) {
+      assert.ok(guide.includes(`pi-work ${key}`), `docs/${file} is missing pi-work ${key}`);
+    }
+    assert.match(guide, tutorialHeading);
+  });
+}

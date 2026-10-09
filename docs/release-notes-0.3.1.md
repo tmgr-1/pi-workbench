@@ -1,39 +1,41 @@
-# 0.3.1：共同设计 Goal 与安全重装
+# 0.3.1: collaborative Goal Design and safe reinstallation
 
-本文保留该版本的使用变化、升级说明和验证记录。后续变化见[变更记录](../CHANGELOG.md)，当前用法见[用户指南](user-guide.md)。
+English | [简体中文](release-notes-0.3.1.zh-CN.md) · [Documentation index](README.md)
 
-## 推荐用法
+This historical page preserves this release's workflow changes, upgrade instructions, and validation record. See the [Changelog](../CHANGELOG.md) for later changes and the [User guide](user-guide.md) for current usage.
 
-1. 运行 `pi-work serve`，用回显的 URL 和 API Token 连接网页。
-2. 新建 Goal，只填写工作区根目录下的项目子目录；目录不存在时会安全创建。
-3. 直接编辑 Core Goal Markdown，或给 AI 发消息。每轮显示 AI 回复，并更新当前草稿；可以多轮讨论。
-4. “保存草稿”只保存设计材料。确认范围、产物、验收和停止条件后，点击“完成设计并开始研究”。
-5. 正式版本不可变；开始研究后可保存并显式激活新版本。设计对话在折叠历史中保留。
+## Recommended workflow
 
-Pi 默认模型可以直接继承；没有模型或凭据失效时，页面显示具体错误并保留草稿和消息，修好后重试。AI 晚到的回复不会覆盖你已保存的新版，网页事件刷新也不会清掉当前未保存输入。
+1. Run `pi-work serve` and connect to the Web UI with the printed URL and API Token.
+2. Create a Goal, entering only a project subdirectory beneath the workspace root. Missing directories are created safely.
+3. Edit the Core Goal Markdown directly or send the AI a message. Each round displays the reply and updates the draft; discussion can continue across multiple rounds.
+4. **Save draft** saves design material only. After confirming scope, deliverables, acceptance criteria, and stop conditions, choose **Complete design and start research**.
+5. Formal revisions are immutable. After research starts, you can save and explicitly activate a new revision. Design conversations remain in collapsible history.
 
-“永久放弃”是不可恢复的终态，不是完成或暂停。工作区、已保存的草稿、历史和产物保留为只读记录；不能把该目录重新交给另一个 Goal。
+Pi's default model can be inherited directly. If the model is missing or credentials fail, the page shows the specific error and preserves drafts/messages for retry after configuration is fixed. Late AI replies do not overwrite a newer saved revision; event refreshes do not clear unsaved input.
 
-## 从旧版更新
+In this release, permanent abandonment was an irreversible terminal state, not completion or pause. The workspace, saved drafts, history, and artifacts remained as read-only records, and the directory could not be assigned to another Goal. Later releases added permanent deletion of abandoned Goals; consult the current guide for that workflow.
 
-在新版源码目录执行：
+## Updating from an older version
+
+Run from the new source tree:
 
 ```bash
 ./scripts/install.sh
 ```
 
-发现旧版先询问是否卸载再安装。安装器使用**新版共享卸载器**，旧 CLI 尚未具有本次保护时也不会绕过安全检查。正在使用同一安装包的全部服务会被核验，另行请求停止服务/当前 AI Run 的同意；Managed Process 需单独授权。CLI/TUI、孤立或不可核验进程必须先自行安全退出。
+If an old version is found, the installer asks to uninstall before reinstalling. It uses the **new shared uninstaller**, so an old CLI lacking these protections does not bypass the checks. All services using the same installation are verified, with separate authorization to stop services/current AI Runs and Managed Processes. Active CLI/TUI, orphan, or unverifiable processes must be safely exited first.
 
-非交互环境使用 `--replace`；它仅批准替换，不批准停止。按需另加 `--stop-service` 或 `--stop-process`。`--yes` 不批准停止。默认保留配置、Token、Goal 与工作区；安全中断的工作可能需要复核。
+Use `--replace` in non-interactive environments. It approves replacement, not stopping. Add `--stop-service` or `--stop-process` as needed. `--yes` does not approve stopping. Configuration, Token, Goals, and workspaces are preserved by default; safely interrupted work may need review.
 
-卸载仍可在任意目录运行 `pi-work uninstall`。残留软链接（包括断链）会被检查并清理，其他安装的链接或普通文件不会被删除。隔离验收使用的显式 profile 恢复模式在连续重装后仍保留首次安装基线；勿用于清理个人 Pi 数据。
+`pi-work uninstall` still works from any directory. Residual symlinks, including dangling links, are checked and cleaned up; links to other installations and ordinary files are not deleted. Explicit profile restoration for isolated acceptance tests retains the first-installation baseline across repeated reinstalls. Do not use it to clean personal Pi data.
 
-旧版中已经重叠的工作区不会自动迁移或删除；界面会阻止继续研究。请在独立子目录创建新 Goal，复制已确认的草稿。
+Pre-existing overlapping workspaces are not automatically migrated or deleted. The UI blocks research startup. Create a new Goal in an independent subdirectory and copy the reviewed draft.
 
-## 验证
+## Validation record
 
-单元/集成、构建、npm 包检查，以及隔离 HOME/npm prefix/Pi profile 下的真实 Pi 0.85.1 端到端测试均已通过。后者使用本地确定性模型，覆盖两轮设计、手动定稿、Worker 闭环、双实例未授权拒绝、授权安全重装和最终逐字节恢复；真实用户 Pi profile 的摘要在测试前后保持不变。
+Unit/integration tests, build, package checks, and real Pi 0.85.1 E2E tests under isolated HOME/npm prefix/Pi profile all passed for this release. E2E used a local deterministic model and covered two design rounds, user finalization, the Worker loop, unauthorized two-instance rejection, authorized safe reinstallation, and final byte-for-byte restoration. The real user's Pi profile digest stayed unchanged before and after testing.
 
-Chrome 实测覆盖多轮对话、草稿保存、输入/焦点保留、正式版本预填、失败与重试、放弃后的只读历史和响应式布局。测试标签、服务和临时数据已清理；未替换用户现有安装。
+Chrome testing covered multi-turn discussion, draft saving, input/focus preservation, formal-revision prefilling, failure/retry, read-only abandoned history, and responsive layouts. Test tabs, services, and temporary data were cleaned up; the user's existing installation was not replaced.
 
-完整文档：[安装与卸载](installation.md)、[全部命令与教程](user-guide.md)。
+Full guides: [Installation](installation.md) and [Command reference and tutorial](user-guide.md).

@@ -1,34 +1,36 @@
-# 安装与卸载
+# Installation and uninstallation
 
-本文说明 Pi Workbench 的受支持安装路径。首次安装命令从仓库根目录执行；安装完成后的 `pi-work` 命令可在任意目录执行。
+English | [简体中文](installation.zh-CN.md) · [Documentation index](README.md)
 
-[返回 README](../README.md) · [用户指南](user-guide.md) · [变更记录](../CHANGELOG.md)
+This guide describes the supported Pi Workbench installation workflow. Run the initial installer from the repository root. Once installed, `pi-work` commands work from any directory.
 
-## 目录
+[Project home](../README.md) · [User guide](user-guide.md) · [Changelog](../CHANGELOG.md)
 
-- [前置条件](#前置条件)
-- [标准安装](#标准安装)
-- [首次配置](#首次配置)
-- [启动](#启动)
-- [常规卸载](#常规卸载保留数据)
-- [完全清理与精确复原](#完全清理与精确复原)
-- [环境变量](#环境变量)
-- [故障排查](#故障排查)
+## Contents
 
-## 前置条件
+- [Prerequisites](#prerequisites)
+- [Standard installation](#standard-installation)
+- [Initial configuration](#initial-configuration)
+- [Starting the service](#starting-the-service)
+- [Regular uninstall](#regular-uninstall-keep-data)
+- [Full cleanup and exact restoration](#full-cleanup-and-exact-restoration)
+- [Environment variables](#environment-variables)
+- [Troubleshooting](#troubleshooting)
 
-必须满足：
+## Prerequisites
 
-- Linux x86_64 或 arm64；
-- Node.js 24.x 与 npm；
-- 可执行的 Pi Coding Agent `0.85.1`；
-- `bwrap`；
-- `/usr/bin/prlimit`；
-- 目标工作区位于配置的 `paths.workspaceRoot` 下。
+Required:
 
-如果启用 `browser.enabled`，还需要 Google Chrome 或 Chromium。使用受控 Git 远程工具还需要 `/usr/bin/git`，其审批与支持范围见 [Web 与 Git 审批](network-policy.md)。模型凭据由 Pi 自己管理；安装器不会读取或复制 API key。
+- Linux x86_64 or arm64;
+- Node.js 24.x and npm;
+- an executable Pi Coding Agent `0.85.1`;
+- `bwrap`;
+- `/usr/bin/prlimit`;
+- Goal workspaces under the configured `paths.workspaceRoot`.
 
-如果 Pi 是通过 `npm install --global @earendil-works/pi-coding-agent` 安装的，只需确认当前 shell 可以直接运行：
+Google Chrome or Chromium is also required when `browser.enabled` is enabled. Controlled remote Git tools require `/usr/bin/git`; see [Web and Git approval policy](network-policy.md) for their approval rules and supported operations. Pi manages model credentials itself. The installer does not read or copy API keys.
+
+If Pi was installed with `npm install --global @earendil-works/pi-coding-agent`, check that these commands work in your current shell:
 
 ```bash
 node --version
@@ -38,58 +40,58 @@ pi --version
 bwrap --version
 ```
 
-Pi 必须精确输出 `0.85.1`，Node 主版本必须为 24。
+Pi must report exactly `0.85.1`; the Node major version must be 24.
 
-## 标准安装
+## Standard installation
 
-首次获取源码：
+Get the source:
 
 ```bash
 git clone https://github.com/tmgr-1/pi-workbench.git
 cd pi-workbench
 ```
 
-在仓库根目录运行：
+Run from the repository root:
 
 ```bash
 ./scripts/install.sh
 ```
 
-安装器按以下顺序自动探测：
+The installer discovers Pi in this order:
 
-1. `--pi` / `PI_WORK_PI_EXECUTABLE` 显式覆盖；
-2. 当前 `PATH` 中的 `pi`；
-3. 当前 Node/npm 对应的全局 npm root 中的 `@earendil-works/pi-coding-agent`；
-4. 无法唯一定位时失败并要求显式指定。
+1. Explicit `--pi` / `PI_WORK_PI_EXECUTABLE` override.
+2. `pi` in the current `PATH`.
+3. `@earendil-works/pi-coding-agent` in the global npm root for the current Node/npm environment.
+4. If no unique installation can be identified, fail and request an explicit path.
 
-探测成功后会打印 Pi 的命令路径、符号链接最终目标、npm 包根目录、agent profile 和 Workbench 安装 prefix。默认 agent profile 是 `~/.pi/agent`；如果 Pi 使用 `PI_CODING_AGENT_DIR`，安装器会自动沿用它。生成的配置和安装收据会保存绝对 Pi 命令路径，因此以后不依赖当前工作目录。
+After discovery, it prints the Pi command path, resolved symlink target, npm package root, agent profile, and Workbench installation prefix. The default agent profile is `~/.pi/agent`; if Pi uses `PI_CODING_AGENT_DIR`, the installer uses that value. Configuration and the installation receipt record the absolute Pi executable path, so subsequent commands do not depend on the current directory.
 
-Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 版本目录），因此 `pi` 和 `pi-work` 位于同一个 `bin/`，无需另配 PATH。如果该 prefix 不可写，则安全回退到 `~/.local` 并打印提示。
+Workbench defaults to Pi's discovered npm prefix, such as the current NVM Node version directory. Both `pi` and `pi-work` then share the same `bin/`, with no additional PATH setup. If that prefix is not writable, installation safely falls back to `~/.local` and prints a notice.
 
-使用 NVM、mise 或类似版本管理器时，应在准备长期使用的 Node 24 环境中执行安装；以后切换到另一套 Node/npm prefix 时，`pi` 和 `pi-work` 都可能暂时不在 PATH，切回原环境即可。
+With NVM, mise, or a similar version manager, install in the Node 24 environment you intend to keep using. Switching Node/npm prefixes may remove both commands from PATH until you switch back.
 
-只有多套 Pi 并存或 PATH 指向的不是目标版本时，才需要覆盖：
+Overrides are only needed when multiple Pi installations exist or PATH points to a different version:
 
 ```bash
 ./scripts/install.sh --pi /absolute/path/to/pi
 ./scripts/install.sh --pi-home /absolute/path/to/pi-prefix
 ```
 
-默认业务数据位置与 npm 安装位置无关：
+Application data locations do not depend on the npm installation location:
 
-| 内容 | 路径 |
-|---|---|
-| CLI | `<探测出的可写 npm prefix>/bin/pi-work`；否则 `~/.local/bin/pi-work` |
-| npm 包 | `<上述 prefix>/lib/node_modules/pi-workbench` |
-| 配置 | `~/.config/pi-work/config.yaml` |
-| 数据 | `~/.local/share/pi-work` |
-| 状态/日志 | `~/.local/state/pi-work` |
-| 缓存 | `~/.cache/pi-work` |
-| 工作区根 | `~/pi-workspaces` |
+| Content | Default path |
+| --- | --- |
+| CLI | `<discovered writable npm prefix>/bin/pi-work`; otherwise `~/.local/bin/pi-work` |
+| npm package | `<same prefix>/lib/node_modules/pi-workbench` |
+| Configuration | `~/.config/pi-work/config.yaml` |
+| Data | `~/.local/share/pi-work` |
+| State/logs | `~/.local/state/pi-work` |
+| Cache | `~/.cache/pi-work` |
+| Workspace root | `~/pi-workspaces` |
 
-`workspaceRoot` 会在初始化时创建。Web UI 在新建 Goal 的窗口中显示其展开后的绝对路径，用户只填写根目录下的子目录，缺失的目录会自动创建；CLI 的 `pi-work goal new --workspace` 则要求提供已存在的绝对目录。
+Initialization creates `workspaceRoot`. The Web UI displays its expanded absolute path in the New Goal dialog. Enter only a subdirectory beneath it; missing directories are created automatically. The CLI `pi-work goal new --workspace` instead requires an existing absolute directory.
 
-自定义安装示例：
+Custom installation example:
 
 ```bash
 ./scripts/install.sh \
@@ -99,48 +101,48 @@ Workbench 默认安装到探测出的 Pi npm prefix（例如 NVM 的当前 Node 
   --pi-agent-dir /absolute/isolated-pi-agent
 ```
 
-`--pi-agent-dir` 会让 Pi Package 只安装到指定的 Pi agent profile。安装器不会直接覆盖旧版：发现旧版先提示卸载，确认后调用与 `pi-work uninstall` 相同的卸载脚本，再安装新版。默认保留已有配置、Token、Goal 数据和工作区。`--skip-checks` 只适合已经在同一提交上完成完整检查的发布流水线；它仍会构建和运行最终 doctor。
+`--pi-agent-dir` registers the Pi Package only in the selected agent profile. The installer never overwrites an old installation directly: it asks to uninstall first, then uses the same uninstall script as `pi-work uninstall` before installing the replacement. Configuration, Token, Goal data, and workspaces are preserved by default. `--skip-checks` is only for release pipelines that have already checked the same commit; it still builds and runs the final doctor check.
 
-### 重新安装或更新版本
+### Reinstalling or updating
 
-安全停止会中止当前 AI Run；被打断的工作可能进入 NEEDS_REVIEW，需复核后再继续。保留 Goal 数据并不等于盲目恢复尚未完成的外部操作。多实例卸载只清理本次选定配置的 owned data/state/cache；其他实例的数据默认保留。
+Safe stopping interrupts the current AI Run. Interrupted work may enter NEEDS_REVIEW and need review before continuing. Keeping Goal data does not mean blindly resuming unfinished external operations. Multi-instance uninstallation cleans owned data/state/cache only for the selected configuration; other instances' data is preserved by default.
 
-交互终端再次执行 `./scripts/install.sh`，会先询问是否“卸载旧版再安装”。此确认不包含停止正在使用的服务；共享卸载器会另外征求安全停止同意，Managed Process 也需另行同意。任一确认被拒绝，旧版和服务保持原状。
+Running `./scripts/install.sh` again in an interactive terminal first asks whether to uninstall the old version and reinstall. This does not authorize stopping active services: the shared uninstaller asks separately for safe service stopping, and Managed Processes require separate consent. Declining any required confirmation leaves the old installation and services unchanged.
 
-非交互环境必须显式授权：
+Non-interactive use requires explicit authorization:
 
 ```bash
-./scripts/install.sh --replace                 # 旧版没有服务占用
-./scripts/install.sh --replace --stop-service  # 同意安全停止占用该安装包的服务
-./scripts/install.sh --replace --stop-process  # 还同意停止 Managed Process
+./scripts/install.sh --replace                 # No service is using the old installation
+./scripts/install.sh --replace --stop-service  # Also authorize safely stopping services using it
+./scripts/install.sh --replace --stop-process  # Also authorize stopping Managed Processes
 ```
 
-也可先在任意目录执行 `pi-work uninstall`，再回到新版源码目录执行安装器。重装会先完成新版检查和打包，然后才卸载旧版，避免新版构建失败时影响旧安装。卸载失败、尚有 TUI/不可核验进程占用或残留包目录时，安装器拒绝覆盖。旧版成功卸载后若新版安装失败，会回滚新版的注册/包，但不会自动恢复旧版；配置、Goal 与工作区仍保留，可重试安装。
+Alternatively, run `pi-work uninstall` from any directory, then run the installer from the new source tree. Reinstallation checks and packages the replacement before uninstalling the old version, so build failures do not disturb the installed version. Uninstall failures, active TUI/unverifiable processes, or leftover package directories block replacement. If the old version is removed but the new installation fails, the new registration/package is rolled back; the old version is not automatically restored. Configuration, Goals, and workspaces remain available for a retry.
 
-安装流程会：
+The installation workflow:
 
-1. 校验精确版本与必要命令；
-2. 通过 lockfile 运行 `npm ci`；
-3. 运行 `npm run check` 并打包；
-4. 若有旧版，确认并复用共享卸载流程；之后记录 Pi profile 和 settings 的安装前状态；
-5. 在指定 prefix 中安装 npm 包；
-6. 使用 Pi 官方 `pi install` 安装本地 Package；
-7. 配置不存在时写入默认配置；已有配置仅迁移已知的旧默认值，保留其他设置；
-8. 初始化带 ownership marker 的私有目录与 `0600` token；
-9. 执行完整 `pi-work doctor`；
-10. 失败时对已执行步骤做有界回滚。
+1. Checks exact versions and required commands.
+2. Runs `npm ci` using the lockfile.
+3. Runs `npm run check` and packages the build.
+4. If needed, confirms and reuses the shared uninstall workflow; then records the pre-install Pi profile/settings.
+5. Installs the npm package in the selected prefix.
+6. Registers the local Package with the official `pi install` command.
+7. Writes default configuration if absent; existing configuration migrates only known old defaults and retains other settings.
+8. Initializes private directories with ownership markers and a `0600` token.
+9. Runs the full `pi-work doctor`.
+10. Performs bounded rollback of completed steps if installation fails.
 
-本次 Web/Git 策略升级不需要手工修改配置：旧版缺少的 `network`、`web`、`git` 项会自动采用新版默认值，旧的“所有表单提交/输入都审批”行为不再生效。升级后重新启动服务，后续 Worker 即使用新工具和新策略；不是对正在运行的旧进程热更新。详情见 [Web 与 Git 审批](network-policy.md)。
+The Web/Git policy upgrade needs no manual configuration changes. Missing `network`, `web`, and `git` sections use the new defaults; the old requirement to approve every form submission/input no longer applies. Restart the service after upgrading to use the new tools and policies in subsequent Workers. This is not a hot update to already running old processes. See [Web and Git approval policy](network-policy.md).
 
-只有回退到 `~/.local` 且其 `bin` 不在 `PATH` 时，安装器才会提示。此时可在 shell 配置中加入：
+Only a fallback to `~/.local` whose `bin` is missing from PATH requires a PATH adjustment. The installer prints instructions; add this to your shell configuration:
 
 ```bash
 export PATH="${HOME}/.local/bin:${PATH}"
 ```
 
-## 首次配置
+## Initial configuration
 
-编辑 `~/.config/pi-work/config.yaml`，至少核对：
+Edit `~/.config/pi-work/config.yaml` and check at least:
 
 ```yaml
 pi:
@@ -157,80 +159,80 @@ paths:
   workspaceRoot: ~/pi-workspaces
 ```
 
-`provider` 和 `model` 可保留为 `null`，此时 Pi 使用自身已配置的默认值。若明确填写，应使用当前 Pi 安装可识别的值。
+Leave `provider` and `model` at `null` to use Pi's own configured defaults. Explicit values must be recognized by the installed Pi version.
 
-Supervisor 和 Worker 默认都开启 Pi 自动上下文压缩，现有 context hook 继续注入任务和项目状态。重装会将旧版的 `autoCompaction: false` / `disablePiAutomaticCompaction: true` 组合迁移为上述值；若旧配置只写了其中一个旧开关，也会迁移。需要主动关闭时，将 `pi.autoCompaction` 设为 `false`，并保持 `context.disablePiAutomaticCompaction: false`；这个组合在重装时会保留。修改配置后重启 Controller 生效。
+Pi automatic context compaction is enabled for both Supervisor and Worker by default; the existing context hook continues injecting task and project state. Reinstalling migrates the old `autoCompaction: false` / `disablePiAutomaticCompaction: true` combination, including configurations containing only one old switch. To intentionally disable compaction, set `pi.autoCompaction: false` and keep `context.disablePiAutomaticCompaction: false`; this combination is retained on reinstall. Restart the Controller after configuration changes.
 
-若普通 Pi 也没有可用默认模型，Goal Design 会明确显示失败原因并保留草稿/反馈；配置好 Pi 模型和凭据后点击“重试 AI 设计”，不必重建 Goal。
+If ordinary Pi has no usable default model, Goal Design reports the failure and preserves drafts/feedback. Configure Pi's model and credentials, then use the AI design retry button; no new Goal is necessary.
 
-配置是安全约束，不支持任意 YAML 功能：aliases、anchors、tags 与 merge keys 会被拒绝。有效配置可查看：
+Configuration is a security boundary and supports a restricted YAML subset: aliases, anchors, tags, and merge keys are rejected. Inspect the effective configuration with:
 
 ```bash
 pi-work config effective --redact
 pi-work doctor
 ```
 
-## 启动
+## Starting the service
 
-前台启动：
+Run in the foreground:
 
 ```bash
 pi-work serve
 ```
 
-使用自定义配置：
+With a custom configuration:
 
 ```bash
 PI_WORK_CONFIG=/absolute/config.yaml pi-work serve
 ```
 
-当前版本故意不自动安装 systemd 服务或启用开机启动。若自行包装为服务，应保留同一个配置环境，并确保一次只启动一个 Controller。
+Workbench deliberately does not install systemd services or enable startup automatically. If you create a service wrapper, preserve the same configuration environment and run only one Controller per instance.
 
-启动会直接打印 UI URL 与 API Token；浏览器连接窗口使用这个 Token。不要把包含 Token 的输出放到支持附件或公开日志。自行包装为服务时建议用 `pi-work serve --hide-token`，Token 仍存放在配置的 `service.tokenFile`。
+Startup prints the UI URL and API Token. Use that Token in the browser connection dialog. Do not include token-bearing output in support attachments or public logs. For service wrappers, use `pi-work serve --hide-token`; the token remains in the configured `service.tokenFile`.
 
-## 常规卸载（保留数据）
+## Regular uninstall: keep data
 
-在任意目录执行：
+Run from any directory:
 
 ```bash
 pi-work uninstall
 ```
 
-不必回到源码目录，也不必再次填写 Pi、npm prefix 或 agent profile。命令从安装收据读取这些值；旧收据缺少字段时会重新自动探测 Pi。
+No need to return to the source tree or re-enter Pi, npm prefix, or agent profile paths. The installation receipt supplies these values; missing fields in old receipts trigger automatic Pi discovery.
 
-卸载过程先在安装包内建立原子屏障，新启动的 `pi-work` 命令会失败关闭；随后扫描当前用户的 `/proc`，确认是否还有进程正在使用同一份 Pi Workbench npm 包：
+Uninstallation first establishes an atomic barrier in the package: new `pi-work` commands fail closed. It then scans the current user's `/proc` entries for processes using the same Pi Workbench npm package:
 
-- 发现任何 Controller 时，先核验全部 PID/启动时间、配置和运行状态，再统一请求安全停止同意；多个配置及环境变量指定的实例也会检查；
-- 交互终端未给停止选项时逐项询问；非交互环境直接拒绝，需显式使用 `--stop-service`（服务/当前 AI Run）或 `--stop-process`（还包括 Managed Process）；
-- `--yes` 只确认 purge/profile 恢复，不会隐含安全停止授权；
-- TUI 或其他 CLI 占用、不可核验服务、没有服务管理的孤立进程，在停止任何实例和删文件前拒绝；不会强杀，须先手动退出或用原配置安全停止；
-- 由本版本启动且经 `--keep-process` 留下的 Managed Process 也带有安装包和 stateDir 标记，会作为占用者被发现；
-- Managed Process 必须另获同意，不能由 `--stop-service` 或 `--yes` 猜测停止；
-- 只有在获得授权后，才通过与 `pi-work stop` 共享的安全停止逻辑停止全部已核验服务；PID 重用或超时会拒绝删除包。
+- Every Controller's PID/start time, configuration, and runtime state are verified before requesting authorization to stop services. Multiple configurations and environment-selected instances are included.
+- Interactive terminals without stop flags ask for authorization; non-interactive use refuses without explicit `--stop-service` (service/current AI Run) or `--stop-process` (also Managed Processes).
+- `--yes` confirms purge/profile restoration only; it does not authorize safe service stopping.
+- Active TUI/other CLI processes, unverifiable services, and unmanaged orphan processes block uninstallation before any instance is stopped or files are removed. They are not forcibly killed; exit them manually or safely stop them with their original configuration.
+- Managed Processes started by this version and retained through `--keep-process` carry package/stateDir markers and are also detected.
+- Stopping Managed Processes needs separate consent; neither `--stop-service` nor `--yes` implies it.
+- Only after authorization does the shared `pi-work stop` logic stop all verified services. PID reuse or timeout blocks package deletion.
 
-显式停止目标 Managed Process 后，卸载器会在屏障内最多等待 5 秒，直到该进程组的 namespace/子进程记录从 `/proc` 完全消失；超时仍然拒绝删除包文件。
+After an explicitly authorized Managed Process stop, the uninstaller waits up to five seconds inside the barrier for the process group's namespace/child records to disappear completely from `/proc`. A timeout still prevents package deletion.
 
-例如：
+For example:
 
 ```bash
 PI_WORK_CONFIG=/path/to/other.yaml pi-work stop --stop-process
 pi-work uninstall
 ```
 
-默认卸载：
+Regular uninstallation:
 
-- 使用 Pi 官方 remove 能力移除 Package；
-- 移除用户 prefix 中的 npm 包与启动器；
-- 使用 `lstat/readlink` 检查并删除仍指向本包的残留软链接（包括断链）；其他安装或普通文件占用 `bin/pi-work` 时拒绝修改；
-- 删除带有效 ownership marker 的可重建缓存；
-- 保留配置、Goal 数据、Session、Context、事件和状态日志；
-- 仅当 Pi settings 自安装后没有并发变更时，逐字节恢复安装前 settings；否则保留用户并发变更。
+- unregisters the Package through Pi's official remove capability;
+- removes the npm package and launcher from the user prefix;
+- uses `lstat/readlink` to remove residual symlinks still pointing to this package, including dangling links; it refuses to alter `bin/pi-work` if another installation or an ordinary file occupies it;
+- deletes rebuildable caches with valid ownership markers;
+- preserves configuration, Goal data, Sessions, Context, events, and state logs;
+- restores pre-install Pi settings byte-for-byte only if they have not changed concurrently since installation; otherwise preserves the user's changes.
 
-卸载器发现 Managed Process 仍占槽时会拒绝继续。
+An occupied Managed Process slot blocks uninstallation until its stop is authorized.
 
-## 完全清理与精确复原
+## Full cleanup and exact restoration
 
-测试环境或确认不再需要任何 Workbench 数据时：
+In an isolated test environment, or when all Workbench data is definitely no longer needed:
 
 ```bash
 pi-work uninstall \
@@ -240,19 +242,21 @@ pi-work uninstall \
   --yes
 ```
 
-这是破坏性模式：它只删除配置解析得到且带正确 `.pi-workbench-owned.json` marker 的 data/state/cache 三个精确目录，并清除安装后在目标 Pi profile 中新增的路径，再恢复记录的 settings。通过 `--replace` 连续重装时，此显式清理模式保留首次安装的 profile/settings 基线；普通卸载仍保留用户在使用期间新增的 Pi 文件和并发 settings 变更。不要在已有个人数据的 profile 上用该模式“清理缓存”：它也会删除首次安装之后由你新增的路径。目标是根目录、HOME、符号链接、未标记目录或重叠路径时会失败关闭。
+This is destructive. It deletes only the exact configured data/state/cache directories with valid `.pi-workbench-owned.json` markers, removes paths added to the selected Pi profile after installation, and restores recorded settings. Across repeated `--replace` reinstalls, this explicit cleanup mode retains the first installation's profile/settings baseline. Regular uninstall still preserves Pi files and concurrent settings changes created during use.
 
-`--purge-data` 不删除位于 data/state/cache 之外的用户配置文件和工作区。测试时应把 HOME、配置、prefix、Pi agent directory 和 workspace 都放进一个专用临时根目录。
+Do not use this mode as “cache cleanup” on a personal profile: it also removes paths you added after the first installation. Root directories, HOME, symlinks, unmarked directories, and overlapping paths are rejected.
 
-成功后 `pi-work` 命令本身会随 npm 包一起消失。如果安装已损坏、CLI 无法启动，才从源码目录使用恢复入口：
+`--purge-data` does not delete configuration files or workspaces outside data/state/cache. For tests, put HOME, configuration, prefix, Pi agent directory, and workspace under a dedicated temporary root.
+
+After success, `pi-work` disappears with the npm package. Use the source-tree recovery entry point only if the installed CLI is damaged and cannot start:
 
 ```bash
 ./scripts/uninstall.sh --config /absolute/config.yaml
 ```
 
-## 环境变量
+## Environment variables
 
-受支持的部署覆盖项：
+Supported deployment overrides:
 
 - `PI_WORK_CONFIG`
 - `PI_WORK_DATA_DIR`
@@ -262,17 +266,17 @@ pi-work uninstall \
 - `PI_WORK_TOKEN_FILE`
 - `PI_WORK_PORT`
 - `PI_WORK_PI_EXECUTABLE`
-- `PI_WORK_PREFIX`（安装/卸载脚本）
-- `PI_CODING_AGENT_DIR`（Pi profile）
+- `PI_WORK_PREFIX` (installation/uninstallation scripts)
+- `PI_CODING_AGENT_DIR` (Pi profile)
 
-环境变量优先于配置中的对应部署值。设置 `PI_WORK_DATA_DIR` 时，隔离浏览器的 `profileRoot` 会自动随之迁移到该目录下的 `browser-profiles/`。不要通过环境变量传入大段权限策略或模型凭据。
+Environment variables override corresponding deployment values in configuration. Setting `PI_WORK_DATA_DIR` also moves the isolated browser `profileRoot` beneath that directory's `browser-profiles/`. Do not pass large permission policies or model credentials through environment variables.
 
-## 故障排查
+## Troubleshooting
 
-安装失败时先保留完整终端输出，然后运行：
+Keep complete terminal output after an installation failure, then run:
 
 ```bash
 PI_WORK_CONFIG=/absolute/config.yaml ./scripts/doctor.sh --json
 ```
 
-常见原因是版本不精确、`bwrap` 被内核策略禁用、Chrome 不存在、token 权限不是 `0600`、自定义目录已含未知文件或工作区不在 `workspaceRoot` 下。更多恢复方法见 [operations.md](operations.md)。
+Common causes include mismatched versions, `bwrap` blocked by kernel policy, missing Chrome, token permissions other than `0600`, unknown files in custom directories, or a workspace outside `workspaceRoot`. See [Operations](operations.md) for further recovery guidance.
