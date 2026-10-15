@@ -5,6 +5,7 @@ import { PiWorkError } from "../core/errors.js";
 import { ids } from "../core/ids.js";
 import { sha256 } from "../core/fs.js";
 import { parseGoalDesignResponse } from "../domain/goal-design.js";
+import { jobReasons } from "./review-notifications.js";
 
 function cycleType(jobType) {
   return ({ GOAL_DESIGN: "GOAL_DESIGN", SUPERVISOR_PLAN: "PLAN", SUPERVISOR_REVIEW: "REVIEW", RECOVERY_REVIEW: "RECOVERY_REVIEW" })[jobType];
@@ -116,8 +117,9 @@ export class Scheduler {
     if (goal.autoCycleCount >= this.config.supervisor.maxAutoCyclesPerGoal && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerGoal");
     if (goal.autoCycleDate === new Date().toISOString().slice(0, 10) && (goal.autoCyclesToday ?? 0) >= this.config.supervisor.maxAutoCyclesPerDay && goal.state !== "DESIGNING") throw new PiWorkError("BUDGET_EXHAUSTED", "Goal reached maxAutoCyclesPerDay");
     const type = cycleType(job.type);
-    const triggers = [job.workItemId, job.reason].filter(Boolean);
-    const cycle = type === "GOAL_DESIGN" ? await this.store.startGoalDesignCycle(job.id, goal.id, triggers) : await this.store.createCycle(goal.id, type, triggers);
+    const triggers = [job.workItemId, ...jobReasons(job)].filter(Boolean);
+    const isReview = ["REVIEW", "RECOVERY_REVIEW"].includes(type);
+    const cycle = type === "GOAL_DESIGN" ? await this.store.startGoalDesignCycle(job.id, goal.id, triggers) : await this.store.createCycle(goal.id, type, triggers, isReview ? { reviewNotificationRefs: jobReasons(job) } : {});
     const abortController = type === "GOAL_DESIGN" ? new AbortController() : null;
     try {
     // Capture message ids before the Run. Messages arriving during the Run stay
@@ -125,9 +127,24 @@ export class Scheduler {
     const userMessages = (await this.store.listMessages(goal.id)).filter((message) => message.state !== "PROCESSED");
     const permission = await this.store.createSupervisorPermission(goal.id);
     const design = type === "GOAL_DESIGN" ? await this.store.readGoalDesign(goal.id) : null;
-    const handoffReview = type === "REVIEW" && job.workItemId && job.reason?.startsWith("handoff:")
-      ? { item: await this.store.readWorkItem(job.workItemId), handoff: await this.store.readHandoff(job.workItemId) }
-      : null;
+    let handoffReview = null;
+    if (type === "REVIEW" && job.workItemId) {
+      const handoff = await this.store.readHandoff(job.workItemId).catch(error => { if (error.code === "HANDOFF_NOT_READY") return null; throw error; });
+      if (handoff) handoffReview = { item: await this.store.readWorkItem(job.workItemId), handoff };
+    }
+    if (isReview) {
+      // Persist the input boundary before starting the model. Later decisions
+      // remain pending even if clocks are equal or move backwards. Receipts
+      // count only after this Cycle has a committed structured decision.
+      const decisions = (await this.store.listApprovals({ goalId: goal.id })).filter(approval => ["APPROVED", "DENIED"].includes(approval.status));
+      await this.store.updateCycle(goal.id, cycle.id, mutable => {
+        mutable.reviewNotificationRefs = [...new Set([
+          ...jobReasons(job), ...decisions.map(approval => `approval:${approval.id}`),
+          ...userMessages.map(message => `message:${message.id}`),
+          ...(handoffReview ? [`handoff:${handoffReview.handoff.id}`] : []),
+        ])];
+      });
+    }
     const prompt = type === "GOAL_DESIGN"
       ? `You are collaborating with the user in Goal Design, not running research or implementation. Reply in the user's language. The user controls the final immutable Core Goal and activation. Do not use management tools to advance the Goal.\n\nOriginal Goal:\n${goal.initialPrompt}\n\nBackground:\n${goal.background}\n\nCurrent editable Core Goal draft (revision ${design.draft.revision}):\n${design.draft.markdown}\n\nRecent AI replies:\n${design.cycles.filter((item) => item.decision).slice(-8).map((item) => item.decision.assistantMessage ?? item.decision.markdown).join("\n\n")}\n\nUser messages captured for this round:\n${userMessages.map((message) => message.content).join("\n\n") || "Generate the first useful draft and explain what still needs clarification."}\n\nReturn exactly one JSON object: {"assistantMessage":"your conversational feedback or behavior-changing questions", "markdown":"the entire updated Core Goal document, not a patch"}. Use markdown: null only if this round asks questions without changing the draft. Preserve settled requirements and include scope, exclusions, deliverables, verifiable acceptance and stopping criteria, and when to ask the user. Do not treat your questions as the Core Goal body.`
       : handoffReview

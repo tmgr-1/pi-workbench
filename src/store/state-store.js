@@ -27,6 +27,7 @@ import { PiWorkError, invariant } from "../core/errors.js";
 import { claimOwnedDirectory } from "../core/owned-directory.js";
 import { initialCoreGoal } from "../domain/goal-design.js";
 import { approvalFingerprint } from "../permissions/approval-grants.js";
+import { coalescePendingReviews, jobReasons } from "../scheduler/review-notifications.js";
 import {
   ACTIVE_PROCESS_STATES,
   APPROVAL_STATES,
@@ -919,15 +920,26 @@ export class StateStore extends EventEmitter {
     const workItemId = input.workItemId ? assertId(input.workItemId, "job.workItemId") : null;
     return DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
       const queue = await readJson(this.paths.queue);
-      const duplicate = queue.jobs.find((job) => job.type === type && job.goalId === goalId && job.workItemId === workItemId && (type === "GOAL_DESIGN" || job.reason === input.reason) && job.state === "PENDING");
-      if (duplicate) return duplicate;
+      let changed = type === "SUPERVISOR_REVIEW" && coalescePendingReviews(queue);
+      const reason = input.reason ?? "unspecified";
+      const duplicate = queue.jobs.find((job) => job.type === type && job.goalId === goalId && (job.workItemId ?? null) === workItemId && (["GOAL_DESIGN", "SUPERVISOR_REVIEW"].includes(type) || job.reason === reason) && job.state === "PENDING");
+      if (duplicate) {
+        if (type === "SUPERVISOR_REVIEW") {
+          const priority = Math.max(duplicate.priority, Math.max(0, Math.min(200, input.priority ?? 50)));
+          if (!duplicate.reasons.includes(reason)) { duplicate.reasons.push(reason); changed = true; }
+          if (priority !== duplicate.priority) { duplicate.priority = priority; changed = true; }
+        }
+        if (changed) { queue.revision += 1; await atomicJson(this.paths.queue, queue); }
+        return duplicate;
+      }
       const job = {
         id: ids.run(),
         type,
         goalId,
         workItemId,
         priority: Math.max(0, Math.min(200, input.priority ?? 50)),
-        reason: input.reason ?? "unspecified",
+        reason,
+        ...(type === "SUPERVISOR_REVIEW" ? { reasons: [reason] } : {}),
         state: "PENDING",
         readySince: now(),
         attempts: 0,
@@ -943,22 +955,66 @@ export class StateStore extends EventEmitter {
     return readJson(this.paths.queue);
   }
 
+  async pendingReviewReasons(job, cache) {
+    let reviews = cache.get(job.goalId);
+    if (!reviews) {
+      reviews = (await this.listCycles(job.goalId)).filter(cycle => ["REVIEW", "RECOVERY_REVIEW"].includes(cycle.type) && cycle.state === "DECIDED");
+      cache.set(job.goalId, reviews);
+    }
+    reviews = reviews.filter(cycle => (cycle.triggerRefs.find(ref => ref.startsWith("work_")) ?? null) === (job.workItemId ?? null));
+    const handled = new Set(reviews.flatMap(cycle => cycle.reviewNotificationRefs ?? cycle.triggerRefs));
+    const pending = [];
+    for (const reason of jobReasons(job)) {
+      // A manual/unknown reason may deliberately request another Review.
+      // Process IDs can report multiple state changes, so those notifications
+      // are not treated as immutable identities after a completed Review.
+      const notification = /^(approval|handoff|message):(.+)$/.exec(reason);
+      if (!notification) { pending.push(reason); continue; }
+      if (handled.has(reason)) continue;
+      const [, kind, id] = notification;
+      if (kind === "message" && (await this.listMessages(job.goalId)).some(message => message.id === id && message.state === "PROCESSED")) continue;
+      // Legacy records without receipts prove only their explicit triggers.
+      // Do not guess coverage from timestamps, Work Item state or a model's
+      // free-text summary. Uncertain notifications are kept for one Review.
+      pending.push(reason);
+    }
+    return pending;
+  }
+
   async takeNextJob() {
     return DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
       const queue = await readJson(this.paths.queue);
+      let changed = coalescePendingReviews(queue);
+      const reviews = new Map();
       const candidates = [];
       for (const job of queue.jobs.filter((item) => item.state === "PENDING")) {
         const goal = await this.readGoal(job.goalId, { internal: true }).catch(() => null);
         if (!goal) continue;
         const allowed = job.type === "GOAL_DESIGN" ? goal.state === "DESIGNING" : goal.state === "ACTIVE";
-        if (allowed) candidates.push({ job, goal });
+        if (!allowed) continue;
+        if (job.type === "SUPERVISOR_REVIEW") {
+          const reasons = await this.pendingReviewReasons(job, reviews);
+          if (JSON.stringify(reasons) !== JSON.stringify(job.reasons)) { job.reasons = reasons; changed = true; }
+          if (!reasons.length) {
+            job.state = "CANCELED";
+            job.finishedAt = now();
+            job.details = { reason: "review-notifications-already-handled" };
+            changed = true;
+            continue;
+          }
+          if (job.reason !== reasons[0]) { job.reason = reasons[0]; changed = true; }
+        }
+        candidates.push({ job, goal });
       }
       candidates.sort((left, right) => right.job.priority - left.job.priority || left.job.readySince.localeCompare(right.job.readySince) || left.job.id.localeCompare(right.job.id));
       let selected = candidates[0]?.job ?? null;
       if (selected && selected.type !== "SUPERVISOR_REVIEW" && queue.lastGoalId === selected.goalId && (queue.consecutiveGoalRuns ?? 0) >= this.config.scheduler.maxConsecutiveGoalRuns) {
         selected = candidates.find((candidate) => candidate.job.goalId !== queue.lastGoalId)?.job ?? selected;
       }
-      if (!selected) return null;
+      if (!selected) {
+        if (changed) { queue.revision += 1; await atomicJson(this.paths.queue, queue); }
+        return null;
+      }
       selected.state = "RUNNING";
       selected.attempts += 1;
       selected.startedAt = now();
@@ -985,7 +1041,7 @@ export class StateStore extends EventEmitter {
     });
   }
 
-  async createCycle(goalId, type, triggerRefs = []) {
+  async createCycle(goalId, type, triggerRefs = [], options = {}) {
     enumeration(type, CYCLE_TYPES, "cycle.type");
     const goal = await this.readGoal(goalId, { internal: true });
     const id = ids.cycle();
@@ -995,6 +1051,7 @@ export class StateStore extends EventEmitter {
       type,
       state: "RUNNING",
       triggerRefs,
+      ...(options.reviewNotificationRefs ? { reviewNotificationRefs: [...new Set(options.reviewNotificationRefs)] } : {}),
       coreGoalReadRevision: null,
       coreGoalReadSha256: null,
       goalStateRevision: goal.goalStateRevision,

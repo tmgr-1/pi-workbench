@@ -85,6 +85,103 @@ test("Scheduler runs Plan, Worker, and paired Review through the one Agent slot"
   assert.equal(aborts, 0);
 });
 
+test("two approval decisions and a Handoff produce one Review, then the next Worker without redundant model calls", async t => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Merged review", initialPrompt: "test", workspacePath: fx.workspace });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: CORE_GOAL, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  const calls = []; const approvals = []; let direction; let workers = 0;
+  const fakePi = { async run(run) {
+    await run.onSpawn({ pid: process.pid, processStartTime: null, client: fakePi });
+    const active = await store.activeAgentRun();
+    if (run.role === "WORKER") {
+      calls.push(`WORKER${++workers}`);
+      if (workers === 1) for (const name of ["one", "two"]) {
+        const approval = await store.requestApproval({ goalId: goal.id, workItemId: active.workItemId, runId: active.id, type: "filesystem.read", reason: name, requestedScope: { path: `${fx.root}/${name}`, access: "read", recursive: false } });
+        await store.decideApproval(approval.id, { decision: "approve", grantMode: "goal" }, 1);
+        approvals.push(approval.id);
+      }
+      const report = await store.publishHandoff(active.workItemId, handoff({ resourcesToClean: ["FULL_HANDOFF_TAIL"] }));
+      if (workers === 1) {
+        const batches = (await store.readQueue()).jobs.filter(job => job.state === "PENDING" && job.type === "SUPERVISOR_REVIEW");
+        assert.equal(batches.length, 1);
+        assert.deepEqual(new Set(batches[0].reasons), new Set([...approvals.map(id => `approval:${id}`), `handoff:${report.id}`]));
+      }
+    } else {
+      const cycle = await store.readCycle(goal.id, active.cycleId);
+      calls.push(cycle.type);
+      await store.markCoreGoalRead(goal.id, cycle.id);
+      if (cycle.type === "PLAN") direction = await store.stageDirection(goal.id, cycle.id, { intent: "test" });
+      else {
+        assert.match(run.prompt, /Worker Handoff \(complete JSON\)/);
+        assert.match(run.prompt, /FULL_HANDOFF_TAIL/);
+        if (workers === 1) for (const id of approvals) assert.ok(cycle.triggerRefs.includes(`approval:${id}`));
+      }
+      await store.commitSupervisorDecision(goal.id, cycle.id, { decision: workers < 2 ? "CREATE_WORK_ITEM" : "DORMANT_GOAL", directionUpdate: null, goalStateMarkdown: null, workItemProposal: workers < 2 ? brief(direction.id) : null, humanRequest: null });
+    }
+    return { assistantText: "mock", stats: {}, state: {} };
+  } };
+  const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
+  scheduler.start("http://127.0.0.1:1");
+  await waitUntil(async () => (await store.readGoal(goal.id)).state === "DORMANT" && !scheduler.current && !scheduler.pumping);
+  assert.deepEqual(calls, ["PLAN", "WORKER1", "REVIEW", "WORKER2", "REVIEW"]);
+  assert.equal((await store.readGoal(goal.id, { internal: true })).autoCycleCount, 3);
+  assert.equal((await store.listWorkItems(goal.id)).filter(item => item.state === "REVIEWED").length, 2);
+});
+
+test("new decisions during a Review keep one follow-up batch; old replay is removed after restart even at the same timestamp", async t => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Review race", initialPrompt: "test", workspacePath: fx.workspace });
+  const core = await store.createCoreGoalRevision(goal.id, { markdown: CORE_GOAL, source: "USER_CREATED" });
+  await store.activateCoreGoalRevision(goal.id, core.revision, core.sha256, goal.revision);
+  await store.finishJob((await store.takeNextJob()).id, "COMPLETED");
+  const plan = await store.createCycle(goal.id, "PLAN", []); await store.markCoreGoalRead(goal.id, plan.id);
+  const direction = await store.stageDirection(goal.id, plan.id, { intent: "test" });
+  const decision = await store.commitSupervisorDecision(goal.id, plan.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  const worker = await store.takeNextJob();
+  await store.updateWorkItem(decision.workItemId, item => { item.state = "RUNNING"; });
+  const request = name => store.requestApproval({ goalId: goal.id, workItemId: decision.workItemId, runId: worker.id, type: "filesystem.read", reason: name, requestedScope: { path: `${fx.root}/${name}`, access: "read", recursive: false } });
+  const first = await request("first"); const later = await request("later");
+  await store.decideApproval(first.id, { decision: "approve", grantMode: "goal" }, 1);
+  await store.publishHandoff(decision.workItemId, handoff()); await store.finishJob(worker.id, "COMPLETED");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let entered; const started = new Promise(resolve => { entered = resolve; });
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  let rounds = 0;
+  const fakePi = { async run(run) {
+    await run.onSpawn({ pid: process.pid, processStartTime: null, client: fakePi });
+    const active = await store.activeAgentRun();
+    const cycle = await store.readCycle(goal.id, active.cycleId);
+    if (++rounds === 1) { entered(); await gate; }
+    else { assert.deepEqual(cycle.triggerRefs, [decision.workItemId, `approval:${later.id}`]); assert.match(run.prompt, /Worker Handoff \(complete JSON\)/); }
+    await store.markCoreGoalRead(goal.id, cycle.id);
+    await store.commitSupervisorDecision(goal.id, cycle.id, { decision: "NO_ACTION", directionUpdate: null, goalStateMarkdown: null, workItemProposal: null, humanRequest: null });
+    return { assistantText: "mock", stats: {}, state: {} };
+  } };
+  const services = { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } };
+  const scheduler = new Scheduler(fx.config, services);
+  t.after(async () => { release(); await scheduler.stop(); await fx.cleanup(); });
+  const initial = await store.takeNextJob();
+  const running = scheduler.runSupervisor(initial);
+  await started;
+  await store.decideApproval(later.id, { decision: "approve", grantMode: "goal" }, 1);
+  await store.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: goal.id, workItemId: decision.workItemId, reason: `approval:${first.id}` });
+  const during = await store.readQueue();
+  assert.deepEqual(during.jobs.find(job => job.id === initial.id).reasons, initial.reasons, "running input is immutable");
+  assert.equal(during.jobs.filter(job => job.state === "PENDING" && job.type === "SUPERVISOR_REVIEW").length, 1);
+  release(); await running; await store.finishJob(initial.id, "COMPLETED");
+  const restarted = await new StateStore(fx.config).initialize();
+  const next = await restarted.takeNextJob();
+  assert.deepEqual(next.reasons, [`approval:${later.id}`]);
+  const scheduler2 = new Scheduler(fx.config, { ...services, store: restarted });
+  await scheduler2.runSupervisor(next); await restarted.finishJob(next.id, "COMPLETED");
+  assert.equal(await restarted.takeNextJob(), null);
+  assert.equal(rounds, 2);
+});
+
 test("a successful Supervisor Cycle marks only its captured user messages processed", async (t) => {
   const fx = await fixture();
   const store = await new StateStore(fx.config).initialize();

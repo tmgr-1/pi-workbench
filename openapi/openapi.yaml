@@ -1259,6 +1259,10 @@ components:
         triggerRefs:
           type: array
           items: {type: string}
+        reviewNotificationRefs:
+          type: array
+          items: {type: string}
+          description: Host-recorded Review input receipts. A committed decision acknowledges only these captured notification identities; later information remains pending. Older Cycles may omit this field.
         coreGoalReadRevision: {type: [integer, 'null']}
         coreGoalReadSha256: {type: [string, 'null']}
         goalStateRevision: {type: integer, minimum: 0}

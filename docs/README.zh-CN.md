@@ -15,6 +15,7 @@
 | [安装与卸载](installation.zh-CN.md) | 环境要求、Pi 自动探测、配置、更新与卸载 |
 | [用户指南](user-guide.zh-CN.md) | 全部 CLI 命令、完整教程、运行概念和常见问题 |
 | [运维与恢复](operations.zh-CN.md) | 日志、安全停止、备份、删除与故障恢复 |
+| [Review 调度](review-scheduling.zh-CN.md) | 通知合并、复核期间的新信息及升级兼容 |
 | [安全模型](security.zh-CN.md) | 角色、权限、沙箱、网络与审批边界 |
 | [Web 与 Git 审批](network-policy.zh-CN.md) | 自动请求、敏感传输、下载与 Git 操作 |
 | [已知限制](known-limitations.zh-CN.md) | 未支持能力与剩余风险 |

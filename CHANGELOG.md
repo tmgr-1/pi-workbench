@@ -27,6 +27,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Fixed
 
+- Pending Reviews for the same Goal/Work Item coalesce approval and Handoff notifications, retain all input receipts, and skip acknowledged replays without extra model calls or Cycle charges. Notifications arriving after input capture remain queued; old reason-only queues are supported.
 - Pending requests deduplicate atomically across Work Items with canonical scope fingerprints. New Worker context includes pending IDs/scopes/reasons and latest user decisions; Handoffs may reuse same-Goal approvals without crossing Goal boundaries. One-shot grants are bound and consumed durably, including across concurrency and service restarts.
 - Recursive find/grep recheck traversed directories and read files, so an exact nonrecursive directory grant cannot silently authorize its children.
 - Idle or locked queues wait for the next scheduled poll, avoiding a busy loop that could monopolize the queue lock and cause Goal deletion to time out.

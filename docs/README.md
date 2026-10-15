@@ -15,6 +15,7 @@ English | [简体中文](README.zh-CN.md) · [Project home](../README.md)
 | [Installation and removal](installation.md) | Requirements, Pi discovery, configuration, updates, and uninstall |
 | [User guide](user-guide.md) | Every CLI command, a complete tutorial, runtime concepts, and FAQ |
 | [Operations and recovery](operations.md) | Logs, safe stopping, backups, cleanup, and recovery |
+| [Review scheduling](review-scheduling.md) | Notification batching, new information during a Review, and upgrade compatibility |
 | [Security model](security.md) | Roles, permissions, sandboxing, networking, and approval boundaries |
 | [Web and Git approvals](network-policy.md) | Automatic requests, sensitive transfers, downloads, and Git operations |
 | [Known limitations](known-limitations.md) | Unsupported features and remaining risks |
