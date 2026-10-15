@@ -11,6 +11,10 @@ const legacyDefaults = new Map();
 if (Number.isInteger(config.permissions?.approvals?.defaultTtlMinutes) && config.permissions.approvals.defaultTtlMinutes !== 0) legacyDefaults.set("permissions.approvals.defaultTtlMinutes", [String(config.permissions.approvals.defaultTtlMinutes), "0"]);
 if (config.permissions?.approvals?.deduplicateEquivalentRequests === false) legacyDefaults.set("permissions.approvals.deduplicateEquivalentRequests", ["false", "true"]);
 if (config.worker?.defaultBudget?.tokenLimit === 50000) legacyDefaults.set("worker.defaultBudget.tokenLimit", ["50000", "null"]);
+if (config.worker?.defaultBudget?.timeLimitSeconds === 1800) legacyDefaults.set("worker.defaultBudget.timeLimitSeconds", ["1800", "3600"]);
+if (config.worker?.defaultBudget?.maxTurns === 15) legacyDefaults.set("worker.defaultBudget.maxTurns", ["15", "30"]);
+if (config.worker?.defaultBudget?.maxToolCalls === 100) legacyDefaults.set("worker.defaultBudget.maxToolCalls", ["100", "150"]);
+if (config.supervisor?.maxAutoCyclesPerDay === 20) legacyDefaults.set("supervisor.maxAutoCyclesPerDay", ["20", "25"]);
 if (config.context?.hardInputBudgetTokens === 170000) legacyDefaults.set("context.hardInputBudgetTokens", ["170000", "1000000"]);
 if (config.context?.reserveOutputTokens === 16000) legacyDefaults.set("context.reserveOutputTokens", ["16000", "128000"]);
 // Old releases required compaction to be off. Migrate the old combination,

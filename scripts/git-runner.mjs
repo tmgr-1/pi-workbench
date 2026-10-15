@@ -74,19 +74,33 @@ try {
     await git(["--git-dir", stage, "push", "--no-verify", remote, `${spec.commit}:refs/heads/${spec.branch}`]);
     await finishTransfers();
   } else {
-    await git(["--git-dir", stage, "fetch", "--no-tags", "--no-recurse-submodules", remote, `refs/heads/${spec.branch}:refs/heads/${spec.branch}`]);
+    // Resolve only the exact allowed names. Never silently choose a branch
+    // when a tag has the same name (or fall back to a different revision).
+    const advertised = await git(["ls-remote", "--refs", remote, ...spec.reference.candidates]);
+    const refs = advertised.split("\n").filter(Boolean).map(line => line.split("\t")).filter(([sha, ref]) => /^[a-f0-9]{40}$/.test(sha) && spec.reference.candidates.includes(ref));
+    if (refs.length !== 1) throw new Error(refs.length ? "Ambiguous branch/tag name; specify refs/heads/<name> or refs/tags/<name> and obtain its exact Approval" : "The requested branch/tag does not exist");
+    const selected = refs[0][1];
+    const isTag = selected.startsWith("refs/tags/");
+    await git(["--git-dir", stage, "fetch", "--no-tags", "--no-recurse-submodules", remote, `${selected}:refs/pi-work/selected`]);
+    const commit = await git(["--git-dir", stage, "rev-parse", "--verify", "refs/pi-work/selected^{commit}"]);
+    if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("The requested reference does not resolve to a SHA-1 commit");
+    if (spec.commit && commit !== spec.commit) throw new Error(`Approved commit mismatch: expected ${spec.commit}, received ${commit}; workspace not changed`);
     await finishTransfers(); // revoke the Unix relay before consulting workspace Git config
     if (spec.operation === "clone") {
+      // Preserve annotated/lightweight tags; cloning a tag intentionally uses
+      // detached HEAD. Branch clones retain their ordinary tracking setup.
+      const object = await git(["--git-dir", stage, "rev-parse", "refs/pi-work/selected"]);
+      await git(["--git-dir", stage, "update-ref", selected, object]);
       await mkdir(dirname(spec.directory), { recursive: true });
-      await git(["clone", "--template=", "--no-local", "--single-branch", "--no-tags", "--branch", spec.branch, stage, spec.directory]);
+      await git(["clone", "--template=", "--no-local", "--single-branch", "--no-tags", "--branch", spec.reference.name, stage, spec.directory]);
       await git(["remote", "set-url", "origin", spec.repository], spec.directory);
     } else {
       if (spec.operation === "pull") {
-        if (await git(["symbolic-ref", "--short", "HEAD"], spec.directory) !== spec.branch) throw new Error("Pull requires the selected branch to be checked out");
+        if (isTag || await git(["symbolic-ref", "HEAD"], spec.directory) !== selected) throw new Error("Pull requires the selected branch to be checked out");
         if (await git(["status", "--porcelain", "--untracked-files=normal"], spec.directory)) throw new Error("Pull requires a clean worktree; no local changes were overwritten");
       }
       // Fetch updates only FETCH_HEAD, not unrelated remotes or branches.
-      await git(["fetch", "--no-tags", "--no-recurse-submodules", stage, `refs/heads/${spec.branch}`], spec.directory);
+      await git(["fetch", "--no-tags", "--no-recurse-submodules", stage, commit], spec.directory);
       if (spec.operation === "pull") await git(["merge", "--ff-only", "FETCH_HEAD"], spec.directory);
     }
   }

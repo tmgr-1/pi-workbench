@@ -32,6 +32,13 @@ test("Worker token limit is optional while the context budget defaults to one mi
   assert.throws(() => validateConfig(limited), { code: "VALIDATION_FAILED" });
 });
 
+test("default runtime budgets allow 30 Worker turns, 150 calls, one hour and 25 daily Goal cycles", async () => {
+  const config = await loadConfig();
+  assert.deepEqual(config.worker.defaultBudget, { tokenLimit: null, timeLimitSeconds: 3600, maxTurns: 30, maxToolCalls: 150 });
+  assert.equal(config.supervisor.maxAutoCyclesPerDay, 25);
+  assert.equal(config.supervisor.maxAutoCyclesPerGoal, 50, "the lifetime limit is unchanged");
+});
+
 test("Pi automatic compaction defaults on and accepts an explicit opt-out", async () => {
   const config = await loadConfig();
   assert.equal(config.pi.autoCompaction, true);

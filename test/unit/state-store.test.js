@@ -5,6 +5,7 @@ import { mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { StateStore } from "../../src/store/state-store.js";
+import { loadConfig } from "../../src/core/config.js";
 import { sha256 } from "../../src/core/fs.js";
 import { fixture, CORE_GOAL, brief, handoff } from "../helpers.js";
 
@@ -155,6 +156,34 @@ test("Work Item tool budget is an atomic hard counter", async (t) => {
   await store.updateWorkItem(decision.workItemId, (item) => { item.state = "RUNNING"; item.runId = runId; });
   assert.deepEqual(await store.consumeToolBudget(decision.workItemId, runId, "read"), { used: 1, limit: 1 });
   await assert.rejects(store.consumeToolBudget(decision.workItemId, runId, "bash"), { code: "BUDGET_EXHAUSTED" });
+});
+
+test("an existing Goal uses updated budgets for future Workers without rewriting past Work Items or counters", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const defaults = await loadConfig();
+  fx.config.worker.defaultBudget = { tokenLimit: null, timeLimitSeconds: 1800, maxTurns: 15, maxToolCalls: 100 };
+  fx.config.supervisor.maxAutoCyclesPerDay = 20;
+  const { store, goal } = await activeGoal(fx);
+  const plan = await store.createCycle(goal.id, "PLAN", []);
+  await store.markCoreGoalRead(goal.id, plan.id);
+  const direction = await store.stageDirection(goal.id, plan.id, { intent: "existing project" });
+  const first = await store.commitSupervisorDecision(goal.id, plan.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  const originalBudget = (await store.readWorkItem(first.workItemId)).budget;
+  await store.updateWorkItem(first.workItemId, item => { item.state = "RUNNING"; });
+  await store.publishHandoff(first.workItemId, handoff());
+  const stopped = await store.controlGoal(goal.id, "pause", "upgrade budgets");
+  fx.config.worker.defaultBudget = defaults.worker.defaultBudget;
+  fx.config.supervisor.maxAutoCyclesPerDay = defaults.supervisor.maxAutoCyclesPerDay;
+  const restarted = await new StateStore(fx.config).initialize();
+  assert.equal((await restarted.readGoal(goal.id)).state, "PAUSED");
+  await restarted.controlGoal(goal.id, "resume", "budget update");
+  const review = await restarted.createCycle(goal.id, "REVIEW", [first.workItemId]);
+  await restarted.markCoreGoalRead(goal.id, review.id);
+  const next = await restarted.commitSupervisorDecision(goal.id, review.id, { decision: "CREATE_WORK_ITEM", directionUpdate: null, goalStateMarkdown: null, workItemProposal: brief(direction.id), humanRequest: null });
+  assert.deepEqual((await restarted.readWorkItem(next.workItemId)).budget, defaults.worker.defaultBudget);
+  assert.deepEqual((await restarted.readWorkItem(first.workItemId)).budget, originalBudget);
+  assert.equal((await restarted.readGoal(goal.id)).workspacePath, stopped.workspacePath);
+  assert.equal((await restarted.readGoal(goal.id, { internal: true })).autoCycleCount, 2, "existing cycle count is not reset");
 });
 
 test("Work Item inherits no token cap by default and can opt into a finite cap", async (t) => {

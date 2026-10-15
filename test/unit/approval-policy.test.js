@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { randomUUID } from "node:crypto";
 import { StateStore } from "../../src/store/state-store.js";
@@ -195,6 +195,45 @@ test("Always in this Goal repeats exact scope in future Workers but cannot cross
   assert.equal(await authorizeGrant(fx.store, ctx.permission.grants[0], { ...ctx, goalId: "goal_0000000000000OTHER" }), false);
   assert.equal((await fx.tools.permissions.decidePath({ ...ctx.permission, readableRoots: [] }, "/proc/self/status", "read", ctx)).decision, "DENY");
   assert.equal((await fx.store.readApproval(approval.id)).consumedAt, null);
+});
+
+test("pre-upgrade pinned Git approvals survive restart and are usable despite a broader pending request", async t => {
+  const fx = await setup(t);
+  const requestedScope = { operation: "clone", repository: "https://example.org/repo.git", directory: join(fx.workspace, "upstream", "repo"), branch: "v1.2.3", commit: "a".repeat(40) };
+  const approval = await fx.request(fx.first, { type: "git.transfer", requestedScope });
+  await fx.store.decideApproval(approval.id, { decision: "approve", grantMode: "goal" }, 1);
+  const pending = await fx.request(fx.first, { type: "git.transfer", requestedScope: { ...requestedScope, commit: null } });
+  await fx.context(fx.first);
+  await fx.store.publishHandoff(fx.first.id, handoff({ outcome: "BLOCKED_PERMISSION", pendingApprovalIds: [pending.id] }));
+  const review = await fx.store.createCycle(fx.goal.id, "REVIEW", [fx.first.id]);
+  await fx.store.markCoreGoalRead(fx.goal.id, review.id);
+  await fx.store.commitSupervisorDecision(fx.goal.id, review.id, { decision: "ASK_HUMAN", humanRequest: "Approve the unpinned request because the old tool cannot accept commit", directionUpdate: null, goalStateMarkdown: "# Goal State\n\nOld tool cannot accept commit.\n", workItemProposal: null });
+  const stopped = await fx.store.readGoal(fx.goal.id, { internal: true });
+  const oldPath = join(fx.store.goalDir(fx.goal.id), "approvals", `${approval.id}.json`);
+  const oldBytes = await readFile(oldPath, "utf8");
+  const store = await new StateStore(fx.config).initialize();
+  assert.equal((await store.readGoal(fx.goal.id)).state, "WAITING_HUMAN", "upgrade does not resume the Goal on its own");
+  await assert.rejects(store.controlGoal(fx.goal.id, "resume", "test"), { code: "HUMAN_ANSWER_REQUIRED" });
+  await store.createMessage(fx.goal.id, { type: "GOAL_FEEDBACK", content: "Reuse the existing approved commit pin; the tool now supports it.", replyToCycleId: review.id });
+  assert.equal((await store.controlGoal(fx.goal.id, "resume", "upgraded Git tools")).state, "ACTIVE");
+  const next = await fx.nextWorker();
+  const context = await fx.context(next);
+  const tools = new ToolService(fx.config, store, {});
+  assert.equal(await tools.git.downloadCommit(requestedScope, {}, context), requestedScope.commit);
+  assert.equal(await tools.network.hasGrant(context, "git.transfer", requestedScope), true);
+  assert.equal(await tools.network.hasGrant(context, "git.transfer", { ...requestedScope, commit: null }), false);
+  assert.equal((await store.readApproval(pending.id)).status, "PENDING", "compatibility does not invent a decision for the broader pending request");
+  assert.equal(await readFile(oldPath, "utf8"), oldBytes);
+  assert.deepEqual((await store.readPermissionSnapshot(fx.goal.id, fx.first.permissionSnapshotId)).grants, [], "an old Worker never receives new grants");
+  const manager = new ContextManager(fx.config, store);
+  assert.match(await manager.systemPrompt(context), /Earlier summaries saying Git tools cannot accept commit are obsolete/);
+  assert.match(await manager.systemPrompt({ role: "SUPERVISOR" }), /Preserve an existing approved pin/);
+  assert.ok((await store.readGoalState(fx.goal.id)).markdown.includes("Old tool cannot accept commit"), "historical Goal State is preserved, not silently rewritten");
+  const continued = await store.readGoal(fx.goal.id, { internal: true });
+  assert.equal(continued.coreGoal.sha256, stopped.coreGoal.sha256);
+  assert.equal(continued.workspace, stopped.workspace);
+  assert.equal((await store.readHandoff(fx.first.id)).outcome, "BLOCKED_PERMISSION");
+  assert.equal((await store.listApprovals({ goalId: fx.goal.id })).length, 2, "no new approval was needed to use the old pin");
 });
 
 test("directory approval never widens to child files or traversal unless recursive is explicit", async t => {

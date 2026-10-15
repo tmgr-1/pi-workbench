@@ -921,6 +921,8 @@ Only the user may save/activate Core Goal revisions. Each Supervisor Cycle may s
 
 A Work Item Brief freezes the boundary for one Worker Run: role, scope, exclusions, exit criteria, Context Refs, capabilities, budgets, and Managed Process authorization. Each Work Item has an independent Pi Session. Workers cannot read the Core Goal body or create the next Work Item.
 
+Default Worker budgets are 30 model turns, 150 tool calls, and 3,600 seconds (60 minutes), with `tokenLimit: null`. Each Goal allows 25 automatic Supervisor Cycles per UTC day and 50 over its lifetime. A Cycle is a planning/review round, not a Worker model turn. Reinstallation migrates the recognized old defaults (15 turns, 100 calls, 1,800 seconds, 20 daily Cycles); other configured values remain unchanged. Restart the Controller after configuration changes. Existing Goals use the updated defaults for future Work Items; completed Work Items retain their historical budgets, and Goal counters are not reset. A Brief can request a smaller per-Worker budget, but cannot raise the configured ceiling.
+
 Both Supervisor and Worker enable Pi automatic context compaction by default. As execution history grows within the same Session, Pi can summarize old messages and continue. Before each model call, the context hook still injects the current task, Goal State, and permissions. New Work Items still get new Worker Sessions. Pi controls its compaction threshold using model windows/settings. `context.reserveOutputTokens` affects pi-work's input projection only; it is not the model's maximum-output parameter.
 
 Compaction makes model calls and may omit details in summaries. Verify evidence against original Sessions, Handoffs, and Context Refs.
@@ -941,6 +943,8 @@ These are Worker tools, not `pi-work` CLI subcommands. Browser use also requires
 - `browser_click`, `browser_input`;
 - `web_download`: save to an exact new file path after approval;
 - `git_clone`, `git_fetch`, `git_pull`, `git_push`: controlled HTTP(S) Git operations with separate approval.
+
+Git clone/fetch support branches and tags, including an optional full SHA-1 `commit` pin verified before workspace changes. Omitting `commit` can reuse a unique eligible existing pin from the Worker's snapshot; explicit `null` selects an unpinned scope. Existing pinned approvals and Goals remain usable after upgrade. For a Goal stopped by the old mismatch, answer its current question to reuse the approved pin, then resume; a broader old pending request need not be approved. See the [Git rules and upgrade notes](network-policy.md#git-has-a-separate-policy).
 
 Public reads, ordinary search, and non-sensitive read-only POST are allowed by default. Sensitive transfers, external changes such as payment/publishing/deletion, private-network hops including redirects, and downloads need their respective approvals. General Agent tools cannot access management ports. Git downloads and push are approved separately; local Git uses offline Shell. Approvals apply only to future Runs, not automatic replay of current calls.
 

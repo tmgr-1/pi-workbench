@@ -76,6 +76,23 @@ test("reinstallation preserves explicit non-default token and context limits", a
   assert.equal(await readFile(configPath, "utf8"), original);
 });
 
+test("reinstallation upgrades recognized runtime defaults without resetting Goal lifetime limits or custom budgets", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const configPath = join(fx.root, "runtime-budgets.yaml");
+  const original = "supervisor:\n  maxAutoCyclesPerGoal: 50\n  maxAutoCyclesPerDay: 20 # old daily default\nworker:\n  defaultBudget:\n    tokenLimit: null\n    timeLimitSeconds: 1800\n    maxTurns: 15\n    maxToolCalls: 100\n";
+  await writeFile(configPath, original, { mode: 0o600 });
+  await execFileAsync(process.execPath, [migration, configPath], { env: environment });
+  const expected = original.replace("maxAutoCyclesPerDay: 20", "maxAutoCyclesPerDay: 25").replace("timeLimitSeconds: 1800", "timeLimitSeconds: 3600").replace("maxTurns: 15", "maxTurns: 30").replace("maxToolCalls: 100", "maxToolCalls: 150");
+  assert.equal(await readFile(configPath, "utf8"), expected);
+  assert.equal((await stat(configPath)).mode & 0o777, 0o600);
+  await execFileAsync(process.execPath, [migration, configPath], { env: environment });
+  assert.equal(await readFile(configPath, "utf8"), expected, "migration is idempotent");
+  const custom = "supervisor:\n  maxAutoCyclesPerGoal: 75\n  maxAutoCyclesPerDay: 12\nworker:\n  defaultBudget:\n    tokenLimit: null\n    timeLimitSeconds: 7200\n    maxTurns: 45\n    maxToolCalls: 200\n";
+  await writeFile(configPath, custom);
+  await execFileAsync(process.execPath, [migration, configPath], { env: environment });
+  assert.equal(await readFile(configPath, "utf8"), custom);
+});
+
 test("reinstallation preserves an explicit compaction opt-out with the new defaults", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const configPath = join(fx.root, "disabled.yaml");

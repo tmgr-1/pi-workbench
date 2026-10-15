@@ -16,6 +16,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Changed
 
+- Default Worker budgets are now 30 model turns, 150 tool calls and 60 minutes; each Goal allows 25 automatic Supervisor Cycles per UTC day. The lifetime ceiling remains 50 Cycles and the Worker token limit remains null. Reinstallation migrates recognized previous defaults without rewriting historical Work Items.
 - Goal Design permits only one outstanding AI round: Web submission stays disabled and the backend rejects more messages until the round ends. A scoped interrupt button stops thinking/editing and pending design jobs, preserves drafts and conversation, and rejects late output without retrying automatically.
 - Human approval waiting is unlimited (`defaultTtlMinutes: 0`), including old pending requests after startup migration. New approvals offer This time (one protected attempt by the next new Worker), Always in this Goal (exact scope only), Reject, and Reject because (planning guidance for both Agent roles). Web, CLI, API, and help describe the same semantics; no period/duration grant.
 - Historical expired approval cards remain collapsed by default, with expandable details. List refreshes and language changes preserve opened cards. Existing finite approved grants retain their original limits.
@@ -28,6 +29,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 ### Fixed
 
 - Pending Reviews for the same Goal/Work Item coalesce approval and Handoff notifications, retain all input receipts, and skip acknowledged replays without extra model calls or Cycle charges. Notifications arriving after input capture remain queued; old reason-only queues are supported.
+- Git downloads accept commit pins consistently with approval scopes, support branch/tag references, and verify the peeled commit before workspace integration. Existing eligible pinned grants remain usable without reapproval; ambiguous names or moved pins fail closed. Agent instructions correct stale pre-upgrade capability summaries.
 - Pending requests deduplicate atomically across Work Items with canonical scope fingerprints. New Worker context includes pending IDs/scopes/reasons and latest user decisions; Handoffs may reuse same-Goal approvals without crossing Goal boundaries. One-shot grants are bound and consumed durably, including across concurrency and service restarts.
 - Recursive find/grep recheck traversed directories and read files, so an exact nonrecursive directory grant cannot silently authorize its children.
 - Idle or locked queues wait for the next scheduled poll, avoiding a busy loop that could monopolize the queue lock and cause Goal deletion to time out.

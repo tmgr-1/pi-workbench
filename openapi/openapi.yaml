@@ -1498,7 +1498,10 @@ components:
         runId: {type: string}
         type: {type: string, enum: [filesystem.read, filesystem.write, network, network.access, web.send, web.download, git.transfer, git.push, credential, process.start]}
         reason: {type: string}
-        requestedScope: {type: object, additionalProperties: true}
+        requestedScope:
+          type: object
+          additionalProperties: true
+          description: 'Git scopes bind repository, operation, absolute directory, branch selector and commit. git.transfer accepts commit null or a full lowercase SHA-1 pin; clone/fetch selectors may name a branch or tag. git.push always pins a commit. Pins are not interchangeable with unpinned scopes.'
         status: {$ref: '#/components/schemas/ApprovalState'}
         decisionComment: {type: [string, 'null']}
         rejectionReason: {type: [string, 'null'], maxLength: 2000, description: User guidance delivered to Supervisor and future Workers; not a permission grant.}

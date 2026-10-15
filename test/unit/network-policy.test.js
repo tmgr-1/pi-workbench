@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { NetworkPolicy, privateAddress, sensitiveData, changesExternalState, scopeHash } from "../../src/permissions/network-policy.js";
 import { validateApprovalRequest } from "../../src/domain/validation.js";
-import { gitRepository, gitBranch, gitRequestPath } from "../../src/tools/git-service.js";
+import { GitService, gitRepository, gitBranch, gitRequestPath } from "../../src/tools/git-service.js";
+import { gitReference, gitCommit } from "../../src/permissions/git-policy.js";
 import { BrowserAdapter } from "../../src/browser/browser-adapter.js";
 
 function setup(options = {}) {
@@ -84,10 +85,49 @@ test("Git policy accepts only exact HTTP(S) repos, plain branches and the chosen
   for (const url of ["ssh://example/repo", "git@example:repo", "file:///tmp/repo", "https://user:secret@example/repo", "https://example/repo?token=x"]) assert.throws(() => gitRepository(url));
   for (const branch of ["--all", "a..b", "HEAD~2", "main:other", "refs/*", "a.lock", "a//b", "/main"]) assert.throws(() => gitBranch(branch));
   assert.equal(gitBranch("feature/safe-name"), "feature/safe-name");
+  assert.deepEqual(gitReference("v1.2.3", "clone"), { name: "v1.2.3", candidates: ["refs/heads/v1.2.3", "refs/tags/v1.2.3"] });
+  assert.deepEqual(gitReference("refs/tags/v1", "fetch"), { name: "v1", candidates: ["refs/tags/v1"] });
+  assert.deepEqual(gitReference("refs/heads/main", "pull"), { name: "main", candidates: ["refs/heads/main"] });
+  for (const ref of ["refs/tags/", "refs/notes/x", "refs/tags/--x", "v1:main", "HEAD^", "a/.hidden"]) assert.throws(() => gitReference(ref, "clone"));
+  assert.throws(() => gitReference("refs/tags/v1", "pull"));
+  assert.equal(gitCommit("a".repeat(40)), "a".repeat(40));
+  assert.equal(gitCommit(null), null);
+  for (const pin of ["HEAD", "abc123", "A".repeat(40), "a".repeat(64), 123, undefined]) assert.throws(() => gitCommit(pin));
   assert.equal(gitRequestPath("/repo/info/refs?service=git-upload-pack", "GET", "clone"), "/info/refs?service=git-upload-pack");
   assert.throws(() => gitRequestPath("/repo/git-receive-pack", "POST", "fetch"));
   assert.throws(() => gitRequestPath("/api/v1/control", "POST", "push"));
   assert.throws(() => gitRequestPath("/repo/../api", "GET", "clone"));
+});
+
+test("Git downloads reuse only a unique eligible pinned grant without consuming it or widening its scope", async () => {
+  const fx = setup();
+  fx.context.role = "WORKER";
+  const service = new GitService({ network: fx.policy });
+  const scope = { repository: "https://example.org/repo.git", operation: "clone", directory: "/workspace/vendor/repo", branch: "v1" };
+  const grant = { approvalId: "old-approval", goalId: fx.context.goalId, type: "git.transfer", grantMode: "goal", requestedScope: { ...scope, commit: "a".repeat(40) } };
+  fx.context.permission.grants = [grant];
+  const original = structuredClone(grant);
+  assert.equal(await service.downloadCommit(scope, {}, fx.context), grant.requestedScope.commit);
+  assert.deepEqual(grant, original);
+  assert.equal(await fx.policy.hasGrant(fx.context, "git.transfer", { ...scope, commit: null }), false);
+  assert.equal(await service.downloadCommit(scope, { commit: null }, fx.context), null, "explicit null never silently inherits a pin");
+  assert.equal(await service.downloadCommit(scope, { commit: "b".repeat(40) }, fx.context), "b".repeat(40));
+  for (const changed of [{ repository: "https://example.org/other.git" }, { operation: "fetch" }, { directory: "/workspace/elsewhere" }, { branch: "v2" }]) assert.equal(await service.downloadCommit({ ...scope, ...changed }, {}, fx.context), null);
+  assert.equal(await service.downloadCommit(scope, {}, { ...fx.context, goalId: "other" }), null);
+  assert.equal(await service.downloadCommit(scope, {}, { ...fx.context, role: "SUPERVISOR" }), null);
+  fx.context.permission.grants = [{ ...grant, expiresAt: "2000-01-01T00:00:00Z" }];
+  assert.equal(await service.downloadCommit(scope, {}, fx.context), null);
+  fx.context.permission.grants = [grant, { ...grant, requestedScope: { ...scope, commit: "b".repeat(40) } }];
+  await assert.rejects(service.downloadCommit(scope, {}, fx.context), /specify commit explicitly/);
+  fx.context.permission.grants = [{ ...grant, grantMode: "once", boundWorkItemId: fx.context.workItemId, consumedAt: null }];
+  let probes = 0;
+  fx.store.approvalGrantAvailable = async () => { probes += 1; return true; };
+  fx.store.consumeApprovalGrant = async () => { assert.fail("selection must not consume a one-shot"); };
+  assert.equal(await service.downloadCommit(scope, {}, fx.context), grant.requestedScope.commit);
+  assert.equal(probes, 1);
+  fx.store.approvalGrantAvailable = async () => false;
+  assert.equal(await service.downloadCommit(scope, {}, fx.context), null, "a concurrently consumed one-shot is unavailable");
+  assert.equal(fx.approvals.length, 0, "selection itself never asks for new permissions");
 });
 
 test("browser ordinary query input is automatic, password input still needs Approval", async () => {

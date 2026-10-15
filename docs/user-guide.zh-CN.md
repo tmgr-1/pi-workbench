@@ -921,6 +921,8 @@ Core Goal revision 只能由用户保存和激活。Supervisor 每次最多暂�
 
 Work Item Brief 是一次 Worker Run 的冻结边界，包含角色、scope、exclusions、退出条件、Context Ref、capability、预算和 Managed Process 许可。每个 Work Item 有独立 Pi Session；Worker 看不到 Core Goal 正文，也不能创建下一 Work Item。
 
+Worker 默认预算为 30 个模型轮次、150 次工具调用、3,600 秒（60 分钟），`tokenLimit: null`。每个 Goal 每个 UTC 日最多执行 25 个自动 Supervisor Cycle，累计上限仍为 50 个。Cycle 指 Supervisor 的规划/复核轮次，不是 Worker 的模型轮次。重装会迁移已知旧默认值（15 轮、100 次调用、1,800 秒、每天 20 个 Cycle），其他自定义值保留。修改配置后须重启 Controller；已有 Goal 的后续 Work Item 使用新默认值，已完成的 Work Item 保留当时预算，Goal 已用次数不清零。Brief 可以申请更小的单次 Worker 预算，不能超过配置上限。
+
 Supervisor 和 Worker 默认都启用 Pi 自动上下文压缩。同一个 Session 内的执行历史变长时，Pi 可将旧消息总结后继续运行；context hook 仍会在每次模型调用前注入当前任务、Goal State 和权限。新 Work Item 依旧使用新 Worker Session。Pi 的压缩阈值由其模型窗口及 Pi 设置控制，`context.reserveOutputTokens` 只用于 pi-work 自身的输入投影，不是模型最大输出参数。自动压缩会产生模型调用，摘要可能省略细节；核对证据时仍应使用原始 Session、Handoff 和 Context Ref。
 
 Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证与反证，并记录失败尝试、阻塞、Approval、Context/Artifact、外部副作用和待清理资源。
@@ -939,6 +941,8 @@ Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证�
 - `browser_click`、`browser_input`；
 - `web_download`：审批后保存到明确的新文件路径；
 - `git_clone`、`git_fetch`、`git_pull`、`git_push`：独立审批的受控 HTTP(S) Git 操作。
+
+Git clone/fetch 支持分支及 tag，可用完整 SHA-1 `commit` 固定提交，在改动项目目录前校验。省略 `commit` 时可复用 Worker 权限快照中唯一有效的已有固定 SHA；显式 `null` 选择不固定提交的范围。升级后已有目标及固定 SHA 审批仍可使用。被旧问题停住的目标，在当前人工问题下回答复用原批准后恢复即可，无须批准旧版错误产生的更宽待审批。详见 [Git 策略及升级说明](network-policy.zh-CN.md#git-是独立策略)。
 
 公开读取、普通搜索及不含敏感信息的只读 POST 默认放行。敏感传输、付款/发布/删除等外部更改、内网（包括中间重定向）和文件下载需要相应审批；管理端口禁止一般 Agent 工具访问。Git 下载与 push 分开审批；本地 Git 仍走离线 Shell。审批只用于未来 Run，不会自动补执行当前调用。
 

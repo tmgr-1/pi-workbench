@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { isIP } from "node:net";
 import { PiWorkError, invariant } from "../core/errors.js";
+import { gitBranch, gitReference, gitCommit } from "../permissions/git-policy.js";
 import {
   DIRECTION_RESULTS,
   HANDOFF_OUTCOMES,
@@ -225,8 +226,10 @@ export function validateApprovalRequest(input) {
       invariant(["http:", "https:"].includes(repository.protocol) && !repository.username && !repository.password && !repository.search && !repository.hash, "VALIDATION_FAILED", "Git Approval requires a credential-free HTTP(S) repository URL");
       enumeration(requestedScope.operation, type === "git.push" ? ["push"] : ["clone", "fetch", "pull"], "operation");
       invariant(isAbsolute(string(requestedScope.directory, "directory")), "VALIDATION_FAILED", "Git Approval directory must be absolute");
-      string(requestedScope.branch, "branch", { max: 250 });
-      invariant(requestedScope.commit === null && type === "git.transfer" || typeof requestedScope.commit === "string" && /^[a-f0-9]{40}$/.test(requestedScope.commit), "VALIDATION_FAILED", "Git push Approval must bind a commit");
+      if (type === "git.push") gitBranch(requestedScope.branch);
+      else gitReference(requestedScope.branch, requestedScope.operation);
+      gitCommit(requestedScope.commit);
+      invariant(type !== "git.push" || requestedScope.commit !== null, "VALIDATION_FAILED", "Git push Approval must bind a commit");
     } else {
       let origin;
       try { origin = new URL(string(requestedScope.origin, "origin")); } catch { throw new PiWorkError("VALIDATION_FAILED", "Network Approval requires a valid origin URL"); }

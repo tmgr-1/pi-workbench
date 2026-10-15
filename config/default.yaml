@@ -40,7 +40,7 @@ supervisor:
   autoPlan: true
   maxWorkItemsPerDecision: 1
   maxAutoCyclesPerGoal: 50
-  maxAutoCyclesPerDay: 20
+  maxAutoCyclesPerDay: 25
   requireUserConfirmationForSatisfied: true
   requireCoreGoalReadEveryCycle: true
 
@@ -51,9 +51,9 @@ worker:
   defaultRole: RESEARCHER
   defaultBudget:
     tokenLimit: null
-    timeLimitSeconds: 1800
-    maxTurns: 15
-    maxToolCalls: 100
+    timeLimitSeconds: 3600
+    maxTurns: 30
+    maxToolCalls: 150
   requireHandoff: true
   checkpointAfterToolCalls: 10
 

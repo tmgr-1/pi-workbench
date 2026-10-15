@@ -90,7 +90,7 @@ test("real HTTP transport: POST, redirect hops, exact downloads and browser quer
   await assert.rejects(h.browser.navigate(`${base}/file.bin`, h.context), /web_download/);
 });
 
-test("real offline Git runner: scoped clone/fetch/pull and commit-bound push", { timeout: 90000 }, async t => {
+test("real offline Git runner: scoped branches/tags, legacy pinned downloads and commit-bound push", { timeout: 120000 }, async t => {
   const fx = await fixture();
   const h = harness(fx);
   const repositories = join(fx.root, "remotes");
@@ -102,6 +102,11 @@ test("real offline Git runner: scoped clone/fetch/pull and commit-bound push", {
   await writeFile(join(seed, "hello.txt"), "first\n");
   await git(["add", "hello.txt"]);
   await git(["commit", "-m", "first"]);
+  const first = await git(["rev-parse", "HEAD"]);
+  await git(["tag", "v1.2.3"]);
+  await git(["tag", "-a", "release", "-m", "annotated release"]);
+  await git(["branch", "ambiguous"]);
+  await git(["tag", "ambiguous"]);
   const remote = join(repositories, "repo.git");
   await git(["clone", "--bare", seed, remote]);
   await git(["--git-dir", remote, "config", "http.receivepack", "true"]);
@@ -135,9 +140,52 @@ test("real offline Git runner: scoped clone/fetch/pull and commit-bound push", {
   await h.tools.git.execute("clone", input, h.context);
   assert.equal(await readFile(join(directory, "hello.txt"), "utf8"), "first\n");
   assert.equal(await git(["remote", "get-url", "origin"], directory), repository);
+  // The old approval shape is unchanged. A future Worker already holding the
+  // old pin can omit the newly supported parameter without a duplicate request.
+  const legacyScope = { operation: "clone", repository, directory: join(fx.workspace, "pinned-clone"), branch: "v1.2.3", commit: first };
+  const legacyGrant = { approvalId: "legacy-pinned-approval", goalId: h.context.goalId, type: "git.transfer", requestedScope: legacyScope, grantMode: "goal", expiresAt: null, consumedAt: null };
+  h.context.permission = { ...h.context.permission, grants: [...h.context.permission.grants, legacyGrant] };
+  const beforePinned = h.approvals.length;
+  const pinnedInput = { repository, directory: "pinned-clone", branch: "v1.2.3" };
+  assert.equal((await h.tools.git.execute("clone", pinnedInput, h.context)).commit, first);
+  assert.equal(h.approvals.length, beforePinned);
+  assert.equal(await git(["rev-parse", "HEAD"], legacyScope.directory), first);
+  await assert.rejects(git(["symbolic-ref", "HEAD"], legacyScope.directory), /not a symbolic ref/);
+  assert.equal(await git(["remote", "get-url", "origin"], legacyScope.directory), repository);
+  const annotatedInput = { repository, directory: "annotated", branch: "refs/tags/release", commit: first };
+  await assert.rejects(h.tools.git.execute("clone", annotatedInput, h.context), { code: "APPROVAL_REQUIRED" });
+  assert.equal(h.approvals.at(-1).requestedScope.commit, first); h.approve();
+  await h.tools.git.execute("clone", annotatedInput, h.context);
+  assert.equal(await git(["rev-parse", "HEAD"], join(fx.workspace, "annotated")), first);
+  assert.equal(await git(["cat-file", "-t", "refs/tags/release"], join(fx.workspace, "annotated")), "tag");
+  const ambiguousInput = { repository, directory: "ambiguous", branch: "ambiguous", commit: first };
+  await assert.rejects(h.tools.git.execute("clone", ambiguousInput, h.context), { code: "APPROVAL_REQUIRED" }); h.approve();
+  await assert.rejects(h.tools.git.execute("clone", ambiguousInput, h.context), /Ambiguous branch\/tag/);
+  await assert.rejects(access(join(fx.workspace, "ambiguous")));
+  await assert.rejects(h.tools.git.execute("clone", { ...ambiguousInput, branch: "refs/heads/ambiguous" }, h.context), { code: "APPROVAL_REQUIRED" }); h.approve();
+  await h.tools.git.execute("clone", { ...ambiguousInput, branch: "refs/heads/ambiguous" }, h.context);
+  assert.equal(await git(["symbolic-ref", "HEAD"], join(fx.workspace, "ambiguous")), "refs/heads/ambiguous");
+  const pinnedFetch = { ...pinnedInput, commit: first };
+  await assert.rejects(h.tools.git.execute("fetch", pinnedFetch, h.context), { code: "APPROVAL_REQUIRED" }); h.approve();
+  await h.tools.git.execute("fetch", pinnedFetch, h.context);
+  const originalFetchHead = await readFile(join(legacyScope.directory, ".git", "FETCH_HEAD"), "utf8");
   await writeFile(join(seed, "hello.txt"), "second\n");
   await git(["commit", "-am", "second"]);
   await git(["push", remote, "main"]);
+  const second = await git(["rev-parse", "HEAD"]);
+  await git(["--git-dir", remote, "update-ref", "refs/tags/v1.2.3", second]);
+  const beforeMismatch = h.approvals.length;
+  await assert.rejects(h.tools.git.execute("fetch", pinnedFetch, h.context), /Approved commit mismatch/);
+  assert.equal(h.approvals.length, beforeMismatch, "a moved tag must not trigger a broader or duplicate approval");
+  assert.equal(await readFile(join(legacyScope.directory, ".git", "FETCH_HEAD"), "utf8"), originalFetchHead);
+  assert.equal(await git(["rev-parse", "HEAD"], legacyScope.directory), first);
+  assert.equal(await readFile(join(legacyScope.directory, "hello.txt"), "utf8"), "first\n");
+  const movedClone = { ...pinnedFetch, directory: "moved-tag" };
+  await assert.rejects(h.tools.git.execute("clone", movedClone, h.context), { code: "APPROVAL_REQUIRED" }); h.approve();
+  await assert.rejects(h.tools.git.execute("clone", movedClone, h.context), /Approved commit mismatch/);
+  await assert.rejects(access(join(fx.workspace, "moved-tag")), "a failed pin check must leave no clone destination");
+  await assert.rejects(h.tools.git.execute("clone", { ...pinnedInput, directory: "unpinned", commit: null }, h.context), { code: "APPROVAL_REQUIRED" });
+  assert.equal(h.approvals.at(-1).requestedScope.commit, null, "a pinned grant never authorizes a different unpinned scope");
   await assert.rejects(h.tools.git.execute("fetch", input, h.context), { code: "APPROVAL_REQUIRED" }); h.approve();
   await h.tools.git.execute("fetch", input, h.context);
   assert.equal(await readFile(join(directory, "hello.txt"), "utf8"), "first\n");

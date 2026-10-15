@@ -4,20 +4,12 @@ import { mkdtemp, lstat, open, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomicJson, ensureDir } from "../core/fs.js";
-import { PiWorkError, invariant } from "../core/errors.js";
+import { invariant } from "../core/errors.js";
 import { policyRequest } from "../network/http-client.js";
+import { approvalFingerprint } from "../permissions/approval-grants.js";
+import { gitRepository, gitBranch, gitReference, gitCommit } from "../permissions/git-policy.js";
 
-export function gitRepository(raw) {
-  let url;
-  try { url = new URL(raw); } catch { throw new PiWorkError("VALIDATION_FAILED", "Git requires an explicit HTTP(S) repository URL"); }
-  invariant(["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash, "PERMISSION_DENIED", "Git remote tools support credential-free HTTP(S) URLs only; SSH, git://, URL credentials and query tokens are not supported");
-  return url.href.replace(/\/+$/, "");
-}
-
-export function gitBranch(value) {
-  invariant(typeof value === "string" && value.length <= 250 && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) && !value.includes("..") && !value.includes("//") && !value.includes("@{") && !value.endsWith(".") && value.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock")), "VALIDATION_FAILED", "Specify one plain branch name, not an option, refspec, wildcard or revision expression");
-  return value;
-}
+export { gitRepository, gitBranch };
 
 export function gitRequestPath(raw, method, operation) {
   const url = new URL(raw, "http://relay.invalid");
@@ -31,6 +23,23 @@ export function gitRequestPath(raw, method, operation) {
 export class GitService {
   constructor(tools) { this.tools = tools; }
 
+  async downloadCommit(scope, input, context) {
+    if (input.commit !== undefined) return gitCommit(input.commit);
+    // Older tools omitted commit even when the user approved a pinned SHA.
+    // Reuse only an unambiguous, eligible pin in THIS frozen snapshot. Probing
+    // must never consume a one-shot or acquire a later live permission.
+    const fingerprint = approvalFingerprint("git.transfer", { ...scope, commit: null });
+    const candidates = new Set();
+    for (const grant of context.permission?.grants ?? []) {
+      const pin = grant.requestedScope?.commit;
+      if (grant.type !== "git.transfer" || typeof pin !== "string" || !/^[a-f0-9]{40}$/.test(pin)) continue;
+      if (approvalFingerprint("git.transfer", { ...grant.requestedScope, commit: null }) !== fingerprint) continue;
+      if (await this.tools.network.hasGrant({ ...context, approvalProbe: true }, "git.transfer", { ...scope, commit: pin })) candidates.add(pin);
+    }
+    invariant(candidates.size <= 1, "VALIDATION_FAILED", "Several approved commits match this Git operation; specify commit explicitly (or null to request an unpinned transfer)");
+    return [...candidates][0] ?? null;
+  }
+
   async execute(operation, input, context) {
     const { tools } = this;
     tools.ensureWorker(context);
@@ -38,6 +47,9 @@ export class GitService {
     invariant(typeof input.directory === "string" && input.directory.length > 0, "VALIDATION_FAILED", "Git requires an explicit workspace directory");
     const repository = gitRepository(input.repository);
     const branch = gitBranch(input.branch);
+    const reference = operation === "push" ? null : gitReference(branch, operation);
+    if (operation !== "push" && input.commit !== undefined) gitCommit(input.commit);
+    invariant(operation !== "push" || input.commit === undefined, "VALIDATION_FAILED", "Git push derives its approved commit from the selected local branch; do not supply commit");
     const path = await tools.pathRequest(context, input.directory, operation === "push" ? "read" : "write", `Git ${operation} at this directory`);
     // Unlike file tools, the Git sandbox mounts only this workspace. Do not
     // promise an outside-path grant that cannot safely be represented here.
@@ -61,13 +73,13 @@ export class GitService {
       });
       invariant(probe.exitCode === 0 && /^[a-f0-9]{40}\s*$/.test(probe.stdout), "VALIDATION_FAILED", "Cannot resolve this local branch to a SHA-1 commit");
       commit = probe.stdout.trim();
-    }
+    } else commit = await this.downloadCommit({ repository, operation, directory: path.canonical, branch }, input, context);
     const scope = { repository, operation, directory: path.canonical, branch, commit };
     await tools.network.target(repository, context);
     const type = operation === "push" ? "git.push" : "git.transfer";
     await tools.network.requireGrant(context, type, scope, operation === "push"
       ? `Push commit ${commit} and its reachable history from ${path.displayPath} to ${repository}, branch ${branch}. This changes the remote and may upload sensitive files from history; review the history before approving.`
-      : `Download Git branch ${branch} from ${repository} using ${operation} at ${path.displayPath}. No push, hooks or submodule downloads are authorized.`, operation === "push" ? "high" : "medium");
+      : `Download Git branch/tag ${branch}${commit ? ` pinned to commit ${commit}` : " (no commit pin)"} from ${repository} using ${operation} at ${path.displayPath}. No push, hooks or submodule downloads are authorized.`, operation === "push" ? "high" : "medium");
     const runTemporary = join(tools.config.paths.stateDir, "tmp", context.runId);
     await ensureDir(runTemporary);
     const temporary = await mkdtemp(join(runTemporary, "git-"));
@@ -117,7 +129,7 @@ export class GitService {
       // Its inode still lives in the owned Run directory, mounted as /tmp below.
       temporaryHandle = await open(temporary, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       await new Promise((resolvePromise, reject) => { relay.once("error", reject); relay.listen(`/proc/self/fd/${temporaryHandle.fd}/relay.sock`, resolvePromise); });
-      await atomicJson(join(temporary, "operation.json"), { ...scope, maxBytes: tools.config.git.maxTransferBytes, limits: tools.config.sandbox.limits });
+      await atomicJson(join(temporary, "operation.json"), { ...scope, reference, maxBytes: tools.config.git.maxTransferBytes, limits: tools.config.sandbox.limits });
       const runner = fileURLToPath(new URL("../../scripts/git-runner.mjs", import.meta.url));
       const node = await realpath(process.execPath);
       const result = await tools.sandbox.run([node, runner, "/tmp/operation.json"], {

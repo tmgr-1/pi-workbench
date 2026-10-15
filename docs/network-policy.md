@@ -52,19 +52,22 @@ General network tools cannot access local port `43117`, the current instance's m
 
 ```json
 {"tool":"git_clone","input":{"repository":"https://example.org/team/project.git","directory":"vendor/project","branch":"main"}}
+{"tool":"git_clone","input":{"repository":"https://example.org/team/project.git","directory":"vendor/release","branch":"v1.2.3","commit":"0123456789abcdef0123456789abcdef01234567"}}
 {"tool":"git_fetch","input":{"repository":"https://example.org/team/project.git","directory":"vendor/project","branch":"main"}}
 {"tool":"git_pull","input":{"repository":"https://example.org/team/project.git","directory":"vendor/project","branch":"main"}}
 {"tool":"git_push","input":{"repository":"https://example.org/team/project.git","directory":"vendor/project","branch":"main"}}
 ```
 
-All four tools require an explicit `repository`, `directory` inside the workspace, and ordinary branch name `branch`:
+All four tools require an explicit `repository`, `directory` inside the workspace, and `branch`. For clone/fetch, `branch` selects a branch or tag; use `refs/heads/<name>` or `refs/tags/<name>` when both exist. An ambiguous plain name is rejected, not guessed. Pull selects branches only; push still takes an ordinary local branch name.
 
-- `git_clone`: the destination must not exist. Downloads only the selected branch and its history, without recursive submodules.
+- `git_clone`: the destination must not exist. Downloads only the selected branch/tag and its history, without recursive submodules. A tag clone has detached HEAD; lightweight and annotated tags are supported.
 - `git_fetch`: updates only local `FETCH_HEAD`, not the worktree or other remote-tracking branches.
 - `git_pull`: requires the selected branch and a clean worktree. Fast-forward only; no automatic conflict resolution, overwriting changes, or merge commits.
 - `git_push`: pushes the selected local branch's specific commit to the same-named remote branch. No force, deletion, mirror, arbitrary refspec, or other tags. Approval covers reachable commit history, not just the current diff; check that history for secrets before pushing.
 
-Git download approval covers **repository URL, operation, directory, and branch**. A clone approval cannot authorize fetch, another repository, or push. Push additionally binds the **commit**; commits added while waiting need new approval. A Git redirect to another repository requires that repository's approval; private-network hops also need network access approval.
+Git download approval covers **repository URL, operation, directory, branch/tag selector, and commit pin**. Downloads accept optional `commit`: a full lowercase 40-character SHA-1, or `null` for an unpinned transfer. A pin must equal the selected reference's peeled commit (not an annotated tag object's SHA). Verification occurs in the temporary repository before creating the destination or changing the workspace's `FETCH_HEAD`/worktree; a moved reference fails without dropping the pin or requesting broader approval. A clone approval cannot authorize fetch, another repository, another selector, or push. Push always binds the **commit**; commits added while waiting need new approval. A Git redirect to another repository requires that repository's approval; private-network hops also need network access approval.
+
+When `commit` is omitted, the broker reuses a unique eligible pinned approval for the otherwise identical operation in the current Worker's frozen snapshot. If none exists, it selects `null`; multiple eligible pins require an explicit choice. Explicit `null` never uses a pinned grant. Selection does not consume a one-shot; its actual protected attempt does. Existing pinned approvals retain their original scope and work after upgrade without reapproval. No old Worker acquires new permissions retroactively.
 
 Execution uses a clean temporary Git repository and a relay permitting only smart-HTTP protocol endpoints. Git stays in an offline sandbox. After transfer, relay capability is revoked before local worktree operations. Raw Shell networking stays disabled; user credential helpers, SSH agent, global Git configuration, and hooks are not inherited.
 
@@ -96,6 +99,8 @@ git:
 Old configurations missing these fields automatically merge the new defaults, without reinstalling. Legacy `browser.allowedDomains`, `browser.allowPublicReadNavigation`, `sandbox.network.mode`, Brief `network:domain` entries, and old domain-only `network` approvals no longer grant controlled Web/Git access. They cannot widen the new policy. Old fields remain readable for compatibility; use `network` to control networking. Shell and Managed Processes stay offline.
 
 Approvals enter only **future Runs' permission snapshots**; they never replay the original call automatically. After approval, the Supervisor schedules subsequent work, and a Worker retries with a new snapshot. The current Worker should continue independent work and document pending actions in its Handoff.
+
+For a Goal stopped by the old Git commit/tag mismatch: upgrade and restart through the normal installation workflow, answer its current question with “reuse the existing approved commit pin,” then resume. Do not recreate the Goal or approve a broader scope merely to work around the old limitation. An erroneous old `commit:null` pending request remains unchanged for audit; it does not block a separately authorized pinned action and can be rejected with that explanation. Current Agent instructions explicitly supersede stale summaries claiming the tools cannot accept `commit`.
 
 Human decisions wait indefinitely (`defaultTtlMinutes: 0`). **This time** binds one protected attempt to the next newly created Worker; use is persisted before attempting access and is not replayable after failure or restart. **Always in this Goal** is reusable only for the exact approved scope and Goal, not every request to a domain or every future push. **Reject because** supplies planning guidance to both Agent roles without granting access. Pending scopes and IDs enter new Worker context and are atomically deduplicated across Work Items. See [approval usage and examples](user-guide.md#pi-work-approvals-and-pi-work-approval).
 
