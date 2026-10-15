@@ -28,6 +28,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Fixed
 
+- Installation checks no longer mistake a slow idle queue poll for an unfinished Goal Design interruption. Regression tests verify durable cancellation and Agent-slot release instead of transient scheduler activity.
 - A committed Worker Handoff now ends execution without a closing model round. Post-Handoff process cleanup cannot falsely exhaust the working budget; real earlier failures and manual stops remain authoritative, and a saved report is recoverable if Review enqueue fails.
 - Pending Reviews for the same Goal/Work Item coalesce approval and Handoff notifications, retain all input receipts, and skip acknowledged replays without extra model calls or Cycle charges. Notifications arriving after input capture remain queued; old reason-only queues are supported.
 - Git downloads accept commit pins consistently with approval scopes, support branch/tag references, and verify the peeled commit before workspace integration. Existing eligible pinned grants remain usable without reapproval; ambiguous names or moved pins fail closed. Agent instructions correct stale pre-upgrade capability summaries.

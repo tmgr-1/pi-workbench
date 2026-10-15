@@ -125,7 +125,7 @@ test("two approval decisions and a Handoff produce one Review, then the next Wor
   const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
   t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
   scheduler.start("http://127.0.0.1:1");
-  await waitUntil(async () => (await store.readGoal(goal.id)).state === "DORMANT" && !scheduler.current && !scheduler.pumping);
+  await waitUntil(async () => (await store.readGoal(goal.id)).state === "DORMANT" && !scheduler.current && !await store.activeAgentRun() && !(await store.readQueue()).jobs.some(job => job.goalId === goal.id && job.state === "RUNNING"));
   assert.deepEqual(calls, ["PLAN", "WORKER1", "REVIEW", "WORKER2", "REVIEW"]);
   assert.equal((await store.readGoal(goal.id, { internal: true })).autoCycleCount, 3);
   assert.equal((await store.listWorkItems(goal.id)).filter(item => item.state === "REVIEWED").length, 2);
@@ -259,7 +259,7 @@ test("failed design reports a terminal cycle and retains pending feedback for re
   assert.equal((await store.readGoalDesign(goal.id)).status, "QUEUED");
 });
 
-test("interrupting a design round releases the Agent slot and cancels queued designs without automatic retry", async t => {
+async function verifyDesignInterruption(t, slowIdlePoll) {
   const fx = await fixture();
   const store = await new StateStore(fx.config).initialize();
   const goal = await store.createGoal({ title: "Interrupt", initialPrompt: "test", workspacePath: fx.workspace });
@@ -278,7 +278,19 @@ test("interrupting a design round releases the Agent slot and cancels queued des
     async abort() {},
   };
   const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
-  t.after(async () => { await scheduler.stop({ abortCurrent: true }); await fx.cleanup(); });
+  let releaseIdlePoll;
+  const idlePoll = new Promise(resolve => { releaseIdlePoll = resolve; });
+  let interruptionFinished = false; let idlePollHeld = false;
+  if (slowIdlePoll) {
+    store.on("event", event => { if (event.type === "goal_design.interrupted") interruptionFinished = true; });
+    const takeNextJob = store.takeNextJob.bind(store);
+    t.mock.method(store, "takeNextJob", async () => {
+      const job = await takeNextJob();
+      if (interruptionFinished && !job) { idlePollHeld = true; await idlePoll; }
+      return job;
+    });
+  }
+  t.after(async () => { releaseIdlePoll(); await scheduler.stop({ abortCurrent: true }); await fx.cleanup(); });
   scheduler.start("http://127.0.0.1:1");
   await waitUntil(() => started);
   const jobId = (await store.readGoalDesign(goal.id)).activeJobId;
@@ -287,7 +299,16 @@ test("interrupting a design round releases the Agent slot and cancels queued des
   assert.equal(result.interruptedJobIds.length, 2);
   assert.equal(scheduler.interruptGoalDesign(goal.id, "run_000000000000000WRONG"), false);
   assert.equal(scheduler.interruptGoalDesign(goal.id, jobId), true);
-  await waitUntil(async () => !scheduler.current && !scheduler.pumping && (await store.readGoalDesign(goal.id)).status === "INTERRUPTED");
+  if (slowIdlePoll) {
+    await waitUntil(() => idlePollHeld);
+    assert.equal((await store.readGoalDesign(goal.id)).status, "INTERRUPTED");
+    assert.equal(await store.activeAgentRun(), null);
+    assert.equal(scheduler.current, null);
+    assert.equal(scheduler.pumping, true, "an empty queue poll is not an active Agent Run");
+  }
+  // pumping includes ordinary empty-queue polls, not just Agent execution.
+  // Wait for durable cancellation/slot release, never a gap between polls.
+  await waitUntil(async () => (await store.readGoalDesign(goal.id)).status === "INTERRUPTED" && !scheduler.current && !await store.activeAgentRun());
   assert.equal(await store.activeAgentRun(), null);
   assert.equal((await store.readGoal(goal.id)).state, "DESIGNING");
   assert.deepEqual(await store.readGoalDesignDraft(goal.id), original);
@@ -296,7 +317,11 @@ test("interrupting a design round releases the Agent slot and cancels queued des
   assert.equal((await store.readEvents({ goalId: goal.id })).some(event => event.type === "scheduler.job_failed"), false);
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(calls, 1, "no automatic retry after cancellation");
-});
+}
+
+for (const slowIdlePoll of [false, true]) {
+  test(`interrupting a design round releases the Agent slot and cancels queued designs without automatic retry${slowIdlePoll ? " during a slow idle poll" : ""}`, t => verifyDesignInterruption(t, slowIdlePoll));
+}
 
 test("interruption before onSpawn blocks prompt startup and discards a late mock response", async t => {
   const fx = await fixture();
