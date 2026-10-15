@@ -55,6 +55,76 @@ test("starting research refuses an in-flight design job without activating a cha
   assert.equal((await store.readGoal(goal.id)).state, "ACTIVE");
 });
 
+test("Goal Design accepts no additional message while queued, running or stopping", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "One round", initialPrompt: "test", workspacePath: fx.workspace });
+  const send = () => store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Do not add to the queue" });
+  const initialQueue = await store.readQueue();
+  await assert.rejects(send(), { code: "GOAL_DESIGN_BUSY" });
+  assert.deepEqual(await store.listMessages(goal.id), []);
+  assert.deepEqual(await store.readQueue(), initialQueue);
+  const job = await store.takeNextJob();
+  const cycle = await store.startGoalDesignCycle(job.id, goal.id, []);
+  await assert.rejects(send(), { code: "GOAL_DESIGN_BUSY" });
+  const draft = await store.readGoalDesignDraft(goal.id);
+  await store.requestGoalDesignInterrupt(goal.id, { jobId: job.id });
+  assert.equal((await store.readGoalDesign(goal.id)).status, "STOPPING");
+  await assert.rejects(send(), { code: "GOAL_DESIGN_BUSY" });
+  await assert.rejects(store.applyGoalDesignResponse(goal.id, cycle.id, { assistantMessage: "late", markdown: "Never apply me" }, draft.revision, job.id), { code: "GOAL_DESIGN_INTERRUPTED" });
+  assert.deepEqual(await store.readGoalDesignDraft(goal.id), draft);
+  await store.cancelGoalDesignCycle(goal.id, cycle.id);
+  await store.finishJob(job.id, "CANCELED");
+  const design = await store.readGoalDesign(goal.id);
+  assert.equal(design.status, "INTERRUPTED");
+  assert.equal(design.error, null);
+  assert.equal(design.activeJobId, null);
+  assert.equal(design.cycles[0].state, "CANCELED");
+  assert.equal((await store.readGoal(goal.id)).state, "DESIGNING");
+  assert.equal(await store.takeNextJob(), null, "interruption never automatically retries");
+  await send();
+  assert.equal((await store.listMessages(goal.id)).length, 1);
+  assert.equal((await store.readGoalDesign(goal.id)).status, "QUEUED");
+});
+
+test("queued interruption is scoped and stale requests cannot cancel a newer round", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Cancel queued", initialPrompt: "test", workspacePath: fx.workspace });
+  const other = await store.createGoal({ title: "Other", initialPrompt: "test", workspaceSubpath: "other" });
+  const original = (await store.readGoalDesign(goal.id)).activeJobId;
+  const otherBefore = (await store.readQueue()).jobs.find(job => job.goalId === other.id);
+  await assert.rejects(store.requestGoalDesignInterrupt(other.id, { jobId: original }), { code: "REVISION_CONFLICT" });
+  await store.requestGoalDesignInterrupt(goal.id, { jobId: original });
+  assert.equal((await store.readGoalDesign(goal.id)).status, "INTERRUPTED");
+  assert.deepEqual((await store.readQueue()).jobs.find(job => job.goalId === other.id), otherBefore);
+  await assert.rejects(store.startGoalDesignCycle(original, goal.id, []), { code: "GOAL_DESIGN_INTERRUPTED" });
+  assert.deepEqual(await store.listCycles(goal.id), []);
+  await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "New round" });
+  const next = await store.readGoalDesign(goal.id);
+  assert.notEqual(next.activeJobId, original);
+  await assert.rejects(store.requestGoalDesignInterrupt(goal.id, { jobId: original }), { code: "REVISION_CONFLICT" });
+  assert.equal((await store.readGoalDesign(goal.id)).activeJobId, next.activeJobId);
+  const requests = await Promise.allSettled(Array.from({ length: 4 }, () => store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Repeated" })));
+  assert.equal(requests.filter(result => result.status === "fulfilled").length, 0);
+  assert.equal((await store.listMessages(goal.id)).length, 1);
+  assert.equal((await store.readQueue()).jobs.filter(job => job.goalId === goal.id && job.state === "PENDING").length, 1);
+});
+
+test("a completed AI reply wins the interrupt race and cannot be relabeled canceled", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Finished reply", initialPrompt: "test", workspacePath: fx.workspace });
+  const job = await store.takeNextJob();
+  const cycle = await store.startGoalDesignCycle(job.id, goal.id, []);
+  await store.applyGoalDesignResponse(goal.id, cycle.id, { assistantMessage: "Done", markdown: CORE_GOAL }, 1, job.id);
+  await assert.rejects(store.requestGoalDesignInterrupt(goal.id, { jobId: job.id }), { code: "REVISION_CONFLICT" });
+  assert.equal((await store.readCycle(goal.id, cycle.id)).state, "DECIDED");
+  assert.equal((await store.readGoalDesignDraft(goal.id)).markdown, CORE_GOAL);
+  await store.finishJob(job.id, "COMPLETED");
+  assert.equal((await store.readGoalDesign(goal.id)).status, "READY");
+});
+
 test("workspace claims reject duplicates, aliases, overlaps, races, and abandoned reuse", async (t) => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const store = await new StateStore(fx.config).initialize();

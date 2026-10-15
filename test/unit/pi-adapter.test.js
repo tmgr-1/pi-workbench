@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PiAdapter } from "../../src/pi/pi-adapter.js";
 import { RpcClient } from "../../src/pi/rpc-client.js";
 import { fixture } from "../helpers.js";
+import { PiWorkError } from "../../src/core/errors.js";
 
 function assistant(stopReason, errorMessage) {
   return { type: "message_end", message: { role: "assistant", stopReason, errorMessage, usage: { totalTokens: 1 } } };
@@ -105,4 +106,54 @@ test("either explicit compaction disable switch is respected", async (t) => {
   config.context.disablePiAutomaticCompaction = true;
   await new PiAdapter(config).run(run);
   assert.deepEqual(commands.filter((command) => command.type === "set_auto_compaction").map((command) => command.enabled), [false, false]);
+});
+
+test("a design interruption before prompt prevents the prompt and closes the Pi process", async t => {
+  const { config, run } = await setup(t, "SUPERVISOR");
+  const { commands, stop } = mockRpc(t, []);
+  const controller = new AbortController();
+  const reason = new PiWorkError("GOAL_DESIGN_INTERRUPTED", "User stopped design");
+  run.signal = controller.signal;
+  run.onSpawn = async () => controller.abort(reason);
+  await assert.rejects(new PiAdapter(config).run(run), error => error === reason);
+  assert.equal(commands.some(command => command.type === "prompt"), false);
+  assert.equal(commands.filter(command => command.type === "abort").length, 1);
+  assert.equal(stop.mock.callCount(), 1);
+});
+
+test("a design interruption while streaming does not wait for agent_settled or return partial text", async t => {
+  const { config, run } = await setup(t, "SUPERVISOR");
+  const { commands, stop } = mockRpc(t, []);
+  const command = RpcClient.prototype.command;
+  const controller = new AbortController();
+  const reason = new PiWorkError("GOAL_DESIGN_INTERRUPTED", "User stopped streaming");
+  let rpc;
+  t.mock.method(RpcClient.prototype, "command", async function (type, fields) {
+    const result = await command.call(this, type, fields);
+    if (type === "prompt") controller.abort(reason);
+    return result;
+  });
+  run.signal = controller.signal;
+  run.onSpawn = async ({ client }) => { rpc = client; };
+  await assert.rejects(new PiAdapter(config).run(run), error => error === reason);
+  assert.equal(commands.filter(command => command.type === "abort").length, 1);
+  assert.equal(stop.mock.callCount(), 1);
+  assert.equal(rpc.listenerCount("agent_settled"), 0);
+  assert.equal(commands.some(command => command.type === "get_last_assistant_text"), false);
+});
+
+test("a design interruption during Pi configuration prevents a later prompt", async t => {
+  const { config, run } = await setup(t, "SUPERVISOR");
+  const { commands, stop } = mockRpc(t, []);
+  const command = RpcClient.prototype.command;
+  const controller = new AbortController();
+  const reason = new PiWorkError("GOAL_DESIGN_INTERRUPTED", "Stop before prompt");
+  t.mock.method(RpcClient.prototype, "command", async function (type, fields) {
+    if (type === "get_state") { controller.abort(reason); return new Promise(() => {}); }
+    return command.call(this, type, fields);
+  });
+  run.signal = controller.signal;
+  await assert.rejects(new PiAdapter(config).run(run), error => error === reason);
+  assert.equal(commands.some(command => command.type === "prompt"), false);
+  assert.equal(stop.mock.callCount(), 1);
 });

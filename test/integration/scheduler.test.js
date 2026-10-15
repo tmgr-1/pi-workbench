@@ -89,6 +89,7 @@ test("a successful Supervisor Cycle marks only its captured user messages proces
   const fx = await fixture();
   const store = await new StateStore(fx.config).initialize();
   const goal = await store.createGoal({ title: "Design", initialPrompt: "shape goal", background: "", workspacePath: fx.workspace, priority: 50 });
+  await store.finishJob((await store.takeNextJob()).id, "COMPLETED");
   const message = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Acceptance must be deterministic" });
   const fakePi = {
     async run(run) {
@@ -99,14 +100,15 @@ test("a successful Supervisor Cycle marks only its captured user messages proces
   };
   const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
   t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
-  await scheduler.runSupervisor({ type: "GOAL_DESIGN", goalId: goal.id, workItemId: null, reason: `message:${message.id}` });
+  await scheduler.runSupervisor(await store.takeNextJob());
   assert.equal((await store.listMessages(goal.id))[0].state, "PROCESSED");
 });
 
-test("design rounds include the current draft and feedback, preserve questions, and coalesce pending input", async (t) => {
+test("design rounds include current draft and feedback but reject more input until the reply finishes", async (t) => {
   const fx = await fixture();
   const store = await new StateStore(fx.config).initialize();
   const goal = await store.createGoal({ title: "Chat", initialPrompt: "design a report", workspacePath: fx.workspace });
+  await store.finishJob((await store.takeNextJob()).id, "COMPLETED");
   const first = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Must work offline" });
   assert.equal((await store.readQueue()).jobs.filter((job) => job.state === "PENDING").length, 1);
   let round = 0; let during;
@@ -115,7 +117,7 @@ test("design rounds include the current draft and feedback, preserve questions, 
       assert.match(run.prompt, /Current editable Core Goal draft/);
       if (++round === 1) {
         assert.match(run.prompt, /Must work offline/);
-        during = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Include a checksum" });
+        await assert.rejects(store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Include a checksum" }), { code: "GOAL_DESIGN_BUSY" });
         return { assistantText: JSON.stringify({ assistantMessage: "Added offline verification", markdown: `${CORE_GOAL}\nOffline verification required.` }) };
       }
       assert.match(run.prompt, /Offline verification required/);
@@ -128,6 +130,7 @@ test("design rounds include the current draft and feedback, preserve questions, 
   t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
   const job = await store.takeNextJob();
   await scheduler.runSupervisor(job); await store.finishJob(job.id, "COMPLETED");
+  during = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Include a checksum" });
   const draft = await store.readGoalDesignDraft(goal.id);
   const messages = await store.listMessages(goal.id);
   assert.equal(messages.find((message) => message.id === first.id).state, "PROCESSED");
@@ -143,6 +146,7 @@ test("failed design reports a terminal cycle and retains pending feedback for re
   const fx = await fixture();
   const store = await new StateStore(fx.config).initialize();
   const goal = await store.createGoal({ title: "Failure", initialPrompt: "test", workspacePath: fx.workspace });
+  await store.finishJob((await store.takeNextJob()).id, "COMPLETED");
   await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Keep this input" });
   const scheduler = new Scheduler(fx.config, { store, pi: { async run() { throw new Error("mock provider unavailable"); } }, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
   t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
@@ -156,4 +160,95 @@ test("failed design reports a terminal cycle and retains pending feedback for re
   assert.match(design.draft.markdown, /test/);
   await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Retry" });
   assert.equal((await store.readGoalDesign(goal.id)).status, "QUEUED");
+});
+
+test("interrupting a design round releases the Agent slot and cancels queued designs without automatic retry", async t => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Interrupt", initialPrompt: "test", workspacePath: fx.workspace });
+  const original = await store.readGoalDesignDraft(goal.id);
+  let started = false; let calls = 0;
+  const fakePi = {
+    async run(run) {
+      calls += 1;
+      await run.onSpawn({ pid: process.pid, processStartTime: null, client: fakePi });
+      started = true;
+      return new Promise((resolve, reject) => {
+        if (run.signal.aborted) reject(run.signal.reason);
+        else run.signal.addEventListener("abort", () => reject(run.signal.reason), { once: true });
+      });
+    },
+    async abort() {},
+  };
+  const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { await scheduler.stop({ abortCurrent: true }); await fx.cleanup(); });
+  scheduler.start("http://127.0.0.1:1");
+  await waitUntil(() => started);
+  const jobId = (await store.readGoalDesign(goal.id)).activeJobId;
+  await store.enqueueJob({ type: "GOAL_DESIGN", goalId: goal.id, reason: "legacy-extra-queued-input" });
+  const result = await store.requestGoalDesignInterrupt(goal.id, { jobId });
+  assert.equal(result.interruptedJobIds.length, 2);
+  assert.equal(scheduler.interruptGoalDesign(goal.id, "run_000000000000000WRONG"), false);
+  assert.equal(scheduler.interruptGoalDesign(goal.id, jobId), true);
+  await waitUntil(async () => !scheduler.current && !scheduler.pumping && (await store.readGoalDesign(goal.id)).status === "INTERRUPTED");
+  assert.equal(await store.activeAgentRun(), null);
+  assert.equal((await store.readGoal(goal.id)).state, "DESIGNING");
+  assert.deepEqual(await store.readGoalDesignDraft(goal.id), original);
+  assert.ok((await store.readGoalDesign(goal.id)).cycles.every(cycle => cycle.state === "CANCELED"));
+  assert.ok((await store.readQueue()).jobs.every(job => job.state === "CANCELED"));
+  assert.equal((await store.readEvents({ goalId: goal.id })).some(event => event.type === "scheduler.job_failed"), false);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(calls, 1, "no automatic retry after cancellation");
+});
+
+test("interruption before onSpawn blocks prompt startup and discards a late mock response", async t => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Spawn race", initialPrompt: "test", workspacePath: fx.workspace });
+  const original = await store.readGoalDesignDraft(goal.id);
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  let proceed;
+  const spawn = new Promise(resolve => { proceed = resolve; });
+  let prompts = 0;
+  const fakePi = { async run(run) {
+    entered(); await spawn;
+    await run.onSpawn({ pid: process.pid, processStartTime: null, client: fakePi });
+    prompts += 1;
+    return { assistantText: JSON.stringify({ assistantMessage: "late", markdown: "Do not apply" }) };
+  }, async abort() {} };
+  const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { proceed(); await scheduler.stop(); await fx.cleanup(); });
+  const job = await store.takeNextJob();
+  const running = scheduler.runSupervisor(job);
+  const failed = assert.rejects(running, { code: "GOAL_DESIGN_INTERRUPTED" });
+  await started;
+  await store.requestGoalDesignInterrupt(goal.id, { jobId: job.id });
+  assert.equal(scheduler.interruptGoalDesign(goal.id, job.id), true);
+  proceed(); await failed;
+  assert.equal(prompts, 0);
+  assert.equal(await store.activeAgentRun(), null);
+  assert.deepEqual(await store.readGoalDesignDraft(goal.id), original);
+  assert.equal((await store.listCycles(goal.id))[0].state, "CANCELED");
+});
+
+test("even a provider returning after interruption cannot publish a draft or mark input processed", async t => {
+  const fx = await fixture();
+  const store = await new StateStore(fx.config).initialize();
+  const goal = await store.createGoal({ title: "Late output", initialPrompt: "test", workspacePath: fx.workspace });
+  await store.finishJob((await store.takeNextJob()).id, "COMPLETED");
+  const message = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Preserve this input" });
+  const original = await store.readGoalDesignDraft(goal.id);
+  const job = await store.takeNextJob();
+  const fakePi = { async run(run) {
+    await run.onSpawn({ pid: process.pid, processStartTime: null, client: fakePi });
+    await store.requestGoalDesignInterrupt(goal.id, { jobId: job.id });
+    return { assistantText: JSON.stringify({ assistantMessage: "Too late", markdown: "Do not apply" }) };
+  }, async abort() {} };
+  const scheduler = new Scheduler(fx.config, { store, pi: fakePi, contextManager: new ContextManager(fx.config, store), browser: { async closeRun() {} } });
+  t.after(async () => { await scheduler.stop(); await fx.cleanup(); });
+  await assert.rejects(scheduler.runSupervisor(job), { code: "GOAL_DESIGN_INTERRUPTED" });
+  assert.deepEqual(await store.readGoalDesignDraft(goal.id), original);
+  assert.equal((await store.listMessages(goal.id)).find(item => item.id === message.id).state, "PENDING");
+  assert.equal((await store.listCycles(goal.id))[0].state, "CANCELED");
 });

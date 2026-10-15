@@ -82,6 +82,7 @@ test("Supervisor resident context retains a delivered message until Review proce
   const fx = await fixture(); t.after(() => fx.cleanup());
   const store = await new StateStore(fx.config).initialize();
   const goal = await store.createGoal({ title: "Steer", initialPrompt: "test", background: "", workspacePath: fx.workspace, priority: 50 });
+  await store.finishJob((await store.takeNextJob()).id, "COMPLETED");
   const message = await store.createMessage(goal.id, { type: "GOAL_FEEDBACK", content: "Keep this visible in review" });
   await store.markMessage(goal.id, message.id, "DELIVERED");
   const cycle = await store.createCycle(goal.id, "GOAL_DESIGN", [message.id]);

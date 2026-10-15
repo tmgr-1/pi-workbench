@@ -106,6 +106,44 @@ test("Goal Design API exposes editable drafts and explicit revision-checked comp
   assert.equal((await store.readGoal(goal.id)).state, "ACTIVE");
 });
 
+test("Goal Design API blocks repeated input and exposes scoped idempotent interruption", async t => {
+  const fx = await fixture(); t.after(() => fx.cleanup());
+  const store = await new StateStore(fx.config).initialize();
+  const signals = [];
+  const controller = new HttpController(fx.config, { store, scheduler: { interruptGoalDesign(...args) { signals.push(args); } }, processManager: {}, agentTools: {}, contextManager: {} });
+  const goal = await store.createGoal({ title: "Design API interruption", initialPrompt: "test", workspacePath: fx.workspace });
+  const headers = { authorization: `Bearer ${await store.token()}` };
+  const designPath = `/api/v1/goals/${goal.id}/design`;
+  const first = (await invoke(controller, "GET", designPath, { headers })).json();
+  assert.equal(first.status, "QUEUED");
+  assert.ok(first.activeJobId);
+  const post = (path, body, key) => invoke(controller, "POST", path, { headers: { ...headers, "idempotency-key": key }, body });
+  const blocked = await post(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "Too soon" }, "busy-queued");
+  assert.equal(blocked.statusCode, 409);
+  assert.equal(blocked.json().error.code, "GOAL_DESIGN_BUSY");
+  assert.equal((await store.listMessages(goal.id)).length, 0);
+  assert.equal((await invoke(controller, "POST", `${designPath}/interrupt`, { body: { jobId: first.activeJobId } })).statusCode, 401);
+  assert.equal((await post(`${designPath}/interrupt`, {}, "missing-job")).statusCode, 422);
+  const interrupted = await post(`${designPath}/interrupt`, { jobId: first.activeJobId }, "interrupt-first");
+  assert.equal(interrupted.statusCode, 202);
+  assert.deepEqual(interrupted.json().interruptedJobIds, [first.activeJobId]);
+  assert.deepEqual((await post(`${designPath}/interrupt`, { jobId: first.activeJobId }, "interrupt-first")).json(), interrupted.json());
+  assert.deepEqual(signals, [[goal.id, first.activeJobId]]);
+  assert.equal((await invoke(controller, "GET", designPath, { headers })).json().status, "INTERRUPTED");
+  assert.equal((await post(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "Changed scope" }, "next-round")).statusCode, 202);
+  const next = (await invoke(controller, "GET", designPath, { headers })).json();
+  assert.notEqual(next.activeJobId, first.activeJobId);
+  assert.equal((await post(`${designPath}/interrupt`, { jobId: first.activeJobId }, "stale-interrupt")).statusCode, 409);
+  assert.equal((await store.readGoalDesign(goal.id)).activeJobId, next.activeJobId);
+  await store.takeNextJob();
+  assert.equal((await post(`${designPath}/interrupt`, { jobId: next.activeJobId }, "interrupt-running")).statusCode, 202);
+  assert.equal((await invoke(controller, "GET", designPath, { headers })).json().status, "STOPPING");
+  const stopping = await post(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "Still too soon" }, "busy-stopping");
+  assert.equal(stopping.statusCode, 409);
+  assert.equal(stopping.json().error.code, "GOAL_DESIGN_BUSY");
+  assert.equal((await store.listMessages(goal.id)).length, 1);
+});
+
 test("Approval API exposes once/Goal/reject/reject-because with exact revisions and no pending expiry", async t => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   const store = await new StateStore(fx.config).initialize();

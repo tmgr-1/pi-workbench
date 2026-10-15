@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { writeFile } from "node:fs/promises";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -95,7 +96,7 @@ function decision(context: Context): { type: "text"; text: string } | { type: "t
 
 function streamMock(model: Model<any>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
-  queueMicrotask(() => {
+  queueMicrotask(async () => {
     const output: AssistantMessage = {
       role: "assistant",
       content: [],
@@ -109,6 +110,15 @@ function streamMock(model: Model<any>, context: Context, options?: SimpleStreamO
     try {
       stream.push({ type: "start", partial: output });
       if (options?.signal?.aborted) throw new Error("aborted");
+      const designPrompt = [...context.messages].reverse().map(textOf).find(text => text.includes("Current editable Core Goal draft")) ?? "";
+      if (designPrompt.includes("E2E_WAIT_FOR_INTERRUPT") && !designPrompt.includes("E2E_FINISH_AFTER_INTERRUPT")) {
+        await writeFile(".mock-design-waiting", "isolated mock provider waiting for cancellation\n");
+        await new Promise((resolve, reject) => {
+          if (!options?.signal) { reject(new Error("mock cancellation signal missing")); return; }
+          if (options.signal.aborted) reject(new Error("aborted"));
+          else options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
       const next = decision(context);
       if (next.type === "tool") {
         const toolCall = { type: "toolCall" as const, id: `mock-tool-${++sequence}`, name: next.name, arguments: next.arguments };

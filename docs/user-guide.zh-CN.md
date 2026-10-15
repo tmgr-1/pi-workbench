@@ -295,6 +295,8 @@ pi-work goal message <goal-id> \
 
 默认类型为 `GOAL_FEEDBACK`，用于 Goal Design 或排队 Supervisor Review：
 
+Goal Design 仍在排队、回复或停止时，命令会返回 `GOAL_DESIGN_BUSY`，不会保存这条消息或追加任务。请等待回复，或在 Web 设计区打断本轮；停止完成后再发送。
+
 ```bash
 pi-work goal message <goal-id> --message "增加离线验收条件"
 ```
@@ -593,6 +595,10 @@ pi-work open
 ```
 
 Web 页眉可在“中文”和“English”之间切换。切换只影响界面文字与日期格式，不翻译 Goal 内容、AI 回复、路径或诊断原文；语言偏好保存在浏览器本地，API Token 仍仅保存在当前标签页的 `sessionStorage`。未保存的 Goal Design 草稿和事件连接在切换时保留。
+
+在 Goal Design 讨论研究范围时，一次只能等待一轮 AI 回复：排队、回复、修改草稿或停止期间，“发送给 AI 并更新草稿”不可点击。输入框仍可编辑，实时刷新不会丢弃输入。后端同样拒绝忙碌期间追加消息，不会因此产生额外设计队列。
+
+点击“打断 AI 思考和编辑”可取消排队中的设计轮，或中止当前设计 AI，并取消此 Goal 其他尚未执行的设计任务。停止期间不能重新发送；停止完成后会显示“本轮 AI 已打断”，可修改输入后发送，或手动点击“重试 AI 设计”。已保存草稿、对话及本页未保存编辑会保留，被打断的迟到回复不会覆盖草稿；不会自动重试、放弃 Goal 或启动研究。关闭页面仍会丢失仅保存在本页的未保存编辑。
 
 ### `pi-work uninstall`
 

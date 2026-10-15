@@ -16,6 +16,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Changed
 
+- Goal Design permits only one outstanding AI round: Web submission stays disabled and the backend rejects more messages until the round ends. A scoped interrupt button stops thinking/editing and pending design jobs, preserves drafts and conversation, and rejects late output without retrying automatically.
 - Human approval waiting is unlimited (`defaultTtlMinutes: 0`), including old pending requests after startup migration. New approvals offer This time (one protected attempt by the next new Worker), Always in this Goal (exact scope only), Reject, and Reject because (planning guidance for both Agent roles). Web, CLI, API, and help describe the same semantics; no period/duration grant.
 - Historical expired approval cards remain collapsed by default, with expandable details. List refreshes and language changes preserve opened cards. Existing finite approved grants retain their original limits.
 - `PAUSED` and `WAITING_HUMAN` both display as stopped in the UI, with a stop reason and one resume action that checks prerequisites.

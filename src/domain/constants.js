@@ -43,7 +43,7 @@ export const APPROVAL_STATES = Object.freeze(["PENDING", "APPROVED", "DENIED", "
 export const PROCESS_STATES = Object.freeze(["STARTING", "RUNNING", "STOPPING", "EXITED", "FAILED", "STOPPED", "TIMED_OUT", "NEEDS_REVIEW"]);
 export const ACTIVE_PROCESS_STATES = Object.freeze(["STARTING", "RUNNING", "STOPPING", "NEEDS_REVIEW"]);
 export const CYCLE_TYPES = Object.freeze(["GOAL_DESIGN", "PLAN", "REVIEW", "RECOVERY_REVIEW"]);
-export const CYCLE_STATES = Object.freeze(["PENDING", "RUNNING", "DECIDED", "RECOVERING", "FAILED_REVIEW", "FAILED"]);
+export const CYCLE_STATES = Object.freeze(["PENDING", "RUNNING", "DECIDED", "RECOVERING", "FAILED_REVIEW", "FAILED", "CANCELED"]);
 export const JOB_TYPES = Object.freeze(["GOAL_DESIGN", "SUPERVISOR_PLAN", "WORKER_RUN", "SUPERVISOR_REVIEW", "RECOVERY_REVIEW"]);
 
 export const GOAL_TRANSITIONS = Object.freeze({
@@ -71,6 +71,8 @@ export const EVENT_TYPES = Object.freeze([
   "goal.created",
   "goal_design.draft_updated",
   "goal_design.reply_received",
+  "goal_design.interrupt_requested",
+  "goal_design.interrupted",
   "core_goal.revision_saved",
   "core_goal.activated",
   "core_goal.read_by_supervisor",

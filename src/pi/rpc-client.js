@@ -93,15 +93,24 @@ export class RpcClient extends EventEmitter {
     });
   }
 
-  waitForEvent(type, timeoutMs) {
+  waitForEvent(type, timeoutMs, options = {}) {
     return new Promise((resolvePromise, reject) => {
-      const listener = (event) => { clearTimeout(timer); resolvePromise(event); };
-      const timer = setTimeout(() => {
+      let timer;
+      const cleanup = () => {
+        clearTimeout(timer);
         this.off(type, listener);
+        options.signal?.removeEventListener("abort", aborted);
+      };
+      const listener = (event) => { cleanup(); resolvePromise(event); };
+      const aborted = () => { cleanup(); reject(options.signal.reason); };
+      if (options.signal?.aborted) { aborted(); return; }
+      timer = setTimeout(() => {
+        cleanup();
         reject(new PiWorkError("BUDGET_EXHAUSTED", `Timed out waiting for Pi event ${type}`));
       }, timeoutMs);
       timer.unref();
       this.once(type, listener);
+      options.signal?.addEventListener("abort", aborted, { once: true });
     });
   }
 

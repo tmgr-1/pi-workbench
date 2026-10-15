@@ -269,6 +269,15 @@ export class HttpController {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
       return sendJson(response, 200, await this.mutate(request, body, () => this.store.saveGoalDesignDraft(params.goalId, body, parseIfMatch(request))));
     }
+    if ((params = route("/api/v1/goals/:goalId/design/interrupt", url.pathname)) && method === "POST") {
+      const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
+      const result = await this.mutate(request, body, async () => {
+        const interrupted = await this.store.requestGoalDesignInterrupt(params.goalId, body);
+        this.scheduler?.interruptGoalDesign(params.goalId, interrupted.jobId);
+        return interrupted;
+      });
+      return sendJson(response, 202, result);
+    }
     if ((params = route("/api/v1/goals/:goalId/design/complete", url.pathname)) && method === "POST") {
       const body = await bodyJson(request, this.config.service.requestBodyMaxBytes);
       rejectUnknownKeys(body, ["expectedDraftRevision"], "complete Goal Design request");

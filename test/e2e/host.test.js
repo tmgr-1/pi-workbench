@@ -203,7 +203,10 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       if (failed) throw new Error(`Goal Design failed: ${JSON.stringify(failed)}\n${serviceOutput}`);
       return null;
     }, { message: `Goal Design did not finish: ${serviceOutput}` });
-    const firstDesign = await api("GET", `/api/v1/goals/${goal.id}/design`);
+    const firstDesign = await waitUntil(async () => {
+      const design = await api("GET", `/api/v1/goals/${goal.id}/design`);
+      return design.status === "READY" ? design : null;
+    });
     assert.match(firstDesign.draft.markdown, /mock-result/);
     assert.match(firstDesign.cycles[0].decision.assistantMessage, /第一版草稿/);
     await api("POST", `/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "Include a checksum" });
@@ -229,6 +232,32 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     // Real bubblewrap: writable workspace, hidden home credentials, read-only host system, no escaped background child.
     const config = await loadConfig({ path: configPath, environment });
     const store = await new StateStore(config).initialize();
+    // A real Pi RPC process streams a deterministic mock response until the
+    // user interrupts it. No provider/network tokens are used.
+    const interruptGoal = await api("POST", "/api/v1/goals", { title: "Interrupt design", initialPrompt: "E2E_WAIT_FOR_INTERRUPT", workspaceSubpath: "interrupt-design" });
+    await waitUntil(async () => { try { await access(join(store.goalDir(interruptGoal.id), ".mock-design-waiting")); return true; } catch { return false; } });
+    const beforeInterrupt = await api("GET", `/api/v1/goals/${interruptGoal.id}/design`);
+    assert.equal(beforeInterrupt.status, "RUNNING");
+    const busyDesign = await fetch(`${baseUrl}/api/v1/goals/${interruptGoal.id}/messages`, { method: "POST", headers: { ...headers, "idempotency-key": randomUUID() }, body: JSON.stringify({ type: "GOAL_FEEDBACK", content: "Must not queue another round" }) });
+    assert.equal(busyDesign.status, 409);
+    assert.equal((await busyDesign.json()).error.code, "GOAL_DESIGN_BUSY");
+    await api("POST", `/api/v1/goals/${interruptGoal.id}/design/interrupt`, { jobId: beforeInterrupt.activeJobId });
+    const interruptedDesign = await waitUntil(async () => {
+      const design = await api("GET", `/api/v1/goals/${interruptGoal.id}/design`);
+      return design.status === "INTERRUPTED" && !(await api("GET", "/api/v1/status")).agentSlot.occupied ? design : null;
+    }, { timeoutMs: 10000 });
+    assert.equal(interruptedDesign.cycles[0].state, "CANCELED");
+    assert.deepEqual(interruptedDesign.draft, beforeInterrupt.draft);
+    assert.equal(interruptedDesign.messages.length, 0);
+    assert.equal((await api("GET", `/api/v1/goals/${interruptGoal.id}`)).state, "DESIGNING");
+    await api("POST", `/api/v1/goals/${interruptGoal.id}/messages`, { type: "GOAL_FEEDBACK", content: "E2E_FINISH_AFTER_INTERRUPT" });
+    const retriedDesign = await waitUntil(async () => {
+      const design = await api("GET", `/api/v1/goals/${interruptGoal.id}/design`);
+      return design.status === "READY" ? design : null;
+    });
+    assert.equal(retriedDesign.cycles.filter(cycle => cycle.state === "DECIDED").length, 1);
+    assert.equal(retriedDesign.messages[0].state, "PROCESSED");
+    await api("POST", `/api/v1/goals/${interruptGoal.id}/control`, { action: "abandon" });
     const sandbox = new SandboxAdapter(config);
     assert.equal((await sandbox.probe()).available, true);
     const sandboxResult = await sandbox.run(["/bin/sh", "-c", "printf sandbox-ok > sandbox-proof.txt; test ! -e /home/pi-work/.ssh; test ! -S /run/docker.sock"], { workspace, workspaceWritable: true, cwd: workspace, temporary: join(stateDir, "tmp", "sandbox-e2e"), network: false, runtimePaths: [dirname(process.execPath)], timeoutMs: 3000 });
@@ -430,6 +459,9 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       const approvalModuleText = await approvalModule.text();
       for (const choice of ["once", "goal", "deny", "deny-reason"]) assert.ok(approvalModuleText.includes(`"${choice}"`), choice);
       assert.match(await fetch(`${baseUrl}/`).then(response => response.text()), /id="approval-rejection-form"/);
+      const designControlsModule = await fetch(`${baseUrl}/ui/goal-design-controls.js`);
+      assert.equal(designControlsModule.status, 200);
+      assert.match(await designControlsModule.text(), /STOPPING/);
       const thisTime = await api("POST", `/api/v1/approvals/${migratedApproval.id}/decision`, { decision: "approve", grantMode: "once" }, { "if-match": `"${migratedApproval.revision}"` });
       assert.equal(thisTime.grantMode, "once");
       assert.equal(thisTime.boundWorkItemId, null);

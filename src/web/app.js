@@ -1,6 +1,7 @@
 import { dateTime, enumLabel, errorMessage, getLocale, hasTranslation, selectLocale, setLocale, t, time } from "./i18n.js";
 import { canDeleteGoal, deleteGoalFromUi } from "./goal-deletion.js";
 import { expandedApprovalIds, nextApprovalExpiryDelay, renderApprovalCard } from "./approval-card.js";
+import { goalDesignControls } from "./goal-design-controls.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
@@ -232,10 +233,30 @@ function goalDesignSection(goal, design) {
   let local = state.designEdits.get(goal.id);
   if (!local) { local = { markdown: design.draft.markdown, baseRevision: design.draft.revision, dirty: false, feedback: "" }; state.designEdits.set(goal.id, local); }
   if (readOnly || !local.dirty) { local.markdown = design.draft.markdown; local.baseRevision = design.draft.revision; local.dirty = false; }
+  const controls = [];
+  const syncControls = () => {
+    const availability = goalDesignControls(design, local);
+    for (const [button, action] of controls) button.disabled = availability[`${action}Disabled`];
+  };
+  const control = (button, action) => {
+    button.dataset.designAction = action;
+    controls.push([button, action]); syncControls();
+    return button;
+  };
+  const performAction = async (action, callback) => {
+    if (goalDesignControls(design, local)[`${action}Disabled`]) return;
+    local.pendingAction = action; syncControls();
+    try { await callback(); }
+    catch (error) { toast(error, true); }
+    finally {
+      local.pendingAction = null;
+      if (state.selectedGoalId === goal.id) await renderGoal(goal.id).catch(error => toast(error, true));
+    }
+  };
   const section = element("section", { class: "subsection design-box" });
   section.append(element("h2", { text: t(readOnly ? "Goal Design 历史与草稿" : "Goal Design · 与 AI 共同设计目标") }));
   section.append(element("p", { class: "hint", text: t(readOnly ? "设计阶段的草稿和对话在此保留为只读历史。研究阶段修改正式目标，请使用 Core Goal 新版本编辑。" : "先编辑或与 AI 多轮讨论 Core Goal。保存草稿不会开始执行；只有你确认完成设计后，才会保存正式版本并启动研究。") }));
-  const statusNames = { QUEUED: "等待 AI 设计轮次", RUNNING: "AI 正在回复并修改草稿", FAILED: "AI 设计失败，草稿与消息均已保留", READY: "可以继续讨论，或完成设计" };
+  const statusNames = { QUEUED: "等待 AI 设计轮次", RUNNING: "AI 正在回复并修改草稿", STOPPING: "正在打断 AI，等待本轮退出", INTERRUPTED: "本轮 AI 已打断。草稿与对话已保留，重新发送后才会继续。", FAILED: "AI 设计失败，草稿与消息均已保留", READY: "可以继续讨论，或完成设计" };
   section.append(element("p", { class: `design-status${!readOnly && design.status === "FAILED" ? " error-text" : ""}`, text: t(readOnly ? "只读历史，不会再次调用设计 AI。" : statusNames[design.status]) }));
   if (!readOnly && design.error) {
     const problem = element("div", { class: "error-text" });
@@ -267,16 +288,16 @@ function goalDesignSection(goal, design) {
       if (local.dirty && !window.confirm(t("加载最新草稿会丢弃当前未保存的编辑。请先复制需要保留的内容。继续？"))) return;
       local.dirty = false; await renderGoal(goal.id);
     });
-    const complete = element("button", { text: t("完成设计并开始研究"), class: "primary", disabled: ["QUEUED", "RUNNING"].includes(design.status) || Boolean(design.workspaceConflict) });
+    const complete = control(element("button", { text: t("完成设计并开始研究"), class: "primary" }), "complete");
     complete.addEventListener("click", async () => {
+      if (goalDesignControls(design, local).completeDisabled) return;
       if (!window.confirm(t("将当前草稿保存为不可变的正式 Core Goal 并激活。此后 AI 会开始研究、实施和验证。确认目标、范围和验收条件已明确？"))) return;
-      complete.disabled = true;
-      try {
+      await performAction("complete", async () => {
         const revision = await saveDesignEdits(goal.id, local);
         const current = await api(`/api/v1/goals/${goal.id}`);
         await mutate(`/api/v1/goals/${goal.id}/design/complete`, { expectedDraftRevision: revision }, { "if-match": `"${current.revision}"` });
         await loadGoals();
-      } catch (error) { toast(error, true); complete.disabled = false; }
+      });
     });
     actions.append(save, reload, complete); draftPanel.append(actions);
   }
@@ -284,7 +305,7 @@ function goalDesignSection(goal, design) {
   const chatPanel = element("div", { class: "design-chat" });
   chatPanel.append(element("h3", { text: t("设计对话") }));
   const turns = [{ role: t("你 · 初始目标"), content: goal.initialPrompt, at: goal.createdAt }];
-  for (const message of design.messages.filter((message) => message.type === "GOAL_FEEDBACK")) turns.push({ role: t("你"), content: message.content, at: message.createdAt, note: t(message.state === "PROCESSED" ? "AI 已处理" : readOnly ? "未处理（设计已结束，不再排队）" : "等待下一轮 AI 处理") });
+  for (const message of design.messages.filter((message) => message.type === "GOAL_FEEDBACK")) turns.push({ role: t("你"), content: message.content, at: message.createdAt, note: t(message.state === "PROCESSED" ? "AI 已处理" : readOnly ? "未处理（设计已结束，不再排队）" : design.status === "INTERRUPTED" ? "本轮已打断，等待你重新发送后再处理" : "等待下一轮 AI 处理") });
   for (const cycle of design.cycles) if (cycle.decision) turns.push({ role: "AI", content: cycle.decision.assistantMessage ?? cycle.decision.markdown, at: cycle.decision.createdAt ?? cycle.updatedAt, note: t(cycle.decision.markdown ? cycle.decision.draftApplied === false ? "候选已保留，但未覆盖你修改的草稿" : "已更新 Core Goal 草稿" : "本轮只反馈或提问，草稿保持不变"), suggestion: cycle.decision.draftApplied === false ? cycle.decision.markdown : null });
   turns.sort((left, right) => left.at.localeCompare(right.at));
   const history = element("div", { class: "chat-history", "data-chat-history": "true" });
@@ -311,24 +332,25 @@ function goalDesignSection(goal, design) {
     const input = element("textarea", { rows: 4, value: local.feedback, placeholder: t("告诉 AI 要修改的范围、约束、验收条件，或回答它的问题"), required: true, "data-design-field": "feedback" });
     input.setAttribute("aria-label", t("给 Goal Design AI 发消息"));
     input.addEventListener("input", () => { local.feedback = input.value; });
-    const send = element("button", { class: "primary", text: t("发送给 AI 并更新草稿") });
-    form.append(input, send);
+    const send = control(element("button", { class: "primary", type: "submit", text: t("发送给 AI 并更新草稿") }), "send");
+    const interrupt = control(element("button", { class: "danger", type: "button", text: t(design.status === "STOPPING" ? "正在打断 AI…" : "打断 AI 思考和编辑") }), "interrupt");
+    interrupt.addEventListener("click", () => performAction("interrupt", () => mutate(`/api/v1/goals/${goal.id}/design/interrupt`, { jobId: design.activeJobId })));
+    form.append(input, element("div", { class: "button-row" }, [send, interrupt]));
+    form.append(element("p", { class: "hint", text: t("AI 回复前不能再次发送，但可以继续编辑输入。打断会保留草稿与对话，不自动重试，也不会开始研究。") }));
     form.addEventListener("submit", async (event) => {
-      event.preventDefault(); send.disabled = true;
+      event.preventDefault();
       const content = input.value;
-      try {
+      await performAction("send", async () => {
         await saveDesignEdits(goal.id, local);
         await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content });
         if (local.feedback === content) local.feedback = "";
-        await renderGoal(goal.id);
-      } catch (error) { toast(error, true); send.disabled = false; }
+      });
     });
     chatPanel.append(form);
-    if (design.status === "FAILED") {
-      const retry = element("button", { class: "quiet", text: t("重试 AI 设计") });
+    if (["FAILED", "INTERRUPTED"].includes(design.status)) {
+      const retry = control(element("button", { class: "quiet", text: t("重试 AI 设计") }), "retry");
       retry.addEventListener("click", async () => {
-        retry.disabled = true;
-        try { await saveDesignEdits(goal.id, local); await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "请根据当前草稿和之前的反馈重试本轮设计。" }); await renderGoal(goal.id); } catch (error) { toast(error, true); retry.disabled = false; }
+        await performAction("retry", async () => { await saveDesignEdits(goal.id, local); await mutate(`/api/v1/goals/${goal.id}/messages`, { type: "GOAL_FEEDBACK", content: "请根据当前草稿和之前的反馈重试本轮设计。" }); });
       });
       chatPanel.append(retry);
     }

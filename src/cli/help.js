@@ -213,7 +213,7 @@ const topics = {
       CONFIG_OPTION,
     ],
     examples: [["pi-work goal message goal_... --message \"Add an offline acceptance check\"", "Queue durable Supervisor feedback."], ["pi-work goal message goal_... --type STEER_CURRENT --work-item work_item_... --message \"Do not edit generated files\"", "Steer the current Worker and retain the message for Review."]],
-    notes: ["A live steer is never removed from the audit trail and is not silently replayed as an external side effect."],
+    notes: ["While a Goal Design round is queued, running, or stopping, another message is rejected with GOAL_DESIGN_BUSY rather than queued. Wait for the reply or use the Web design interrupt button, then send again after stopping finishes.", "A live steer is never removed from the audit trail and is not silently replayed as an external side effect."],
   }),
 
   "goal core-save": topic("pi-work goal core-save", "save an immutable Core Goal revision", {

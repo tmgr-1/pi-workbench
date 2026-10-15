@@ -218,7 +218,8 @@ paths:
                   draft: {$ref: '#/components/schemas/GoalDesignDraft'}
                   cycles: {type: array, items: {type: object}}
                   messages: {type: array, items: {type: object}}
-                  status: {type: string, enum: [QUEUED, RUNNING, FAILED, READY]}
+                  status: {type: string, enum: [QUEUED, RUNNING, STOPPING, INTERRUPTED, FAILED, READY]}
+                  activeJobId: {type: [string, 'null'], description: Current queued or running design job; include it when interrupting to avoid stopping a newer round.}
                   error: {type: [object, 'null']}
                   workspaceConflict: {type: [object, 'null']}
 
@@ -252,6 +253,41 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/GoalDesignDraft'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+
+  /api/v1/goals/{goalId}/design/interrupt:
+    parameters:
+      - $ref: '#/components/parameters/GoalId'
+    post:
+      tags: [Goals]
+      operationId: interruptGoalDesign
+      summary: Stop this design round and cancel queued design jobs without activating or abandoning the Goal
+      description: Preserves saved drafts, conversation, and pending input. No automatic retry. Late results from the interrupted round cannot update the draft. The active job ID prevents a stale page from interrupting a different round.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [jobId]
+              properties:
+                jobId: {type: string}
+      responses:
+        '202':
+          description: Cancellation recorded; a running Agent is stopping. Read design status or SSE before sending again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [goalId, jobId, interruptedJobIds]
+                properties:
+                  goalId: {type: string}
+                  jobId: {type: string}
+                  interruptedJobIds: {type: array, items: {type: string}}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
 
@@ -319,6 +355,7 @@ paths:
       tags: [Goals]
       operationId: createGoalMessage
       summary: Persist feedback, a current-run steer, or a control note
+      description: During Goal Design, queued/running/stopping rounds reject additional messages with GOAL_DESIGN_BUSY (409), before persisting input or creating another job. Wait for the reply or explicitly interrupt the current round.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -1218,7 +1255,7 @@ components:
         id: {type: string}
         goalId: {type: string}
         type: {$ref: '#/components/schemas/SupervisorCycleType'}
-        state: {type: string, enum: [PENDING, RUNNING, DECIDED, RECOVERING, FAILED_REVIEW, FAILED]}
+        state: {type: string, enum: [PENDING, RUNNING, DECIDED, RECOVERING, FAILED_REVIEW, FAILED, CANCELED]}
         triggerRefs:
           type: array
           items: {type: string}

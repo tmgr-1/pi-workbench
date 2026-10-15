@@ -295,6 +295,8 @@ pi-work goal message <goal-id> \
 
 The default `GOAL_FEEDBACK` type contributes to Goal Design or queues Supervisor Review:
 
+While Goal Design is queued, replying, or stopping, the command returns `GOAL_DESIGN_BUSY` without saving the message or adding a job. Wait for the reply, or interrupt the round in Web and send again after stopping finishes.
+
 ```bash
 pi-work goal message <goal-id> --message "Add offline acceptance criteria"
 ```
@@ -593,6 +595,10 @@ pi-work open
 ```
 
 The Web header switches between “中文” and “English”. This changes UI text/date formatting only, not Goal content, AI replies, paths, or original diagnostics. Language preference is stored locally in the browser; the API Token stays only in the current tab's `sessionStorage`. Unsaved design drafts and event connections survive language switching.
+
+During Goal Design, only one AI round may be outstanding. **Send to AI and update draft** stays disabled while the round is queued, replying, editing, or stopping. You can keep editing your input; live refreshes preserve it. The backend also rejects additional messages while busy rather than creating extra design jobs.
+
+**Interrupt AI thinking and editing** cancels a queued round or stops the current design Agent, and cancels this Goal's other pending design jobs. Sending remains disabled until stopping finishes. Then edit and send again, or explicitly choose **Retry AI design**. Saved drafts, conversation, and unsaved edits in the current page remain; late output from the canceled round cannot overwrite the draft. Interruption never automatically retries, abandons the Goal, or starts research. Closing the page still loses unsaved page-local edits.
 
 ### `pi-work uninstall`
 

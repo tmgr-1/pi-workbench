@@ -553,8 +553,10 @@ export class StateStore extends EventEmitter {
     });
   }
 
-  async applyGoalDesignResponse(goalId, cycleId, response, expectedRevision) {
+  async applyGoalDesignResponse(goalId, cycleId, response, expectedRevision, jobId) {
     return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), async () => {
+      if (jobId) await this.assertGoalDesignJobActive(jobId);
+      invariant((await this.readCycle(goalId, cycleId)).state === "RUNNING", "GOAL_DESIGN_INTERRUPTED", "This design round has ended; its output cannot be applied");
       const draft = await this.loadGoalDesignDraft(goalId);
       const applied = response.markdown !== null && draft.revision === expectedRevision && (await this.readGoal(goalId)).state === "DESIGNING";
       if (applied) {
@@ -576,8 +578,67 @@ export class StateStore extends EventEmitter {
     const jobs = queue.jobs.filter((job) => job.goalId === goalId && job.type === "GOAL_DESIGN");
     const latest = jobs.at(-1);
     const failedCycle = [...cycles].reverse().find((cycle) => cycle.failure);
-    const status = jobs.some((job) => job.state === "RUNNING") ? "RUNNING" : jobs.some((job) => job.state === "PENDING") ? "QUEUED" : latest?.state === "FAILED" ? "FAILED" : "READY";
-    return { draft, cycles, messages, status, error: status === "FAILED" ? latest.details ?? { message: failedCycle?.failure.reason } : null, workspaceConflict: await this.goalWorkspaceConflict(goalId) };
+    const active = jobs.find((job) => job.state === "RUNNING") ?? jobs.find((job) => job.state === "PENDING");
+    const status = active ? active.interruptRequestedAt ? "STOPPING" : active.state === "RUNNING" ? "RUNNING" : "QUEUED" : latest?.state === "FAILED" ? "FAILED" : latest?.state === "CANCELED" && latest.interruptRequestedAt ? "INTERRUPTED" : "READY";
+    return { draft, cycles, messages, status, activeJobId: active?.id ?? null, error: status === "FAILED" ? latest.details ?? { message: failedCycle?.failure.reason } : null, workspaceConflict: await this.goalWorkspaceConflict(goalId) };
+  }
+
+  async assertGoalDesignJobActive(jobId) {
+    const job = (await this.readQueue()).jobs.find((item) => item.id === jobId && item.type === "GOAL_DESIGN");
+    invariant(job?.state === "RUNNING" && !job.interruptRequestedAt, "GOAL_DESIGN_INTERRUPTED", "This design round was interrupted; its output cannot be applied");
+    return job;
+  }
+
+  async startGoalDesignCycle(jobId, goalId, triggerRefs) {
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), async () => {
+      const job = await this.assertGoalDesignJobActive(jobId);
+      invariant(job.goalId === goalId, "VALIDATION_FAILED", "Design job belongs to another Goal");
+      invariant((await this.readGoal(goalId)).state === "DESIGNING", "GOAL_DESIGN_INTERRUPTED", "This Goal has left the design stage");
+      const cycle = await this.createCycle(goalId, "GOAL_DESIGN", triggerRefs);
+      await DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
+        const queue = await this.readQueue();
+        queue.jobs.find((item) => item.id === jobId).cycleId = cycle.id;
+        queue.revision += 1;
+        await atomicJson(this.paths.queue, queue);
+      });
+      return cycle;
+    });
+  }
+
+  async requestGoalDesignInterrupt(goalId, input) {
+    object(input, "interrupt design request");
+    rejectUnknownKeys(input, ["jobId"], "interrupt design request");
+    const jobId = assertId(input.jobId, "jobId");
+    return DirectoryLock.with(join(this.goalDir(goalId), ".goal-design.lock"), async () => {
+      invariant((await this.readGoal(goalId)).state === "DESIGNING", "REVISION_CONFLICT", "Only a DESIGNING Goal has a design round to interrupt");
+      const interruptedJobIds = await DirectoryLock.with(join(this.paths.locks, "queue.lock"), async () => {
+        const queue = await this.readQueue();
+        const target = queue.jobs.find((job) => job.id === jobId && job.goalId === goalId && job.type === "GOAL_DESIGN" && ["PENDING", "RUNNING"].includes(job.state));
+        invariant(target, "REVISION_CONFLICT", "This design round has already ended; refresh before interrupting another round");
+        if (target.cycleId) invariant((await this.readCycle(goalId, target.cycleId)).state === "RUNNING", "REVISION_CONFLICT", "The AI has already finished this reply; refresh the design");
+        const interruptedAt = now();
+        const ids = [];
+        for (const job of queue.jobs) {
+          if (job.goalId !== goalId || job.type !== "GOAL_DESIGN" || !["PENDING", "RUNNING"].includes(job.state)) continue;
+          job.interruptRequestedAt ??= interruptedAt;
+          if (job.state === "PENDING") { job.state = "CANCELED"; job.finishedAt = interruptedAt; }
+          ids.push(job.id);
+        }
+        queue.revision += 1;
+        await atomicJson(this.paths.queue, queue);
+        return ids;
+      });
+      await this.appendEvent("goal_design.interrupt_requested", { jobId, interruptedJobIds }, { goalId });
+      return { goalId, jobId, interruptedJobIds };
+    });
+  }
+
+  async cancelGoalDesignCycle(goalId, cycleId) {
+    return this.updateCycle(goalId, cycleId, (cycle) => {
+      if (cycle.state !== "RUNNING") return;
+      cycle.state = "CANCELED";
+      cycle.interruptedAt = now();
+    });
   }
 
   async completeGoalDesign(goalId, expectedDraftRevision, expectedGoalRevision) {
@@ -741,6 +802,11 @@ export class StateStore extends EventEmitter {
     object(input, "message");
     rejectUnknownKeys(input, ["type", "content", "targetWorkItemId", "replyToCycleId"], "message");
     const type = enumeration(input.type, ["STEER_CURRENT", "GOAL_FEEDBACK", "CONTROL"], "message.type");
+    if (goal.state === "DESIGNING") {
+      const activeJob = (await this.readQueue()).jobs.find((job) => job.goalId === goalId && job.type === "GOAL_DESIGN" && ["PENDING", "RUNNING"].includes(job.state));
+      const run = await this.activeAgentRun();
+      invariant(!activeJob && run?.goalId !== goalId, "GOAL_DESIGN_BUSY", "Wait for the AI design reply or interrupt this round before sending another message", { details: { jobId: activeJob?.id ?? null } });
+    }
     const replyToCycleId = input.replyToCycleId === undefined ? null : assertId(input.replyToCycleId, "message.replyToCycleId");
     if (replyToCycleId) {
       const stopReason = await this.currentStopReason(goalId, goal);

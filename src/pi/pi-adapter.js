@@ -112,6 +112,7 @@ export class PiAdapter {
   }
 
   async run(run) {
+    run.signal?.throwIfAborted();
     await ensureDir(run.sessionDir);
     const client = await new RpcClient(this.executable, this.argumentsFor(run), {
       cwd: run.cwd,
@@ -131,6 +132,17 @@ export class PiAdapter {
     let completedTokens = 0;
     let currentTokens = 0;
     let aborting = false;
+    const eventWait = new AbortController();
+    let rejectInterrupted;
+    const interrupted = run.signal ? new Promise((resolve, reject) => { rejectInterrupted = reject; }) : null;
+    interrupted?.catch(() => {});
+    const wait = (operation) => interrupted ? Promise.race([operation, interrupted]) : operation;
+    const onAbort = () => {
+      rejectInterrupted(run.signal.reason);
+      if (!aborting) { aborting = true; client.abort().catch(() => {}); }
+    };
+    run.signal?.addEventListener("abort", onAbort, { once: true });
+    if (run.signal?.aborted) onAbort();
     const exhaust = (message) => {
       if (budgetError) return;
       budgetError = new PiWorkError("BUDGET_EXHAUSTED", message);
@@ -166,25 +178,32 @@ export class PiAdapter {
     };
     client.on("message", onMessage);
     try {
+      run.signal?.throwIfAborted();
       const identity = await processIdentity(client.child.pid);
       await run.onSpawn?.({ pid: client.child.pid, processStartTime: identity?.startTimeTicks ?? null, client });
-      const initialState = await client.command("get_state");
+      run.signal?.throwIfAborted();
+      const initialState = await wait(client.command("get_state"));
       invariant(initialState?.model, "VALIDATION_FAILED", "Pi has no default model. Select a model in ordinary Pi, or configure pi.provider and pi.model in the workbench config, then retry Goal Design");
-      await client.command("set_auto_compaction", { enabled: this.config.pi.autoCompaction && !this.config.context.disablePiAutomaticCompaction });
-      await client.command("set_steering_mode", { mode: "one-at-a-time" });
-      await client.command("set_follow_up_mode", { mode: "one-at-a-time" });
-      const settled = client.waitForEvent("agent_settled", run.timeoutMs);
-      await client.command("prompt", { message: run.prompt }, 15000);
-      await settled;
+      await wait(client.command("set_auto_compaction", { enabled: this.config.pi.autoCompaction && !this.config.context.disablePiAutomaticCompaction }));
+      await wait(client.command("set_steering_mode", { mode: "one-at-a-time" }));
+      await wait(client.command("set_follow_up_mode", { mode: "one-at-a-time" }));
+      run.signal?.throwIfAborted();
+      const settled = client.waitForEvent("agent_settled", run.timeoutMs, { signal: run.signal ? AbortSignal.any([run.signal, eventWait.signal]) : eventWait.signal });
+      settled.catch(() => {});
+      await wait(client.command("prompt", { message: run.prompt }, 15000));
+      await wait(settled);
+      run.signal?.throwIfAborted();
       if (budgetError) throw budgetError;
       if (providerError) throw new PiWorkError("INTERNAL_ERROR", providerError);
-      const [assistant, stats, state] = await Promise.all([
+      const [assistant, stats, state] = await wait(Promise.all([
         client.command("get_last_assistant_text").catch(() => ({ text: null })),
         client.command("get_session_stats").catch(() => null),
         client.command("get_state").catch(() => null),
-      ]);
+      ]));
       return { assistantText: assistant?.text ?? null, stats, state, stderr: client.stderr };
     } finally {
+      run.signal?.removeEventListener("abort", onAbort);
+      eventWait.abort();
       client.off("message", onMessage);
       await client.stop(this.config.pi.stopGraceMs);
     }

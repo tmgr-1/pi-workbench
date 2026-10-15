@@ -41,3 +41,16 @@ test("graceful RPC exit clears its deadline instead of keeping the Controller al
   try { await client.stop(60000); assert.equal(pending.size, 0); }
   finally { global.setTimeout = originalSetTimeout; global.clearTimeout = originalClearTimeout; for (const timer of pending) originalClearTimeout(timer); }
 });
+
+test("canceling a Pi event wait clears its listener and preserves the interruption reason", async () => {
+  const client = new RpcClient("fake", []);
+  const controller = new AbortController();
+  const reason = new Error("stop waiting");
+  const wait = client.waitForEvent("agent_settled", 60000, { signal: controller.signal });
+  assert.equal(client.listenerCount("agent_settled"), 1);
+  controller.abort(reason);
+  await assert.rejects(wait, error => error === reason);
+  assert.equal(client.listenerCount("agent_settled"), 0);
+  await assert.rejects(client.waitForEvent("agent_settled", 60000, { signal: controller.signal }), error => error === reason);
+  assert.equal(client.listenerCount("agent_settled"), 0);
+});
