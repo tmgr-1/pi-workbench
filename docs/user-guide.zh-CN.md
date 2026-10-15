@@ -927,6 +927,8 @@ Supervisor 和 Worker 默认都启用 Pi 自动上下文压缩。同一个 Sessi
 
 Worker 结束前必须原子提交 Handoff，区分观察、推断、未验证与反证，并记录失败尝试、阻塞、Approval、Context/Artifact、外部副作用和待清理资源。
 
+Handoff 发布成功且 Review 持久化入队，Worker 就完成了，不需要再让模型写一轮结束语。随后的 Pi 进程清理使用独立的短暂等待时间，不算新的工作轮次；交接前的真实超限和人工停止仍然有效。失败处理和升级行为见 [Worker 完成与 Review 调度](review-scheduling.zh-CN.md#worker-何时算完成)。
+
 ### Context Ref
 
 长工具输出、日志、截图、研究材料和恢复报告会对象化为 Context Ref。常驻上下文只携带摘要、大小、哈希和引用，需要时再有界分块打开。Context 内容是证据数据，不会因为被引用就获得更高权限；外部网页始终视为不可信来源。

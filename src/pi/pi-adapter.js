@@ -132,14 +132,26 @@ export class PiAdapter {
     let completedTokens = 0;
     let currentTokens = 0;
     let aborting = false;
+    let handoff = null;
+    let workDeadline = null;
+    let cleanupDeadline = null;
+    let cleanupWarning = null;
+    let settledSeen = false;
+    let workWaitError = null;
+    let resolveHandoff;
+    const handedOff = new Promise((resolve) => { resolveHandoff = resolve; });
     const eventWait = new AbortController();
+    const cleanupWait = new AbortController();
     let rejectInterrupted;
     const interrupted = run.signal ? new Promise((resolve, reject) => { rejectInterrupted = reject; }) : null;
     interrupted?.catch(() => {});
     const wait = (operation) => interrupted ? Promise.race([operation, interrupted]) : operation;
+    const abort = () => {
+      if (!aborting) { aborting = true; client.abort().catch(() => {}); }
+    };
     const onAbort = () => {
       rejectInterrupted(run.signal.reason);
-      if (!aborting) { aborting = true; client.abort().catch(() => {}); }
+      abort();
     };
     run.signal?.addEventListener("abort", onAbort, { once: true });
     if (run.signal?.aborted) onAbort();
@@ -147,12 +159,31 @@ export class PiAdapter {
       if (budgetError) return;
       budgetError = new PiWorkError("BUDGET_EXHAUSTED", message);
       Promise.resolve(run.onBudgetExhausted?.(budgetError)).catch(() => {});
-      if (!aborting) {
-        aborting = true;
-        client.abort().catch(() => {});
-      }
+      abort();
     };
+    const onHandoff = () => {
+      if (run.role !== "WORKER" || handoff) return;
+      // Only the Scheduler supplies this signal, after host validation, file
+      // publication and durable Review enqueue. Model text/tool names cannot
+      // create this boundary. A late Handoff cannot undo an earlier timeout.
+      if (workDeadline !== null && performance.now() >= workDeadline) {
+        workWaitError ??= new PiWorkError("BUDGET_EXHAUSTED", "Worker timed out before its Handoff was committed");
+      }
+      handoff = run.handoffSignal.reason;
+      cleanupDeadline = performance.now() + this.config.pi.stopGraceMs;
+      resolveHandoff();
+    };
+    run.handoffSignal?.addEventListener("abort", onHandoff, { once: true });
+    if (run.handoffSignal?.aborted) onHandoff();
     const onMessage = (message) => {
+      if (message.type === "agent_settled") settledSeen = true;
+      if (handoff) {
+        // Let the accepted HTTP tool response finish first. The extension's
+        // terminate hint normally settles Pi without another model call; this
+        // abort is also a fallback for mixed tool batches/older Pi behavior.
+        if (message.type === "turn_start" || (message.type === "tool_execution_end" && message.toolName === "handoff_submit")) abort();
+        return;
+      }
       if (message.type === "message_end" && message.message?.role === "assistant") {
         const { stopReason, errorMessage } = message.message;
         if (stopReason === "error") providerError = errorMessage || "Pi provider failed to generate a response";
@@ -188,24 +219,46 @@ export class PiAdapter {
       await wait(client.command("set_steering_mode", { mode: "one-at-a-time" }));
       await wait(client.command("set_follow_up_mode", { mode: "one-at-a-time" }));
       run.signal?.throwIfAborted();
+      workDeadline = performance.now() + run.timeoutMs;
       const settled = client.waitForEvent("agent_settled", run.timeoutMs, { signal: run.signal ? AbortSignal.any([run.signal, eventWait.signal]) : eventWait.signal });
-      settled.catch(() => {});
+      settled.catch((error) => { if (!eventWait.signal.aborted) workWaitError ??= error; });
       await wait(client.command("prompt", { message: run.prompt }, 15000));
-      await wait(settled);
+      await wait(Promise.race([settled, handedOff]));
       run.signal?.throwIfAborted();
       if (budgetError) throw budgetError;
+      if (workWaitError) throw workWaitError;
       if (providerError) throw new PiWorkError("INTERNAL_ERROR", providerError);
+      if (handoff) {
+        // Work is complete. The working timeout must not become a cleanup
+        // failure; cleanup has its own bounded, non-model grace period.
+        eventWait.abort();
+        if (!settledSeen && !client.closed) {
+          try {
+            await wait(client.waitForEvent("agent_settled", Math.max(1, cleanupDeadline - performance.now()), { signal: cleanupWait.signal }));
+          } catch (error) {
+            run.signal?.throwIfAborted();
+            cleanupWarning = "Pi did not settle within the post-Handoff cleanup grace period; its Run process was stopped";
+            cleanupDeadline = 0;
+            abort();
+          }
+        }
+      }
+      const remaining = () => handoff ? Math.max(0, cleanupDeadline - performance.now()) : 10000;
+      const query = (type, fallback) => client.closed || remaining() <= 0 ? Promise.resolve(fallback) : client.command(type, {}, remaining()).catch(() => fallback);
       const [assistant, stats, state] = await wait(Promise.all([
-        client.command("get_last_assistant_text").catch(() => ({ text: null })),
-        client.command("get_session_stats").catch(() => null),
-        client.command("get_state").catch(() => null),
+        query("get_last_assistant_text", { text: null }),
+        query("get_session_stats", null),
+        query("get_state", null),
       ]));
-      return { assistantText: assistant?.text ?? null, stats, state, stderr: client.stderr };
+      run.signal?.throwIfAborted();
+      return { assistantText: assistant?.text ?? null, stats, state, stderr: client.stderr, ...(handoff ? { acceptedHandoff: handoff, cleanupWarning } : {}) };
     } finally {
       run.signal?.removeEventListener("abort", onAbort);
+      run.handoffSignal?.removeEventListener("abort", onHandoff);
       eventWait.abort();
+      cleanupWait.abort();
       client.off("message", onMessage);
-      await client.stop(this.config.pi.stopGraceMs);
+      await client.stop(cleanupDeadline === null ? this.config.pi.stopGraceMs : Math.max(0, cleanupDeadline - performance.now()));
     }
   }
 }

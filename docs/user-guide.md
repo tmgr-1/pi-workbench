@@ -929,6 +929,8 @@ Compaction makes model calls and may omit details in summaries. Verify evidence 
 
 Before finishing, Workers must atomically publish a Handoff distinguishing observations, inferences, unverified claims, and counterevidence, and recording failed attempts, blockers, Approvals, Context/Artifacts, external side effects, and resources needing cleanup.
 
+Successful Handoff publication and durable Review enqueue finish the Worker; no additional model response is required. Subsequent Pi process cleanup has a separate short grace period, not another working turn. Genuine pre-publication budget failures and manual stops are preserved. See [Worker completion and Review scheduling](review-scheduling.md#when-does-the-worker-finish) for failure and upgrade behavior.
+
 ### Context Ref
 
 Long tool output, logs, screenshots, research material, and recovery reports are stored as Context Refs. Resident context carries only summaries, sizes, hashes, and references; open content in bounded chunks when needed. Referencing evidence does not elevate its permissions. External pages remain untrusted.

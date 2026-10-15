@@ -86,6 +86,8 @@ export const EVENT_TYPES = Object.freeze([
   "work_item.proposed",
   "work_item.started",
   "work_item.handoff_ready",
+  "work_item.handoff_committed",
+  "worker.cleanup_warning",
   "work_item.reviewed",
   "worker.recovery_required",
   "message.accepted",

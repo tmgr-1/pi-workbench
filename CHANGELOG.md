@@ -28,6 +28,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Fixed
 
+- A committed Worker Handoff now ends execution without a closing model round. Post-Handoff process cleanup cannot falsely exhaust the working budget; real earlier failures and manual stops remain authoritative, and a saved report is recoverable if Review enqueue fails.
 - Pending Reviews for the same Goal/Work Item coalesce approval and Handoff notifications, retain all input receipts, and skip acknowledged replays without extra model calls or Cycle charges. Notifications arriving after input capture remain queued; old reason-only queues are supported.
 - Git downloads accept commit pins consistently with approval scopes, support branch/tag references, and verify the peeled commit before workspace integration. Existing eligible pinned grants remain usable without reapproval; ambiguous names or moved pins fail closed. Agent instructions correct stale pre-upgrade capability summaries.
 - Pending requests deduplicate atomically across Work Items with canonical scope fingerprints. New Worker context includes pending IDs/scopes/reasons and latest user decisions; Handoffs may reuse same-Goal approvals without crossing Goal boundaries. One-shot grants are bound and consumed durably, including across concurrency and service restarts.

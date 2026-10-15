@@ -41,7 +41,7 @@ export class Scheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.store.off("event", this.onEvent);
-    if (options.abortCurrent && this.current?.abortController) this.current.abortController.abort(new PiWorkError("GOAL_DESIGN_INTERRUPTED", "The design Agent is stopping"));
+    if (options.abortCurrent && this.current?.abortController) this.current.abortController.abort(new PiWorkError(this.current.role === "WORKER" ? "WORKER_INTERRUPTED" : "GOAL_DESIGN_INTERRUPTED", "The Agent Run is stopping"));
     else if (options.abortCurrent && this.current?.client) await this.current.client.abort().catch(() => {});
     while (this.pumping) await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
   }
@@ -194,27 +194,41 @@ export class Scheduler {
     if (item.state !== "READY") throw new PiWorkError("REVISION_CONFLICT", `Work Item is ${item.state}, not READY`);
     const permission = await this.store.readPermissionSnapshot(item.goalId, item.permissionSnapshotId);
     const goal = await this.store.readGoal(item.goalId, { internal: true });
-    return this.withAgentRun({ role: "WORKER", goalId: item.goalId, workItemId: item.id, cycleId: null, sessionId: item.sessionId, permissionSnapshotId: permission.id }, async ({ runId, token, onSpawn }) => {
+    const abortController = new AbortController();
+    return this.withAgentRun({ role: "WORKER", goalId: item.goalId, workItemId: item.id, cycleId: null, sessionId: item.sessionId, permissionSnapshotId: permission.id, jobId: job.id, abortController }, async ({ runId, token, onSpawn }) => {
       await this.store.updateWorkItem(item.id, (current) => { current.state = "RUNNING"; current.runId = runId; });
       await this.store.appendEvent("work_item.started", { runId, sessionId: item.sessionId }, { goalId: item.goalId, workItemId: item.id, runId });
-      const result = await this.pi.run({
-        role: "WORKER",
-        cwd: goal.workspace,
-        sessionDir: join(this.store.goalDir(item.goalId), "work-items", item.id, "session"),
-        sessionId: item.sessionId,
-        name: `pi-work worker ${item.id}`,
-        controllerUrl: this.controllerUrl,
-        token,
-        prompt: "Execute the authoritative Work Item Brief now. Continue independent work after any Approval request. Submit exactly one Handoff before normal completion.",
-        timeoutMs: item.budget.timeLimitSeconds * 1000,
-        budget: item.budget,
-        onBudgetExhausted: (error) => this.store.appendEvent("budget.exhausted", { code: error.code, message: error.message }, { goalId: item.goalId, workItemId: item.id, runId }),
-        onSpawn,
-      });
-      await this.store.updateWorkItem(item.id, (current) => { current.resourceUsage = result.stats ?? null; });
-      const finalItem = await this.store.readWorkItem(item.id);
-      if (finalItem.state !== "HANDOFF_READY") throw new PiWorkError("VALIDATION_FAILED", "Worker finished without atomically publishing a Handoff");
-      return result;
+      const handoff = new AbortController();
+      const onHandoff = (event) => {
+        if (event.type === "work_item.handoff_committed" && event.goalId === item.goalId && event.workItemId === item.id && event.runId === runId) handoff.abort(event.data);
+      };
+      this.store.on("event", onHandoff);
+      try {
+        const result = await this.pi.run({
+          role: "WORKER",
+          cwd: goal.workspace,
+          sessionDir: join(this.store.goalDir(item.goalId), "work-items", item.id, "session"),
+          sessionId: item.sessionId,
+          name: `pi-work worker ${item.id}`,
+          controllerUrl: this.controllerUrl,
+          token,
+          prompt: "Execute the authoritative Work Item Brief now. Continue independent work after any Approval request. Submit exactly one Handoff as your final action; successful submission completes this Run without a closing model response.",
+          timeoutMs: item.budget.timeLimitSeconds * 1000,
+          budget: item.budget,
+          signal: abortController.signal,
+          handoffSignal: handoff.signal,
+          onBudgetExhausted: (error) => this.store.appendEvent("budget.exhausted", { code: error.code, message: error.message }, { goalId: item.goalId, workItemId: item.id, runId }),
+          onSpawn: async (spawn) => { await onSpawn(spawn); abortController.signal.throwIfAborted(); },
+        });
+        abortController.signal.throwIfAborted();
+        await this.store.updateWorkItem(item.id, (current) => { current.resourceUsage = result.stats ?? null; });
+        const finalItem = await this.store.readWorkItem(item.id);
+        if (finalItem.state !== "HANDOFF_READY" || !handoff.signal.aborted) throw new PiWorkError("VALIDATION_FAILED", "Worker finished without atomically publishing a Handoff and queueing its Review");
+        if (result.cleanupWarning) await this.store.appendEvent("worker.cleanup_warning", { handoffId: result.acceptedHandoff?.handoffId, message: result.cleanupWarning }, { goalId: item.goalId, workItemId: item.id, runId });
+        return result;
+      } finally {
+        this.store.off("event", onHandoff);
+      }
     });
   }
 
@@ -223,7 +237,13 @@ export class Scheduler {
     if (!goal) return;
     if (job.type === "WORKER_RUN" && job.workItemId) {
       const item = await this.store.readWorkItem(job.workItemId).catch(() => null);
-      if (item && item.state === "RUNNING") {
+      if (item?.state === "HANDOFF_READY") {
+        // Publication may have failed between saving the report and enqueueing
+        // Review. Preserve the real Run failure, but do not strand that report
+        // or replay the Worker's side effects. Enqueue is idempotently merged.
+        const handoff = await this.store.readHandoff(item.id);
+        await this.store.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: goal.id, workItemId: item.id, priority: goal.priority + 20, reason: `handoff:${handoff.id}` });
+      } else if (item && item.state === "RUNNING") {
         const ref = await this.store.createContext(goal.id, { workItemId: item.id, sessionId: item.sessionId, kind: "HANDOFF_DETAIL", title: `Recovery report for ${item.id}`, summary: "Worker ended without a complete Handoff", content: JSON.stringify({ code: error.code ?? "ERROR", message: error.message, at: new Date().toISOString() }, null, 2), source: { runId: item.runId } });
         await this.store.updateWorkItem(item.id, (current) => { current.state = "NEEDS_REVIEW"; current.recoveryContextId = ref.id; });
         await this.store.appendEvent("worker.recovery_required", { contextId: ref.id, reason: error.message }, { goalId: goal.id, workItemId: item.id, runId: item.runId });
@@ -248,7 +268,12 @@ export class Scheduler {
   }
 
   async abortGoal(goalId) {
-    if (this.current?.goalId !== goalId || !this.current.client) return false;
+    if (this.current?.goalId !== goalId) return false;
+    if (this.current.abortController) {
+      this.current.abortController.abort(new PiWorkError(this.current.role === "WORKER" ? "WORKER_INTERRUPTED" : "GOAL_DESIGN_INTERRUPTED", "The user stopped this Agent Run"));
+      return true;
+    }
+    if (!this.current.client) return false;
     await this.current.client.abort();
     return true;
   }

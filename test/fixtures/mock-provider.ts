@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { writeFile } from "node:fs/promises";
+import { appendFile, writeFile } from "node:fs/promises";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -75,7 +75,7 @@ function decision(context: Context): { type: "text"; text: string } | { type: "t
             exclusions: ["No external network or system changes"],
             localExitCriteria: ["mock-result.txt exists"],
             returnContract: ["Submit one structured Handoff"],
-            contextRefs: [], requestedCapabilities: [], allowManagedProcessStart: false, processStartConstraints: null, budgetHint: {},
+            contextRefs: [], requestedCapabilities: [], allowManagedProcessStart: false, processStartConstraints: null, budgetHint: { maxTurns: 2 },
           },
         },
       };
@@ -108,6 +108,7 @@ function streamMock(model: Model<any>, context: Context, options?: SimpleStreamO
       timestamp: Date.now(),
     };
     try {
+      if (process.env.PI_WORK_ROLE === "WORKER") await appendFile(".mock-worker-model-calls", "model call\n");
       stream.push({ type: "start", partial: output });
       if (options?.signal?.aborted) throw new Error("aborted");
       const designPrompt = [...context.messages].reverse().map(textOf).find(text => text.includes("Current editable Core Goal draft")) ?? "";

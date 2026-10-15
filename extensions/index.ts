@@ -61,7 +61,7 @@ const worker: ToolSpec[] = [
   { name: "approval_request", description: "Request one exact, bounded permission or external-side-effect Approval. It does not execute the action. Prefer calling a protected tool to generate its canonical scope instead of guessing fields. Git download tools support an optional pinned commit; git.transfer scope is {repository,operation,directory:absolutePath,branch,commit:fullSHA1OrNull}.", parameters: Type.Object({ type: Type.String(), reason: Type.String(), requestedScope: Type.Object({}, { additionalProperties: true }), risk: Type.Optional(Type.String()), proposedAction: Type.Optional(Type.String()) }) },
   { name: "process_start", description: "Start the one Managed Process only when this Brief explicitly authorizes it.", parameters: Type.Object({ argv: Type.Array(Type.String(), { minItems: 1 }), cwd: Type.String(), purpose: Type.String(), hardTimeoutSeconds: Type.Number(), environment: Type.Optional(Type.Record(Type.String(), Type.String())) }) },
   { name: "checkpoint_write", description: "Persist a machine-readable recovery checkpoint; it is not a semantic Handoff.", parameters: Type.Object({ summary: Type.String(), state: Type.Optional(Type.Object({}, { additionalProperties: true })) }) },
-  { name: "handoff_submit", description: "Atomically submit the sole final Worker Handoff. Call exactly once before normal completion.", parameters: Type.Object({ outcome: Type.String(), progressSummary: Type.String(), findings: Type.Array(Type.Object({ claim: Type.String(), status: Type.String(), confidence: Type.String(), evidenceRefs: Type.Array(Type.String()) })), evidenceRefs: Type.Array(Type.String()), failedAttempts: Type.Array(Type.String()), blockers: Type.Array(Type.String()), uncertainties: Type.Optional(Type.Array(Type.String())), pendingApprovalIds: Type.Array(Type.String()), managedProcessId: Type.Optional(Type.Union([Type.String(), Type.Null()])), artifactRefs: Type.Array(Type.String()), workspaceBefore: Type.Optional(Type.Object({}, { additionalProperties: true })), workspaceAfter: Type.Optional(Type.Object({}, { additionalProperties: true })), sideEffects: Type.Array(Type.String()), resourcesToClean: Type.Optional(Type.Array(Type.String())), resourceUsage: Type.Object({}, { additionalProperties: true }) }) },
+  { name: "handoff_submit", description: "Atomically submit the sole final Worker Handoff. A successful submission ends this Worker Run; do not add further tools or a closing model response.", parameters: Type.Object({ outcome: Type.String(), progressSummary: Type.String(), findings: Type.Array(Type.Object({ claim: Type.String(), status: Type.String(), confidence: Type.String(), evidenceRefs: Type.Array(Type.String()) })), evidenceRefs: Type.Array(Type.String()), failedAttempts: Type.Array(Type.String()), blockers: Type.Array(Type.String()), uncertainties: Type.Optional(Type.Array(Type.String())), pendingApprovalIds: Type.Array(Type.String()), managedProcessId: Type.Optional(Type.Union([Type.String(), Type.Null()])), artifactRefs: Type.Array(Type.String()), workspaceBefore: Type.Optional(Type.Object({}, { additionalProperties: true })), workspaceAfter: Type.Optional(Type.Object({}, { additionalProperties: true })), sideEffects: Type.Array(Type.String()), resourcesToClean: Type.Optional(Type.Array(Type.String())), resourceUsage: Type.Object({}, { additionalProperties: true }) }) },
 ];
 
 async function request(path: string, body: unknown, signal?: AbortSignal) {
@@ -89,6 +89,7 @@ export default function piWorkbench(pi: ExtensionAPI) {
   // exist only in a Scheduler-created process carrying an unguessable Run token.
   if (!controllerUrl || !runToken || (role !== "SUPERVISOR" && role !== "WORKER")) return;
 
+  let handoffAccepted = false;
   const specs = [...shared, ...(role === "SUPERVISOR" ? supervisor : worker)];
   for (const spec of specs) {
     pi.registerTool({
@@ -101,7 +102,8 @@ export default function piWorkbench(pi: ExtensionAPI) {
       async execute(toolCallId, params, signal) {
         try {
           const result = await request(`/internal/v1/tools/${encodeURIComponent(spec.name)}`, { toolCallId, input: params }, signal);
-          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result };
+          if (role === "WORKER" && spec.name === "handoff_submit") handoffAccepted = true;
+          return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result, ...(handoffAccepted ? { terminate: true } : {}) };
         } catch (error) {
           const payload = (error as Error & { payload?: any }).payload;
           const structured = payload?.error ?? { code: "TOOL_ERROR", message: error instanceof Error ? error.message : String(error), retryable: false, details: {} };
@@ -114,6 +116,15 @@ export default function piWorkbench(pi: ExtensionAPI) {
   // 0.85.1. session_start fires before the first model request.
   pi.on("session_start", () => {
     pi.setActiveTools(specs.map((spec) => spec.name));
+  });
+  pi.on("tool_call", () => {
+    if (handoffAccepted) return { block: true, reason: "This Worker has already handed off; no further work is allowed", terminate: true };
+  });
+  // Pi's terminate hint applies only if every result in a tool batch requests
+  // it. Abort mixed batches/queued follow-ups as well, without awaiting our own
+  // agent loop from inside its hook.
+  pi.on("turn_end", (_event, context) => {
+    if (handoffAccepted) context.abort();
   });
 
   pi.on("before_agent_start", async () => {

@@ -27,8 +27,16 @@ Unknown/manual reasons remain reviewable. A Process ID can report multiple state
 
 Only actual committed Supervisor Cycles count against the configured Goal limits. Canceled merged jobs remain queue history, not additional Cycles.
 
+## When does the Worker finish?
+
+A valid `handoff_submit` is the Worker's final action. Completion requires the host to save the validated Handoff, mark the Work Item `HANDOFF_READY`, and durably enqueue its Review. The host then emits `work_item.handoff_committed`, scoped to the exact Goal, Work Item, and Run. A model's closing text, a tool name, or the presence of a Handoff file alone is not proof of completion.
+
+After that boundary, the Pi extension ends the tool batch without asking the model for a closing response. The Controller allows only a short process-cleanup grace period (`pi.stopGraceMs`); cleanup events no longer consume the working budget. If Pi does not settle, the Controller stops that Run's process and records `worker.cleanup_warning`, retaining the accepted Handoff and its Review. This does not stop an independently authorized Managed Process.
+
+Real turn/token/time failures before commitment remain failures, even if a Handoff arrives later. Manual pause, abort, or abandonment still wins and never automatically resumes a Goal. If publication saved the Handoff but failed before enqueueing Review, the Run remains failed and recovery queues that saved report without rerunning Worker tools or remote side effects.
+
 ## Upgrade behavior
 
 Use the normal [update workflow](installation.md#reinstalling-or-updating), then restart the service. Existing Goals and source records are preserved. Pending old reason-only jobs are coalesced at dispatch; known handled triggers in committed historical Cycles are skipped. Old records without complete receipts prove only their explicit triggers: uncertain notifications are kept for one Review rather than guessed away using timestamps or model summaries. No manual queue edits, Goal recreation, or automatic Goal resumption are required.
 
-This change does not alter Worker budget enforcement or the separate issue where post-Handoff model cleanup can hit a turn limit.
+No data migration or manual budget change is required for Handoff finalization. Existing reports and failed Run history are preserved; future Worker Runs use the new completion boundary. Upgrading does not relabel historical failures as successes.

@@ -226,12 +226,20 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       return item && !(await api("GET", "/api/v1/status")).agentSlot.occupied ? item : null;
     }, { timeoutMs: 30000, message: `Plan/Worker/Review did not close: ${serviceOutput}` });
     assert.equal(reviewed.outcome, "LOCAL_OBJECTIVE_REACHED");
+    assert.equal(reviewed.budget.maxTurns, 2, "Handoff is submitted on the last allowed model turn");
     assert.equal(await readFile(join(workspace, "mock-result.txt"), "utf8"), "Pi Workbench deterministic Worker completed.\n");
+    assert.equal(await readFile(join(workspace, ".mock-worker-model-calls"), "utf8"), "model call\nmodel call\n", "no post-Handoff model request, even an aborted closing request");
     assert.equal((await api("GET", "/api/v1/status")).agentSlot.occupied, false);
 
     // Real bubblewrap: writable workspace, hidden home credentials, read-only host system, no escaped background child.
     const config = await loadConfig({ path: configPath, environment });
     const store = await new StateStore(config).initialize();
+    const workerJobs = (await store.readQueue()).jobs.filter(job => job.type === "WORKER_RUN" && job.workItemId === reviewed.id);
+    assert.equal(workerJobs.length, 1);
+    assert.equal(workerJobs[0].state, "COMPLETED");
+    const workerEvents = await store.readEvents({ goalId: goal.id, workItemId: reviewed.id });
+    assert.equal(workerEvents.filter(event => event.type === "work_item.handoff_committed").length, 1);
+    assert.equal(workerEvents.some(event => ["budget.exhausted", "scheduler.job_failed", "worker.cleanup_warning"].includes(event.type)), false);
     // A real Pi RPC process streams a deterministic mock response until the
     // user interrupts it. No provider/network tokens are used.
     const interruptGoal = await api("POST", "/api/v1/goals", { title: "Interrupt design", initialPrompt: "E2E_WAIT_FOR_INTERRUPT", workspaceSubpath: "interrupt-design" });

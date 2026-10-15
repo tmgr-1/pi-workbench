@@ -1348,7 +1348,10 @@ export class StateStore extends EventEmitter {
     });
     await this.appendEvent("work_item.handoff_ready", { handoffId: handoff.id, outcome: handoff.outcome }, { goalId: item.goalId, workItemId, runId: item.runId });
     const goal = await this.readGoal(item.goalId, { internal: true });
-    await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: item.goalId, workItemId, priority: goal.priority + 20, reason: `handoff:${handoff.id}` });
+    const review = await this.enqueueJob({ type: "SUPERVISOR_REVIEW", goalId: item.goalId, workItemId, priority: goal.priority + 20, reason: `handoff:${handoff.id}` });
+    // This is the host's completion boundary, not the earlier file-ready event.
+    // Never stop the Worker as successfully handed off until Review is durable.
+    await this.appendEvent("work_item.handoff_committed", { handoffId: handoff.id, reviewJobId: review.id }, { goalId: item.goalId, workItemId, runId: item.runId });
     return handoff;
   }
 

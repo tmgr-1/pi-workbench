@@ -23,6 +23,7 @@ function mockRpc(t, events) {
     if (type === "prompt") {
       setImmediate(() => {
         for (const event of events) {
+          if (typeof event === "function") { event(this); continue; }
           this.emit("message", event);
           this.emit(event.type, event);
         }
@@ -95,6 +96,138 @@ test("a successful response after a Worker budget abort does not clear the budge
   run.budget.maxTurns = 1;
   mockRpc(t, [{ type: "turn_start" }, { type: "turn_start" }, assistant("stop"), { type: "agent_settled" }]);
   await assert.rejects(new PiAdapter(config).run(run), { code: "BUDGET_EXHAUSTED" });
+});
+
+test("a host-committed Handoff at the last allowed turn ends work before closing events", async t => {
+  const { config, run } = await setup(t);
+  const handoff = new AbortController();
+  const receipt = { handoffId: "handoff-test", reviewJobId: "review-test" };
+  run.handoffSignal = handoff.signal;
+  run.budget.maxTurns = 1;
+  run.budget.tokenLimit = 1;
+  let exhausted = 0; let rpc;
+  run.onBudgetExhausted = () => { exhausted += 1; };
+  run.onSpawn = ({ client }) => { rpc = client; };
+  const { commands, stop } = mockRpc(t, [
+    { type: "turn_start" }, assistant("toolUse"),
+    () => handoff.abort(receipt),
+    { type: "tool_execution_end", toolName: "handoff_submit", isError: false },
+    { type: "turn_start" },
+    { type: "message_update", usage: { totalTokens: 1000 } },
+    assistant("error", "This operation was aborted"),
+    { type: "agent_settled" },
+  ]);
+  const result = await new PiAdapter(config).run(run);
+  assert.deepEqual(result.acceptedHandoff, receipt);
+  assert.equal(result.cleanupWarning, null);
+  assert.equal(exhausted, 0);
+  assert.equal(commands.filter(command => command.type === "abort").length, 1);
+  assert.equal(stop.mock.callCount(), 1);
+  assert.equal(rpc.listenerCount("agent_settled"), 0);
+  assert.equal(rpc.listenerCount("message"), 0);
+});
+
+test("model text or a tool-end event alone cannot create the host completion boundary", async t => {
+  const { config, run } = await setup(t);
+  run.budget.maxTurns = 1;
+  mockRpc(t, [
+    { type: "turn_start" }, assistant("stop"),
+    { type: "tool_execution_end", toolName: "handoff_submit", result: { details: { publishedAt: "now" } }, isError: false },
+    { type: "turn_start" }, { type: "agent_settled" },
+  ]);
+  await assert.rejects(new PiAdapter(config).run(run), { code: "BUDGET_EXHAUSTED" });
+});
+
+for (const cause of ["turn", "token", "provider"]) {
+  test(`a late valid Handoff cannot erase a pre-commit ${cause} failure`, async t => {
+    const { config, run } = await setup(t);
+    const handoff = new AbortController();
+    run.handoffSignal = handoff.signal;
+    run.budget.maxTurns = 1;
+    run.budget.tokenLimit = cause === "token" ? 0 : null;
+    mockRpc(t, [
+      { type: "turn_start" },
+      ...(cause === "turn" ? [{ type: "turn_start" }] : [assistant(cause === "provider" ? "error" : "toolUse", "real provider error")]),
+      () => handoff.abort({ handoffId: "late" }),
+      assistant("stop"), { type: "agent_settled" },
+    ]);
+    await assert.rejects(new PiAdapter(config).run(run), { code: cause === "provider" ? "INTERNAL_ERROR" : "BUDGET_EXHAUSTED" });
+  });
+}
+
+test("the Handoff completion signal does not change Supervisor failure handling", async t => {
+  const { config, run } = await setup(t, "SUPERVISOR");
+  const handoff = new AbortController();
+  run.handoffSignal = handoff.signal;
+  mockRpc(t, [() => handoff.abort({ handoffId: "not-worker" }), assistant("error", "Supervisor failed"), { type: "agent_settled" }]);
+  await assert.rejects(new PiAdapter(config).run(run), { code: "INTERNAL_ERROR", message: "Supervisor failed" });
+});
+
+test("post-Handoff cleanup is bounded independently of the working timeout", async t => {
+  const { config, run } = await setup(t);
+  config.pi.stopGraceMs = 20;
+  run.timeoutMs = 10;
+  const handoff = new AbortController();
+  run.handoffSignal = handoff.signal;
+  let rpc;
+  run.onSpawn = ({ client }) => { rpc = client; };
+  const { commands, stop } = mockRpc(t, [() => handoff.abort({ handoffId: "complete-but-stuck" })]);
+  const keepAlive = setTimeout(() => {}, 1000); t.after(() => clearTimeout(keepAlive));
+  const result = await new PiAdapter(config).run(run);
+  assert.equal(result.acceptedHandoff.handoffId, "complete-but-stuck");
+  assert.match(result.cleanupWarning, /cleanup grace period/);
+  assert.equal(commands.some(command => command.type === "get_session_stats"), false);
+  assert.ok(stop.mock.calls[0].arguments[0] <= 1);
+  assert.equal(rpc.listenerCount("agent_settled"), 0);
+});
+
+test("the working timeout before Handoff remains a real failure", async t => {
+  const { config, run } = await setup(t);
+  run.timeoutMs = 10;
+  const handoff = new AbortController();
+  run.handoffSignal = handoff.signal;
+  mockRpc(t, []);
+  const late = setTimeout(() => handoff.abort({ handoffId: "too-late" }), 60);
+  t.after(() => clearTimeout(late));
+  await assert.rejects(new PiAdapter(config).run(run), { code: "BUDGET_EXHAUSTED" });
+});
+
+test("a Handoff committed beyond the working deadline cannot win a delayed timer race", async t => {
+  const { config, run } = await setup(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  run.timeoutMs = 50;
+  const handoff = new AbortController();
+  run.handoffSignal = handoff.signal;
+  mockRpc(t, [() => { now = 51; handoff.abort({ handoffId: "past-deadline" }); }, { type: "agent_settled" }]);
+  await assert.rejects(new PiAdapter(config).run(run), { code: "BUDGET_EXHAUSTED" });
+});
+
+test("failed optional statistics after Handoff cannot fail the completed work", async t => {
+  const { config, run } = await setup(t);
+  const handoff = new AbortController();
+  run.handoffSignal = handoff.signal;
+  mockRpc(t, [() => handoff.abort({ handoffId: "complete" }), { type: "agent_settled" }]);
+  const command = RpcClient.prototype.command;
+  t.mock.method(RpcClient.prototype, "command", async function (type, ...arguments_) {
+    if (["get_session_stats", "get_last_assistant_text"].includes(type)) throw new Error("RPC closed during metadata query");
+    return command.call(this, type, ...arguments_);
+  });
+  const result = await new PiAdapter(config).run(run);
+  assert.equal(result.acceptedHandoff.handoffId, "complete");
+  assert.equal(result.stats, null);
+  assert.equal(result.assistantText, null);
+});
+
+test("an explicit stop wins even after an accepted Handoff", async t => {
+  const { config, run } = await setup(t);
+  const handoff = new AbortController(); const interrupted = new AbortController();
+  const reason = new PiWorkError("WORKER_INTERRUPTED", "User paused the Goal");
+  run.handoffSignal = handoff.signal; run.signal = interrupted.signal;
+  const { commands, stop } = mockRpc(t, [() => handoff.abort({ handoffId: "complete" }), () => interrupted.abort(reason)]);
+  await assert.rejects(new PiAdapter(config).run(run), error => error === reason);
+  assert.equal(commands.some(command => command.type === "get_session_stats"), false);
+  assert.equal(stop.mock.callCount(), 1);
 });
 
 test("either explicit compaction disable switch is respected", async (t) => {
