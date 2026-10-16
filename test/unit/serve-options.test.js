@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
-import { validateApiToken, ensureApiToken, writeApiToken } from "../../src/core/api-token.js";
+import { validateApiToken, ensureApiToken } from "../../src/core/api-token.js";
 import { localServiceUrl } from "../../src/core/service-address.js";
 import { loadConfig, validateConfig } from "../../src/core/config.js";
 import { parseArguments, validateInvocation } from "../../src/cli/cli.js";
@@ -35,18 +35,20 @@ test("wildcard binds map to loopback client URLs and IPv6 stays bracketed", asyn
   }
 });
 
-test("custom tokens replace old contents, stay 0600, and survive concurrent initialization", async t => {
+test("file tokens are preserved under concurrent initialization and temporary tokens allow 12 characters", async t => {
   const fx = await fixture(); t.after(() => fx.cleanup());
   await mkdir(join(fx.root, "config"), { recursive: true });
   await Promise.all(Array.from({ length: 6 }, () => ensureApiToken(fx.config)));
   const initial = await readFile(fx.config.service.tokenFile, "utf8");
   assert.match(initial.trim(), /^[A-Za-z0-9_-]{43}$/);
-  const replacement = "test-custom-token-with-at-least-32-characters";
-  await writeApiToken(fx.config, replacement);
+  const historical = "historical-token-preserve-this-value";
+  await writeFile(fx.config.service.tokenFile, `${historical}\n`);
   await Promise.all(Array.from({ length: 6 }, () => ensureApiToken(fx.config)));
-  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), `${replacement}\n`);
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), `${historical}\n`);
   assert.equal((await stat(fx.config.service.tokenFile)).mode & 0o777, 0o600);
-  for (const token of ["", "short", "has whitespace and enough characters", "token-with-newline\n12345", "秘密令牌秘密令牌秘密令牌秘密令牌", "a".repeat(4097)]) assert.throws(() => validateApiToken(token), { code: "VALIDATION_FAILED" });
+  assert.equal(validateApiToken("TempToken_12"), "TempToken_12");
+  assert.equal(validateApiToken("a".repeat(4096)).length, 4096);
+  for (const token of ["", "a".repeat(11), "short", "has whitespace and enough characters", "token-with-newline\n12345", "秘密令牌秘密令牌秘密令牌秘密令牌", "a".repeat(4097)]) assert.throws(() => validateApiToken(token), { code: "VALIDATION_FAILED" });
   assert.throws(() => validateApiToken(undefined), { code: "VALIDATION_FAILED" });
 });
 

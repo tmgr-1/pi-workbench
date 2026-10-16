@@ -139,16 +139,16 @@ Context, Sessions, Process logs, and browser screenshots grow over time. The imp
 
 ## Token rotation
 
-To choose a replacement, safely stop the Controller and start again:
+For a process-scoped temporary Token, safely stop the Controller and start again:
 
 ```bash
 pi-work stop --keep-process
 pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'
 ```
 
-An existing token is replaced atomically with `0600` permissions and the new value persists. Use at least 32 random characters; do not put an actual secret literal in shell history. The startup launcher can briefly expose argument values to local process inspection; a background child receives the Token through private IPC and never logs it. Old browser connections must use the replacement. A refused duplicate startup does not rotate the running instance's Token.
+This does **not** rotate the file Token: `--set-token` takes precedence only until the Controller exits and never changes the original file. The next start without it uses the original value. Tokens require at least 12 characters; longer random values are recommended. Both startup modes print the effective Token unless `--hide-token` is supplied; do not publish that output or an actual secret literal in shell history. The daemon never logs its startup Token. Normal local CLI/status/stop/uninstall operations automatically obtain the in-memory credential over a private same-user Unix socket after checking PID/start identity. No temporary Token is stored in runtime JSON or a credential file. Browser tabs must use the effective Token for the running process; other instances are unaffected.
 
-To generate a fresh random Token instead, stop the Controller, back up, delete only the exact token file, and run:
+Permanent file-Token rotation is a separate operation, not `--set-token`. To generate a fresh random file Token, stop the Controller, back up, delete only the exact token file, and run:
 
 ```bash
 pi-work init

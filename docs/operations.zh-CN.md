@@ -137,16 +137,16 @@ Context、Session、Process 日志和浏览器截图会增长。当前实现限�
 
 ## Token 轮换
 
-需要指定自己的新 Token 时，先安全停止 Controller，再启动：
+需要给本次进程指定临时 Token 时，先安全停止 Controller，再启动：
 
 ```bash
 pi-work stop --keep-process
 pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'
 ```
 
-已有 Token 会被原子覆盖，权限保持 `0600`，新值持久保留。建议至少 32 位随机字符，不要把真实秘密以字面量留在 shell 历史里。启动 CLI 的参数可能被本机进程查看，后台子进程通过私有 IPC 接收且不打印 Token。旧网页连接需要改用新 Token；重复启动被拒绝时，不改写正在使用的 Token。
+这**不会轮换原文件 Token**：`--set-token` 只在 Controller 退出前优先使用，原文件完全不改，下次不传参数就回到原值。最低 12 位，建议用更长的随机值。前后台启动默认都打印本次有效 Token，可用 `--hide-token` 隐藏，不要公开回显或把真实秘密留在 shell 历史里；后台进程本身不把启动 Token 写入日志。普通本机 CLI、status、stop 和卸载检查通过私有同用户 Unix socket 获取内存中的凭据，并核验 PID/启动身份；运行时 JSON 和临时凭据文件都不存 Token。网页标签应使用本次有效 Token，其他实例不受影响。
 
-如需自动生成随机 Token，先停服务、备份并删除精确的 Token 文件，再执行：
+永久轮换文件 Token 是另一项操作，不是 `--set-token`。如需为原文件生成新的随机 Token，先停服务、备份并删除精确的 Token 文件，再执行：
 
 ```bash
 pi-work init

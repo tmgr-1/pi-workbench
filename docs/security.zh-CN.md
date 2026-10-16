@@ -70,7 +70,7 @@ Chrome 使用 `--no-sandbox`，但只允许在外层强制 bubblewrap 沙箱中�
 ## 认证与 API
 
 - 新配置默认监听 `0.0.0.0`（全部 IPv4 接口）；`service.host`、`--host` 或 `PI_WORK_HOST` 可指定其他 IPv4/IPv6 字面地址，包括仅本机的 `127.0.0.1` / `::1`。升级保留已有的显式监听配置；
-- 自动生成的 API Token 为随机 256-bit base64url 字符串；`serve --set-token` 可覆盖已有 Token，支持 16–4096 个 bearer-token 字符，建议至少 32 位随机字符。Token 只持久存放在 `0600` 文件，不写入配置 YAML；
+- 自动生成的文件 Token 为随机 256-bit base64url 字符串，持久保存在 `0600` 文件，不写入配置 YAML。`serve --set-token` 支持 12–4096 个 bearer-token 字符，仅在本进程内优先使用，绝不改写原文件；下次启动不指定参数便使用原文件，建议选更长的随机值；
 - token 使用 hash 后再 constant-time 比较；
 - Agent internal API 使用每 Run 随机 token、唯一 active lease 与角色/Goal/Work Item 绑定；
 - 远程 UI 使用同源 API，不增加通配或任意跨域 CORS 授权，保留已有回环 origin 例外；CSP 禁止外部脚本、frame 与任意 connect source；
@@ -79,7 +79,9 @@ Chrome 使用 `--no-sandbox`，但只允许在外层强制 bubblewrap 沙箱中�
 
 Token 拥有单用户工作台的控制权限，并不是多用户权限系统。静态 UI、health 和 OpenAPI 仍允许匿名访问；项目和控制 API 必须认证，Agent internal API 仍使用独立的每 Run Token。对外监听不放宽认证，但会扩大暴露面。HTTP 不加密 Token 和项目数据，在不可信网络中应通过 HTTPS 反向代理、VPN 或 SSH 隧道访问，并用防火墙限制来源。项目不内置 TLS 服务、登录锁定或限速器；不要忽略不可信本机用户的风险。
 
-后台模式不打印 Token，指定 Token 通过私有启动 IPC 传递，不进入长期运行子进程的参数或环境。前台默认打印 Token，可用 `--hide-token` 关闭；`--set-token` 仍可能出现在 shell 历史和启动 CLI 的命令参数中，应妥善保护。后台启动使用独立进程会话、脱离终端的输入输出，忽略 SIGHUP，就绪后不保留父进程 IPC；停止和卸载仍核验 PID/启动身份。它不是操作系统服务，不能绕过系统注销策略、关机、重启或资源管理。
+前后台启动默认都打印本次有效 Token，保存启动输出时应使用 `--hide-token`。后台子进程通过私有启动 IPC 把 Token 交回启动 CLI 显示，不进入后台进程的参数、环境或日志。`--set-token` 仍可能出现在 shell 历史和启动参数中，应妥善保护。临时 Token 只保存在内存；本机 CLI 通过私有 stateDir 下的同用户 Unix socket（`0600`）读取，核验 socket 类型、属主和权限，并在读取前后核验 Controller PID/启动身份。运行时 JSON 只记录 socket 路径和来源，不保存 Token。正常退出删除 socket，崩溃回收拒绝仍在使用、身份变化或非本实例持有的路径。没有通过 HTTP 读取凭据的接口，临时 Token 不同时放行不同的历史文件 Token，共用文件的其他实例也不受影响。
+
+后台启动使用独立进程会话、脱离终端的输入输出，忽略 SIGHUP，就绪后不保留父进程 IPC；停止和卸载仍核验 PID/启动身份。它不是操作系统服务，不能绕过系统注销策略、关机、重启或资源管理。
 
 ## Approval 语义
 

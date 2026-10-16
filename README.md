@@ -47,7 +47,7 @@ Configure a working default model and credentials in ordinary Pi, then start the
 pi-work serve
 ```
 
-1. The command starts in the background and returns after readiness. Open the printed local Web URL and connect with the Token in the printed `tokenFile`, or specify your own with `--set-token 'YOUR_LONG_RANDOM_TOKEN'`. The page header lets you select English or Chinese.
+1. The command starts in the background and returns after readiness. Open the printed local Web URL and connect with the printed `apiToken`. `--set-token 'YOUR_LONG_RANDOM_TOKEN'` selects a temporary Token (at least 12 characters) for this process only; without it, the original Token file is used. The page header lets you select English or Chinese.
 2. Click **New Goal**, enter your goal, and choose a project subdirectory such as `demo`. The page displays the workspace root and creates a missing subdirectory.
 3. Discuss the design with AI or edit the Core Goal draft directly. **Save draft** saves your changes without starting execution.
 4. Once the scope and acceptance criteria are ready, click **Complete design and start research** to start planning, execution, handoff, and review.
@@ -55,7 +55,7 @@ pi-work serve
 
 New configurations listen on `0.0.0.0:43117`; remote browsers use the server's IP or hostname. Existing explicit host settings are preserved; `--host 0.0.0.0` overrides one launch, and `--host 127.0.0.1` keeps it local-only. The Token grants control of the workbench. HTTP is unencrypted: use HTTPS, a VPN, or an SSH tunnel on untrusted networks.
 
-Use `pi-work logs --console --follow` to view background stdout/stderr and `pi-work stop --keep-process` to stop safely. For foreground execution and an interactive Token display, use `pi-work serve --front` / `-f`. Background mode survives CLI/terminal closure, hides Tokens in logs, and does not install a startup service or automatically restart after a crash.
+Use `pi-work logs --console --follow` to view background stdout/stderr and `pi-work stop --keep-process` to stop safely. Use `pi-work serve --front` / `-f` for foreground execution. Both modes print the effective Token by default; `--hide-token` hides it from startup output. A temporary Token never overwrites the original file or enters daemon logs; the next launch without `--set-token` uses the file again. Background mode survives CLI/terminal closure without installing a startup service or automatically restarting after a crash.
 
 See the [complete tutorial](docs/user-guide.md#tutorial-complete-a-goal-from-start-to-finish) for a worked example.
 

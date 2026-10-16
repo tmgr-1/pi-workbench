@@ -50,7 +50,7 @@ export async function startBackground(config, flags = {}) {
       detached: true,
       stdio: ["ignore", log.fd, log.fd, "ipc"],
     });
-    const address = await new Promise((resolvePromise, reject) => {
+    const ready = await new Promise((resolvePromise, reject) => {
       const finish = (error, value) => {
         clearTimeout(timeout);
         child.off("error", failed);
@@ -63,7 +63,7 @@ export async function startBackground(config, flags = {}) {
       const exited = (code, signal) => finish(new Error(`Background Controller exited before becoming ready (${signal || code})`));
       const disconnected = () => finish(new Error("Background Controller disconnected before becoming ready"));
       const message = value => {
-        if (value?.type === "pi-work.ready") finish(null, value.address);
+        if (value?.type === "pi-work.ready") finish(null, value);
         else if (value?.type === "pi-work.failed") finish(new Error(value.message));
       };
       const timeout = setTimeout(() => finish(new Error("Background Controller did not become ready within 30 seconds")), 30_000);
@@ -71,13 +71,13 @@ export async function startBackground(config, flags = {}) {
       child.once("exit", exited);
       child.once("disconnect", disconnected);
       child.on("message", message);
-      // The supplied token travels only over private IPC, never in the child's
-      // command line, environment, startup acknowledgement, or log output.
-      child.send({ type: "pi-work.start", apiToken: flags["set-token"] }, error => { if (error) failed(error); });
+      // The child never receives a Token through argv/env or prints it to its
+      // log. It returns the effective Token over IPC only for launcher display.
+      child.send({ type: "pi-work.start", apiToken: flags["set-token"], revealToken: !flags["hide-token"] }, error => { if (error) failed(error); });
     });
     if (child.connected) child.disconnect();
     child.unref();
-    return { background: true, pid: child.pid, ...address, logFile, tokenFile: config.service.tokenFile, tokenReplaced: flags["set-token"] !== undefined };
+    return { background: true, pid: child.pid, ...ready.address, logFile, tokenFile: config.service.tokenFile, tokenSource: flags["set-token"] === undefined ? "file" : "temporary", ...(!flags["hide-token"] ? { apiToken: ready.apiToken } : {}) };
   } catch (error) {
     if (child?.connected) child.disconnect();
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");

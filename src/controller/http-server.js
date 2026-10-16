@@ -68,6 +68,7 @@ export class HttpController {
   constructor(config, services) {
     this.config = config;
     this.store = services.store;
+    this.apiToken = services.apiToken;
     this.scheduler = services.scheduler;
     this.processManager = services.processManager;
     this.agentTools = services.agentTools;
@@ -142,7 +143,7 @@ export class HttpController {
   async authenticatePublic(request) {
     const header = request.headers.authorization ?? "";
     const candidate = header.startsWith("Bearer ") ? header.slice(7) : "";
-    const expected = await this.store.token();
+    const expected = this.apiToken ?? await this.store.token();
     if (!tokenMatches(expected, candidate)) throw new PiWorkError("AUTH_REQUIRED", "A valid local bearer token is required");
   }
 

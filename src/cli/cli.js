@@ -254,7 +254,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     print(`Bind address: ${address.host}:${address.port}`);
     if (!["127.0.0.1", "::1"].includes(address.host)) print("Network access is enabled. Use this machine's IP/hostname remotely. HTTP does not encrypt tokens; use HTTPS, a VPN, or an SSH tunnel on untrusted networks.");
     if (!flags["hide-token"] && process.env[BACKGROUND_CHILD] !== "1") {
-      print(`API Token: ${await application.store.token()}`);
+      print(`API Token: ${await application.token()}`);
       print("Use this token to connect the Web UI. It grants local API access; do not share terminal logs. Use --hide-token to suppress it.");
     }
     await new Promise((resolvePromise, reject) => {
@@ -267,7 +267,10 @@ export async function runCli(argv = process.argv.slice(2)) {
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
-      notifyBackground({ type: "pi-work.ready", address }).catch(async error => { await stop(); reject(error); });
+      (async () => {
+        const apiToken = startup.revealToken ? await application.token() : undefined;
+        await notifyBackground({ type: "pi-work.ready", address, ...(apiToken !== undefined ? { apiToken } : {}) });
+      })().catch(async error => { await stop(); reject(error); });
     });
     return 0;
   }

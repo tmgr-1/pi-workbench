@@ -188,7 +188,7 @@ pi-work serve
 PI_WORK_CONFIG=/absolute/config.yaml pi-work serve
 ```
 
-启动命令等独立 Controller 就绪后退出，打印 PID、本地 URL、日志与 Token 文件位置。CLI 退出或关闭终端不会停止后台进程。请从 `service.tokenFile` 安全读取 Token，或通过 `pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'` 持久设置自己的 Token；已有 Token 也会被替换，应先停止旧 Controller。要求 16–4096 个 bearer-token 字符，建议至少 32 位随机字符。参数可能进入 shell 历史或启动命令参数，不要分享完整命令；后台子进程通过私有 IPC 接收，不打印 Token。
+启动命令等独立 Controller 就绪后退出，打印 PID、本地 URL、日志和 Token 文件位置、Token 来源与本次有效的 `apiToken`。CLI 退出或关闭终端不会停止后台进程。`pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'` 可指定本次进程使用的临时 Token，即使原文件已有 Token，也不会改写 `service.tokenFile`；下次不传此参数就使用原文件。最低 12 位、最多 4096 个 bearer-token 字符，建议更长的随机值。应先停止旧 Controller，再启动新进程。带 Token 的参数和回显都需要保护，可用 `--hide-token` 隐藏启动输出中的 Token，不要分享 shell 历史。后台子进程通过私有 IPC 接收，参数和环境中没有该凭据。
 
 ```bash
 pi-work logs --console --limit 100
@@ -198,7 +198,7 @@ pi-work stop --keep-process
 pi-work serve --front             # -f：先停止旧实例，再前台启动
 ```
 
-前台运行默认打印 Token，可用 `--hide-token` 隐藏；后台始终不打印 Token，stdout/stderr 追加到 `stateDir/logs/serve.log`（`0600`）。请按需在停机后清理旧控制台日志。原有 `pi-work logs` 仍读取结构化事件，不是控制台输出。不安装 systemd 服务，不提供登录/开机自启或崩溃自动重启。若自行包装为外部服务，请使用 `serve --front --hide-token` 并保留同一配置环境。
+前后台启动默认都回显实际 Token，`--hide-token` 可隐藏；后台模式只有启动 CLI 打印，后台进程的 stdout/stderr 日志 `stateDir/logs/serve.log`（`0600`）不打印启动 Token。临时 Token 只留在内存，通过同用户私有 `0600` Unix socket 让本机 CLI 和安全卸载检查管理当前进程，不改原 Token 文件；进程退出时通道关闭，崩溃后的失效 socket 在下次启动时核验并回收。请按需在停机后清理旧控制台日志。原有 `pi-work logs` 仍读取结构化事件，不是控制台输出。不安装 systemd 服务，不提供登录/开机自启或崩溃自动重启。若自行包装为外部服务，请使用 `serve --front --hide-token` 并保留同一配置环境。
 
 新配置默认监听 `0.0.0.0:43117`；升级不改写已有配置中显式填写的 `service.host`。`--host 0.0.0.0` 覆盖本次启动，修改 `service.host` 可持久更改；`--host 127.0.0.1` 则只允许本机访问。其他设备通过服务器 IP 或域名连接，通配监听时打印的回环 URL 留给本机 CLI 和 Agent 使用。Token 不加密 HTTP，请配置防火墙，在不可信网络中使用 HTTPS、VPN 或 SSH 隧道，详见[安全模型](security.zh-CN.md)。
 

@@ -13,7 +13,8 @@ import { PiAdapter } from "./pi/pi-adapter.js";
 import { Scheduler } from "./scheduler/scheduler.js";
 import { HttpController } from "./controller/http-server.js";
 import { assertPackageNotUninstalling } from "./install/lifecycle.js";
-import { validateApiToken, writeApiToken } from "./core/api-token.js";
+import { validateApiToken } from "./core/api-token.js";
+import { clearStaleRuntimeSocket, RuntimeCredentials } from "./core/runtime-credentials.js";
 
 export async function createApplication(options = {}) {
   if (options.apiToken !== undefined) validateApiToken(options.apiToken);
@@ -27,7 +28,9 @@ export async function createApplication(options = {}) {
   const toolService = new ToolService(config, store, sandbox, browser, processManager);
   const agentTools = new AgentToolRouter(store, toolService, contextManager);
   const scheduler = new Scheduler(config, { store, pi, contextManager, browser });
-  const controller = new HttpController(config, { store, scheduler, processManager, agentTools, contextManager });
+  const controller = new HttpController(config, { store, scheduler, processManager, agentTools, contextManager, apiToken: options.apiToken });
+  const effectiveToken = () => options.apiToken ?? store.token();
+  const credentials = options.apiToken === undefined ? null : new RuntimeCredentials(config, effectiveToken);
   const runtimePath = join(config.paths.stateDir, "service.json");
   const serviceLock = new DirectoryLock(join(config.paths.stateDir, "locks", "service.lock"));
   let started = false;
@@ -44,6 +47,7 @@ export async function createApplication(options = {}) {
     scheduler,
     controller,
     runtimePath,
+    token: effectiveToken,
 
     async start() {
       if (started) return controller.address();
@@ -58,12 +62,11 @@ export async function createApplication(options = {}) {
             throw new Error(`Pi Workbench service is already running as PID ${stale.pid}`);
           }
         }
+        await clearStaleRuntimeSocket(config);
         await store.forceRecoverAgentSlot();
         await assertPackageNotUninstalling(config.meta.projectRoot);
+        const localTokenSocket = await credentials?.start();
         const address = await controller.start();
-        // Do not rotate a running instance's token or change it on bind failure.
-        // The stateDir service lock is held before reaching this boundary.
-        if (options.apiToken !== undefined) await writeApiToken(config, options.apiToken);
         const identity = await processIdentity(process.pid);
         await atomicJson(runtimePath, {
           schemaVersion: 1,
@@ -72,11 +75,14 @@ export async function createApplication(options = {}) {
           processStartTime: identity?.startTimeTicks ?? null,
           url: address.url,
           startedAt: new Date().toISOString(),
+          tokenSource: options.apiToken === undefined ? "file" : "temporary",
+          ...(localTokenSocket ? { localTokenSocket } : {}),
         });
         scheduler.start(address.url);
         started = true;
         return address;
       } catch (error) {
+        await credentials?.close().catch(() => {});
         await controller.close({ abortCurrent: false }).catch(() => {});
         await serviceLock.release();
         throw error;
@@ -93,6 +99,7 @@ export async function createApplication(options = {}) {
         }).catch((error) => {
           if (!closeOptions.ignoreErrors) throw error;
         });
+        await credentials?.close();
         const runtime = await readJson(runtimePath, null);
         if (runtime?.pid === process.pid) await rm(runtimePath, { force: true });
         await serviceLock.release();

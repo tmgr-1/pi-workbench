@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PiWorkError } from "../core/errors.js";
 import { readJson } from "../core/fs.js";
 import { localServiceUrl } from "../core/service-address.js";
+import { readRuntimeToken } from "../core/runtime-credentials.js";
 
 export class LocalApiClient {
   constructor(config) {
@@ -16,6 +17,8 @@ export class LocalApiClient {
   }
 
   async token() {
+    const runtime = await readJson(join(this.config.paths.stateDir, "service.json"), null);
+    if (runtime?.tokenSource === "temporary") return readRuntimeToken(this.config, runtime);
     try {
       return (await readFile(this.config.service.tokenFile, "utf8")).trim();
     } catch (error) {

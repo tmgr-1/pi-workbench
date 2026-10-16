@@ -130,11 +130,13 @@ pi-work serve [--config FILE] [--host ADDRESS] [--set-token TOKEN] [--front|-f |
 
 Web UI 新建 Goal 时会从认证后的系统状态读取并显示 `paths.workspaceRoot`。路径输入框只接收该根目录下的相对子目录，例如 `tutorial` 或 `team/tutorial`；目录不存在时由 Controller 安全创建。绝对路径、`.`、`..`、连续 `/` 和反斜杠会被拒绝。CLI 的路径规则见 `goal new`，两种入口最终都受同一个 workspace root 边界约束。
 
-后台启动命令会等待服务就绪，然后以 JSON 打印 Controller PID、监听地址、本地 URL、`logFile` 和 `tokenFile`，随后 CLI 退出。Controller 使用独立会话和进程组，不读取终端输入，stdout/stderr 写入 `stateDir/logs/serve.log`；CLI 退出或终端关闭后仍继续运行，并忽略 SIGHUP。后台输出不打印 Token，请安全读取所指的 Token 文件，或按下文指定自己的 Token。不安装 systemd 服务，不提供登录/开机自启、崩溃自动重启或重启电脑后继续运行的保证。
+后台启动命令会等待服务就绪，然后以 JSON 打印 Controller PID、监听地址、本地 URL、`logFile`、`tokenFile`、`tokenSource` 和本次有效的 `apiToken`，随后 CLI 退出。`--hide-token` 可省略回显中的 `apiToken`。Controller 使用独立会话和进程组，不读取终端输入，stdout/stderr 写入 `stateDir/logs/serve.log`，但后台进程不会把启动 Token 写进该日志；CLI 退出或终端关闭后仍继续运行，并忽略 SIGHUP。不安装 systemd 服务，不提供登录/开机自启、崩溃自动重启或重启电脑后继续运行的保证。
 
 新配置默认监听 `0.0.0.0:43117`（全部 IPv4 接口），已有配置中明确填写的 `service.host` 不会被改写。`--host ADDRESS` 优先于环境变量 `PI_WORK_HOST` 和配置文件，覆盖本次监听地址；`127.0.0.1` 仅本机可访问，`::` 为 IPv6 通配监听。通配监听时打印的 URL 使用回环地址，供本机 CLI 与 Agent RPC 连接；其他设备应访问服务器实际 IP 或域名，不要填写 `0.0.0.0`。请限制开放端口，在不可信网络中配合 HTTPS、VPN 或 SSH 隧道；Token 不会加密 HTTP。
 
-`--set-token TOKEN` 会原子替换已有的 `service.tokenFile`，权限保持 `0600`，后续启动及重装继续使用该 Token。旧 Token 随即失效，已打开的网页需要重新连接。应先安全停止已有 Controller；重复启动被拒绝时不会覆盖正在使用的 Token。Token 长度为 16–4096 个 ASCII bearer-token 字符（字母、数字、`._~+/-`，末尾可有 `=`），建议至少 32 位随机字符，不要用易猜密码。参数值可能留在 shell 历史和启动命令参数中，不要分享完整命令；后台子进程通过私有 IPC 接收它，自己的参数、环境和日志不包含 Token。多个配置共用 Token 文件时也会共同使用替换后的凭据，需要独立认证时请分别设置 Token 文件。
+`--set-token TOKEN` 只覆盖本次 Controller 进程的认证，优先于 `service.tokenFile`，不会改写原文件，即使原文件已有 Token 也是如此。若两个 Token 不同，本进程只接受临时 Token，不接受原文件 Token；其他实例不受影响。进程退出（包括崩溃）后，下次不带 `--set-token` 启动便重新使用原文件。最低 **12 位**、最多 4096 个 ASCII bearer-token 字符（字母、数字、`._~+/-`，末尾可有 `=`），建议用更长的随机值。启动另一个实例前应先安全停止已有 Controller。参数可能进入 shell 历史或启动命令参数，启动默认也会回显本次 Token，不要分享这些内容；后台子进程通过私有 IPC 接收，不会把 Token 放入自己的参数、环境或日志。
+
+临时 Token 只在内存里，不写入 `service.json` 或临时凭据文件。本机 `status`、`stop` 和卸载检查通过同用户私有 Unix socket（`stateDir/cli-token.sock`，权限 `0600`）读取本次凭据，并先核验 Controller PID/启动身份，因此不需要额外输入 Token。正常退出会删除 socket，崩溃后的下次启动会回收已确认失效的 socket；socket 文件不保存 Token 字节，也没有通过 HTTP 提供读取凭据的接口。首次启动如果还没有 Token 文件，初始化会另行生成一个独立随机文件 Token，供未来默认启动使用，不会把临时 Token 当作文件默认值。
 
 前台运行时打印本地 URL 与 API Token，`--hide-token` 可隐藏 Token。不要分享含 Token 的终端输出。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
 
@@ -770,7 +772,7 @@ pi-work open
 pi-work status --json
 ```
 
-直接使用终端 A 启动回显中的 `API Token`。若选择了 `--hide-token`，从配置的 `service.tokenFile` 安全读取；默认位置是 `${HOME}/.config/pi-work/api-token`。
+直接使用终端 A 启动回显中的 `API Token`。若用了 `--hide-token` 且指定了 `--set-token`，使用自己指定的值；否则从原 `service.tokenFile` 安全读取，默认位置是 `${HOME}/.config/pi-work/api-token`。
 
 在 UI 中点击“设置 API Token”。浏览器仅把 token 放在当前标签页的 `sessionStorage`。健康检查和 OpenAPI 可匿名访问，其余公开 API 需要 bearer token。
 

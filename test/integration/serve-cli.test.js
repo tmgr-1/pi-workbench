@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { appendFile, readFile, stat } from "node:fs/promises";
+import { appendFile, lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture } from "../helpers.js";
 import { StateStore } from "../../src/store/state-store.js";
@@ -39,17 +39,20 @@ async function waitUntil(callback) {
 
 async function stop(fx) { await run(fx, ["stop", "--keep-process"]).catch(() => {}); }
 
-test("default background survives launcher exit and SIGHUP, replaces tokens, hides credentials and reuses lifecycle checks", { timeout: 35_000 }, async t => {
+test("temporary background Token is printed, stays memory-only, and reverts to the untouched file Token after exit", { timeout: 35_000 }, async t => {
   const fx = await fixture({ port: await freePort() });
   t.after(async () => { await stop(fx); await fx.cleanup(); });
   const store = await new StateStore(fx.config).initialize();
   const oldToken = await store.token();
-  const token = "background-test-token-0123456789abcdef";
+  const originalFile = await readFile(fx.config.service.tokenFile, "utf8");
+  const token = "TempToken_12";
   const launching = run(fx, ["serve", "--set-token", token]);
   const launcherPid = launching.child.pid;
   const result = await launching; // The CLI process has actually exited here.
   const started = JSON.parse(result.stdout);
   assert.equal(started.background, true);
+  assert.equal(started.apiToken, token, "launcher prints the effective temporary Token");
+  assert.equal(started.tokenSource, "temporary");
   assert.equal(started.host, "0.0.0.0");
   assert.equal(started.url, `http://127.0.0.1:${fx.config.service.port}`);
   assert.notEqual(started.pid, launcherPid);
@@ -63,7 +66,12 @@ test("default background survives launcher exit and SIGHUP, replaces tokens, hid
   const cmdline = await readFile(`/proc/${started.pid}/cmdline`, "utf8");
   const env = await readFile(`/proc/${started.pid}/environ`, "utf8");
   const consoleOutput = await readFile(started.logFile, "utf8");
-  for (const text of [result.stdout, result.stderr, cmdline, env, consoleOutput]) assert.ok(!text.includes(token), "no token in persistent child arguments/environment/logs or startup result");
+  const runtimeText = await readFile(join(fx.config.paths.stateDir, "service.json"), "utf8");
+  const runtime = JSON.parse(runtimeText);
+  for (const text of [result.stderr, cmdline, env, consoleOutput, runtimeText]) assert.ok(!text.includes(token), "temporary Token is never persisted or leaked through daemon argv/env/logs");
+  assert.ok((await lstat(runtime.localTokenSocket)).isSocket());
+  assert.equal((await stat(runtime.localTokenSocket)).mode & 0o777, 0o600);
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), originalFile);
   assert.match(consoleOutput, /Bind address: 0\.0\.0\.0/);
   const status = await run(fx, ["status", "--json"]);
   assert.ok(JSON.parse(status.stdout).runtime);
@@ -77,7 +85,10 @@ test("default background survives launcher exit and SIGHUP, replaces tokens, hid
   assert.equal((await fetch(`${started.url}/api/v1/health`)).status, 200);
   const otherToken = "must-not-replace-live-token-0123456789";
   await assert.rejects(run(fx, ["serve", "-b", "--set-token", otherToken]), /Background startup failed/);
-  assert.equal(await store.token(), token, "failed duplicate startup must not rotate the live token");
+  assert.equal(await store.token(), oldToken, "duplicate startup must not touch the historical Token");
+  assert.equal((await fetch(`${started.url}/api/v1/status`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
+  await run(fx, ["init"]);
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), originalFile, "init cannot overwrite the historical file or reset the live override");
   const processes = (await scanPiWorkProcesses(packageRoot)).filter(entry => entry.pid === started.pid);
   assert.equal(processes.length, 1);
   assert.equal(processes[0].command, "serve");
@@ -89,15 +100,21 @@ test("default background survives launcher exit and SIGHUP, replaces tokens, hid
   assert.ok(!logResult.stdout.includes(token));
   const stopped = await prepareUninstall({ packageRoot, stopService: true }, dependencies);
   assert.equal(stopped.stoppedServices, 1);
-  assert.equal(await store.token(), token, "selected token persists after shutdown");
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), originalFile);
+  await assert.rejects(lstat(runtime.localTokenSocket), { code: "ENOENT" });
   const restarted = JSON.parse((await run(fx, ["serve", "--background"])).stdout);
-  assert.equal((await fetch(`${restarted.url}/api/v1/status`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
+  assert.equal(restarted.apiToken, oldToken, "next launch prints and uses the original file Token");
+  assert.equal(restarted.tokenSource, "file");
+  assert.equal((await fetch(`${restarted.url}/api/v1/status`, { headers: { authorization: `Bearer ${oldToken}` } })).status, 200);
+  assert.equal((await fetch(`${restarted.url}/api/v1/status`, { headers: { authorization: `Bearer ${token}` } })).status, 401);
 });
 
 test("foreground opt-in remains attached and console follow exits without stopping the Controller", { timeout: 25_000 }, async t => {
   const fx = await fixture({ port: await freePort() });
   t.after(async () => { await stop(fx); await fx.cleanup(); });
   const started = JSON.parse((await run(fx, ["serve", "-b", "--host", "127.0.0.1"])).stdout);
+  const originalFile = await readFile(fx.config.service.tokenFile, "utf8");
+  assert.equal(started.apiToken, originalFile.trim(), "default background launch prints its file Token");
   assert.equal(started.host, "127.0.0.1");
   const follower = spawn(process.execPath, [cli, "logs", "--console", "--follow", "--limit", "1"], { env: environment(fx), stdio: ["ignore", "pipe", "pipe"] });
   let followed = ""; follower.stdout.on("data", chunk => { followed += chunk.toString(); });
@@ -118,11 +135,75 @@ test("foreground opt-in remains attached and console follow exits without stoppi
   await waitUntil(() => output.includes("Bind address"));
   assert.equal(JSON.parse(await readFile(join(fx.config.paths.stateDir, "service.json"), "utf8")).pid, foreground.pid);
   assert.equal(foreground.exitCode, null, "foreground CLI stays attached");
-  assert.equal((await readFile(fx.config.service.tokenFile, "utf8")).trim(), foregroundToken);
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), originalFile);
   assert.ok(!output.includes(foregroundToken), "--hide-token also applies to a foreground replacement");
   assert.equal((await fetch(`${started.url}/api/v1/status`, { headers: { authorization: `Bearer ${foregroundToken}` } })).status, 200);
   foreground.kill("SIGTERM");
   assert.equal(await foregroundEnded, 0);
+});
+
+test("hide-token suppresses the launcher's temporary Token, while foreground prints its effective Token", { timeout: 25_000 }, async t => {
+  const fx = await fixture({ port: await freePort() });
+  t.after(async () => { await stop(fx); await fx.cleanup(); });
+  const hiddenToken = "HiddenTok_12";
+  const result = await run(fx, ["serve", "--hide-token", "--set-token", hiddenToken]);
+  const started = JSON.parse(result.stdout);
+  assert.equal(started.tokenSource, "temporary");
+  assert.equal(Object.hasOwn(started, "apiToken"), false);
+  assert.ok(!result.stdout.includes(hiddenToken));
+  const original = await readFile(fx.config.service.tokenFile, "utf8");
+  assert.notEqual(original.trim(), hiddenToken, "first-ever temporary launch still creates an independent default file Token");
+  await run(fx, ["status"]);
+  await stop(fx);
+  const visibleToken = "VisibleTok12";
+  const child = spawn(process.execPath, [cli, "serve", "--front", "--set-token", visibleToken], { env: environment(fx), stdio: ["ignore", "pipe", "pipe"] });
+  let output = ""; child.stdout.on("data", chunk => { output += chunk.toString(); });
+  const ended = new Promise(resolvePromise => child.once("exit", code => resolvePromise(code)));
+  t.after(() => { if (child.exitCode === null) child.kill("SIGTERM"); });
+  await waitUntil(() => output.includes(`API Token: ${visibleToken}`));
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), original);
+  assert.equal((await fetch(`${started.url}/api/v1/status`, { headers: { authorization: `Bearer ${visibleToken}` } })).status, 200);
+  await stop(fx);
+  assert.equal(await ended, 0);
+});
+
+test("after a temporary-Token Controller crashes the next plain serve recovers its socket and uses the original file Token", { timeout: 25_000 }, async t => {
+  const fx = await fixture({ port: await freePort() });
+  t.after(async () => { await stop(fx); await fx.cleanup(); });
+  const store = await new StateStore(fx.config).initialize();
+  const original = await readFile(fx.config.service.tokenFile, "utf8");
+  const child = spawn(process.execPath, [cli, "serve", "--front", "--hide-token", "--set-token", "CrashToken12"], { env: environment(fx), stdio: ["ignore", "pipe", "pipe"] });
+  let output = ""; child.stdout.on("data", chunk => { output += chunk.toString(); });
+  const ended = new Promise(resolvePromise => child.once("exit", (code, signal) => resolvePromise(signal)));
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); });
+  await waitUntil(() => output.includes("Bind address"));
+  const runtime = JSON.parse(await readFile(join(fx.config.paths.stateDir, "service.json"), "utf8"));
+  child.kill("SIGKILL");
+  assert.equal(await ended, "SIGKILL");
+  assert.equal(await store.token(), original.trim());
+  const restarted = JSON.parse((await run(fx, ["serve"])).stdout);
+  assert.equal(restarted.apiToken, original.trim());
+  assert.equal(restarted.tokenSource, "file");
+  await assert.rejects(lstat(runtime.localTokenSocket), { code: "ENOENT" });
+  assert.equal((await fetch(`${restarted.url}/api/v1/status`, { headers: { authorization: "Bearer CrashToken12" } })).status, 401);
+  assert.equal(await readFile(fx.config.service.tokenFile, "utf8"), original);
+});
+
+test("a temporary override cannot change another instance sharing the historical Token file", { timeout: 25_000 }, async t => {
+  const first = await fixture({ port: await freePort() });
+  const second = await fixture({ port: await freePort() });
+  second.config.service.tokenFile = first.config.service.tokenFile;
+  t.after(async () => { await stop(second); await stop(first); await second.cleanup(); await first.cleanup(); });
+  const store = await new StateStore(first.config).initialize();
+  const original = await store.token();
+  const current = JSON.parse((await run(first, ["serve", "--set-token", "FirstToken12"])).stdout);
+  const other = JSON.parse((await run(second, ["serve"])).stdout);
+  assert.equal(other.apiToken, original);
+  assert.equal(await store.token(), original);
+  for (const fx of [first, second]) await run(fx, ["status"]);
+  assert.equal((await fetch(`${current.url}/api/v1/status`, { headers: { authorization: `Bearer ${original}` } })).status, 401);
+  assert.equal((await fetch(`${other.url}/api/v1/status`, { headers: { authorization: `Bearer ${original}` } })).status, 200);
+  assert.equal((await fetch(`${other.url}/api/v1/status`, { headers: { authorization: "Bearer FirstToken12" } })).status, 401);
 });
 
 test("serve rejects invalid tokens, conflicting modes, and reports bind errors without changing the token", { timeout: 20_000 }, async t => {
@@ -131,7 +212,8 @@ test("serve rejects invalid tokens, conflicting modes, and reports bind errors w
   const store = await new StateStore(fx.config).initialize();
   const token = await store.token();
   await assert.rejects(run(fx, ["serve", "-b", "-f"]), /mutually exclusive/);
-  await assert.rejects(run(fx, ["serve", "--set-token", "short"]), /16–4096/);
+  await assert.rejects(run(fx, ["serve", "--set-token", "short"]), /12–4096/);
+  await assert.rejects(run(fx, ["serve", "--set-token", "a".repeat(11)]), /12–4096/);
   await assert.rejects(run(fx, ["serve", "--set-token"]), /requires a value/);
   await assert.rejects(run(fx, ["logs", "--follow"]), /requires --console/);
   await assert.rejects(run(fx, ["logs", "--console", "--goal", "goal_0123456789ABCDEF"]), /--goal filters structured events/);

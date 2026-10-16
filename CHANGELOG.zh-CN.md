@@ -8,7 +8,7 @@
 
 ### 新增
 
-- `pi-work serve --set-token TOKEN` 原子覆盖已有 API Token 并持久保留；`--host` / `PI_WORK_HOST` 支持网络监听，通配监听时本机 CLI 和 Agent RPC 仍使用回环地址。
+- `pi-work serve --set-token TOKEN` 使用仅当前进程有效、只留在内存的临时 Token（最低 12 位），不改写原文件；本机 CLI 和安全卸载检查通过同用户、PID 核验的私有 Unix socket 管理，下次不传参数则恢复原文件。`--host` / `PI_WORK_HOST` 支持网络监听，通配监听时本机 CLI 和 Agent RPC 仍使用回环地址。
 - `pi-work logs --console [--follow] [--limit N]` 查看后台控制台 stdout/stderr，与原有结构化事件日志分开。
 - 与工作台标识一致的本地绿色 π SVG 标签页图标。
 - 英文 GitHub 首页、完整中英文指南、成对语言切换链接与文档目录。
@@ -19,7 +19,7 @@
 
 ### 变更
 
-- `pi-work serve` 默认启动独立后台 Controller，`--background` / `-b` 可显式选择；`--front` / `-f` 才以前台运行，外部服务包装器应同步增加该参数。命令等待就绪后返回 PID、URL、日志和 Token 文件位置，不打印 Token；CLI 退出、SIGHUP 不会停止后台进程。继续复用 PID/启动身份核验的停止与卸载逻辑，不安装 systemd 或提供开机/崩溃自动重启。
+- `pi-work serve` 默认启动独立后台 Controller，`--background` / `-b` 可显式选择；`--front` / `-f` 才以前台运行，外部服务包装器应同步增加该参数。命令等待就绪后返回 PID、URL、日志和 Token 文件位置，并打印本次有效 Token（`--hide-token` 可隐藏）；只有启动 CLI 回显，后台进程日志不记录。CLI 退出、SIGHUP 不会停止后台进程。继续复用 PID/启动身份核验的停止与卸载逻辑，不安装 systemd 或提供开机/崩溃自动重启。
 - 新配置默认监听 `0.0.0.0`，保留已有配置的显式 `service.host`。远程访问仍需 API Token，不可信网络上的 HTTP 应通过 HTTPS、VPN 或隧道保护。
 - 连接指示与 Token 设置合为“已连接/未连接”按钮，悬浮或键盘聚焦查看不含凭据的连接信息；重设标签页 Token 会取消旧认证流，验证失败或断流不再残留假“已连接”。手机页眉采用紧凑双语控件，在 320px 及以上保持单行。
 - 页眉控件统一胶囊风格，主题/语言改为圆形调色盘/翻译图标和页面自绘单选菜单，替代系统选择框和直接切换按钮；支持悬浮、点击/触摸、键盘导航、焦点安全关闭、当前选择勾选及视口边界定位，不新增依赖。
