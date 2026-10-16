@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>Pi Workbench</title>
   <link rel="icon" href="data:,">
+  <script src="/ui/theme-init.js"></script>
   <link rel="stylesheet" href="/ui/app.css">
 </head>
 <body>
@@ -16,12 +17,12 @@
     </a>
     <nav class="primary-nav" aria-label="Main navigation">
       <a href="#goals" data-view="goals" class="nav-item active">Goals</a>
-      <a href="#approvals" data-view="approvals" class="nav-item">Approvals <b id="approval-count">0</b></a>
       <a href="#process" data-view="process" class="nav-item">Process</a>
-      <a href="#system" data-view="system" class="nav-item">System</a>
+      <a href="#system" data-view="system" class="nav-item">System <b id="system-approval-count" aria-label="待审批总数">0</b></a>
     </nav>
     <div class="top-actions">
       <span id="connection" class="status-pill offline">未连接</span>
+      <label class="theme-picker"><span class="sr-only">主题</span><select id="theme-select" aria-label="主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
       <button id="locale-button" class="quiet" type="button">English</button>
       <button id="token-button" class="quiet">设置 API Token</button>
     </div>
@@ -39,20 +40,17 @@
           <div id="goal-list" class="goal-grid empty-card">尚无数据</div>
         </div>
         <div id="goal-workspace" hidden>
-          <header class="goal-heading">
-            <a id="back-to-goals" class="back-link" href="#goals">← 返回所有目标</a>
-            <div id="goal-identity" class="goal-identity"></div>
-          </header>
           <div class="goal-layout">
-            <nav id="goal-navigation" class="goal-sidebar" aria-label="Goal sections"></nav>
+            <aside class="goal-sidebar">
+              <header class="goal-heading">
+                <a id="back-to-goals" class="back-link" href="#goals">← 返回所有目标</a>
+                <div id="goal-identity" class="goal-identity"></div>
+              </header>
+              <nav id="goal-navigation" class="goal-navigation" aria-label="Goal sections"></nav>
+            </aside>
             <article id="goal-detail" class="detail-panel" aria-live="polite" aria-busy="false"></article>
           </div>
         </div>
-      </section>
-
-      <section id="view-approvals" class="view">
-        <div class="section-heading"><div><p class="eyebrow">Human boundary</p><h1>Approvals</h1><p>批准只进入后续权限快照，绝不会补执行原调用。</p></div><button id="refresh-approvals" class="quiet">刷新</button></div>
-        <div id="approval-list" class="stack"></div>
       </section>
 
       <section id="view-process" class="view">
@@ -64,6 +62,7 @@
       <section id="view-system" class="view">
         <div class="section-heading"><div><p class="eyebrow">Local control plane</p><h1>System</h1><p>仅绑定 loopback；所有非健康接口要求 bearer token。</p></div><div class="table-actions"><a class="back-link" href="/api/v1/openapi.yaml" target="_blank" rel="noopener">OpenAPI ↗</a><button id="refresh-system" class="quiet">刷新</button></div></div>
         <div id="system-grid" class="metric-grid"></div>
+        <article class="detail-panel system-approvals"><h2>待审批目标</h2><p class="hint">审批请进入对应目标的 02 栏处理；授权范围和决定不会跨目标共享。</p><div id="pending-approval-goals" class="stack"></div></article>
         <article class="detail-panel"><h2>最近事件</h2><div id="event-list" class="event-list"></div></article>
       </section>
     </main>

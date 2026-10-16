@@ -2,6 +2,8 @@
 // Real controller/store/process manager; no Scheduler, Pi, or paid model calls.
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { atomicJson } from "../../src/core/fs.js";
 import { StateStore } from "../../src/store/state-store.js";
 import { ProcessManager } from "../../src/process/process-manager.js";
 import { HttpController } from "../../src/controller/http-server.js";
@@ -40,6 +42,10 @@ try {
     const item = await store.readWorkItem(decision.workItemId);
     await store.createContext(goal.id, { workItemId: item.id, kind: "DOCUMENT", title: `${title} 测试证据`, summary: "独立目标上下文", content: "Only this Goal's fixture evidence. <script>not executable</script>", source: { type: "manual-test" } });
     for (let index = 0; index < 4; index += 1) await store.requestApproval({ goalId: goal.id, workItemId: item.id, runId: "run_00000000000000WEBQA", type: "filesystem.read", reason: `${title} approval ${index + 1}`, requestedScope: { path: `/opt/web-fixture-${workspaceSubpath}-${index}`, access: "read", recursive: false } });
+    // Represent a historical expiry; current human requests never expire.
+    const old = await store.requestApproval({ goalId: goal.id, workItemId: item.id, runId: "run_00000000000000WEBQA", type: "filesystem.read", reason: `${title} historical expiry`, requestedScope: { path: `/opt/web-fixture-${workspaceSubpath}-expired`, access: "read", recursive: false } });
+    const decided = await store.decideApproval(old.id, { decision: "deny" }, old.revision);
+    await atomicJson(join(store.goalDir(goal.id), "approvals", `${old.id}.json`), { ...decided, status: "EXPIRED", expiresAt: "2020-01-01T00:00:00.000Z" });
     return { goal: await store.readGoal(goal.id), item };
   }
   const waiting = await workingGoal("研究样例 · 等待回答", "waiting");

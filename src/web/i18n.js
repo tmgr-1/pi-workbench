@@ -1,5 +1,16 @@
 // UI-only translations. Goal content, AI output, file paths, IDs, and diagnostics stay unchanged.
 export const translations = Object.freeze({
+  "主题": "Theme",
+  "跟随系统": "System theme",
+  "浅色": "Light",
+  "深色": "Dark",
+  "待审批总数": "Total pending approvals",
+  "待审批总数：{count}": "Total pending approvals: {count}",
+  "待审批目标": "Goals awaiting approval",
+  "审批请进入对应目标的 02 栏处理；授权范围和决定不会跨目标共享。": "Handle approvals in section 02 of the corresponding Goal. Scopes and decisions are never shared across Goals.",
+  "仅处理此目标的审批申请与授权历史。": "Approval requests and grant history for this Goal only.",
+  "当前没有待审批请求。": "No pending approval requests.",
+  "此目标暂无审批记录。": "This Goal has no approval records yet.",
   "Goal sections": ["目标内导航", "Goal sections"],
   "← 返回所有目标": "← Back to all Goals",
   "OpenAPI ↗": "OpenAPI ↗",

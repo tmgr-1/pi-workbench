@@ -476,8 +476,12 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       const navigationModule = await fetch(`${baseUrl}/ui/navigation.js`);
       assert.equal(navigationModule.status, 200);
       const navigationText = await navigationModule.text();
-      for (const id of ["core", "status", "directions", "work", "logs"]) assert.ok(navigationText.includes(`id: "${id}"`), id);
+      for (const id of ["core", "approvals", "status", "directions", "work", "logs"]) assert.ok(navigationText.includes(`id: "${id}"`), id);
       assert.match(navigationText, /export function groupByGoal/);
+      assert.doesNotMatch(upgradedUi, /data-view="approvals"/);
+      assert.match(upgradedUi, /id="system-approval-count"/);
+      assert.match(upgradedUi, /id="theme-select"/);
+      for (const file of ["theme-init.js", "theme.js"]) assert.equal((await fetch(`${baseUrl}/ui/${file}`)).status, 200, file);
       const thisTime = await api("POST", `/api/v1/approvals/${migratedApproval.id}/decision`, { decision: "approve", grantMode: "once" }, { "if-match": `"${migratedApproval.revision}"` });
       assert.equal(thisTime.grantMode, "once");
       assert.equal(thisTime.boundWorkItemId, null);

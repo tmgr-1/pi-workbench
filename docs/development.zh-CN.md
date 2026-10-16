@@ -64,7 +64,7 @@ E2E 会派生真实进程、打开 loopback 端口并启动 Chrome，应在受�
 
 ## Chrome MCP 前端验收
 
-前端改动还需要浏览器实际操作和截图，不能只测 API。使用固定测试端口 43118 的[隔离前端夹具与检查清单](../test/manual/README.zh-CN.md)，它提供 Goal、审批、进程历史和真实本地进程输出，不调用模型。不要复用用户正在运行的 Controller 或实际目标数据。浏览器回归表达式覆盖分区导航、异步竞态、未保存输入、目标独立事件流和按目标分组；手工步骤覆盖新建/编辑、审批、打断、删除、停止进程及响应式布局。
+前端改动还需要浏览器实际操作和截图，不能只测 API。使用固定测试端口 43118 的[隔离前端夹具与检查清单](../test/manual/README.zh-CN.md)，它提供 Goal、审批、进程历史和真实本地进程输出，不调用模型。不要复用用户正在运行的 Controller 或实际目标数据。浏览器回归表达式覆盖分区导航、异步竞态、未保存输入、目标独立事件流、目标内审批、系统计数和主题；手工步骤覆盖新建/编辑、审批、打断、删除、停止进程、系统主题变化、偏好记忆及响应式布局。
 
 ## 构建和包内容
 
@@ -91,7 +91,7 @@ E2E 会派生真实进程、打开 loopback 端口并启动 Chrome，应在受�
 | `src/browser/` | Chrome CDP、隔离 profile 和 egress proxy |
 | `src/process/` | 唯一长期 Process Slot |
 | `src/controller/` | loopback HTTP、SSE、认证与静态 UI |
-| `src/web/` | 原生 JavaScript UI、hash 路由、目标内分区、翻译及按目标分组的审批/进程 |
+| `src/web/` | 原生 JavaScript UI、hash 路由、目标内分区与审批、按目标分组的进程、翻译及浅色/深色/跟随系统主题 |
 | `src/tools/` | 受控文件/Shell/Web/Browser/Process 工具 |
 
 ## 设计不变量

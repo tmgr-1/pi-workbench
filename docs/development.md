@@ -63,7 +63,7 @@ E2E tests spawn real processes, open loopback ports, and launch Chrome. Run them
 
 ## Chrome MCP frontend checks
 
-Frontend changes also require real browser interaction, including screenshots, not only API tests. Use the [isolated frontend fixture and checklist](../test/manual/README.md) on the fixed QA port 43118. It supplies Goals, approvals, process history, and real local process output without model calls. Never reuse the user's live Controller or Goal data. The browser regression expression checks panel navigation, async races, dirty input, scoped event streams, and Goal grouping; manual steps cover creation/editing, approval decisions, interruption, deletion, process stopping, and responsive layouts.
+Frontend changes also require real browser interaction, including screenshots, not only API tests. Use the [isolated frontend fixture and checklist](../test/manual/README.md) on the fixed QA port 43118. It supplies Goals, approvals, process history, and real local process output without model calls. Never reuse the user's live Controller or Goal data. The browser regression expression checks panel navigation, async races, dirty input, scoped event streams, Goal-owned approvals, System counts, and themes; manual steps cover creation/editing, approval decisions, interruption, deletion, process stopping, OS theme changes, persistence, and responsive layouts.
 
 ## Build and package contents
 
@@ -90,7 +90,7 @@ Keep current English and Simplified Chinese documentation synchronized. The defa
 | `src/browser/` | Chrome CDP, isolated profiles, and egress proxy |
 | `src/process/` | Single long-running Process Slot |
 | `src/controller/` | Loopback HTTP, SSE, authentication, and static UI |
-| `src/web/` | Vanilla JavaScript UI, hash routes, per-Goal panels, translations, and Goal-grouped approvals/processes |
+| `src/web/` | Vanilla JavaScript UI, hash routes, per-Goal panels/approvals, grouped processes, translations, and Light/Dark/System themes |
 | `src/tools/` | Controlled file/Shell/Web/Browser/Process tools |
 
 ## Design invariants

@@ -598,29 +598,40 @@ The Web header switches between “中文” and “English”. This changes UI 
 
 #### Workbench navigation
 
-The first row contains the primary **Goals / Approvals / Process / System** sections. **Goals** shows cards with each Goal's title, state, initial-goal summary, workspace, active Core Goal revision, and pending approval count. **New Goal** is also here.
+The first row contains the primary **Goals / Process / System** sections. **Goals** shows cards with each Goal's title, state, initial-goal summary, workspace, active Core Goal revision, and pending approval count. **New Goal** is also here. Approvals are no longer a primary tab; the global pending badge is beside **System**.
 
-Opening a card keeps the primary navigation but replaces everything below it with that Goal's own detail workspace. **Back to all Goals** is at the upper left. The upper right identifies the Goal and shows its ID, Goal record revision, active Core Goal revision, and Goal State revision. These three revisions are not software versions.
+Opening a card keeps the primary navigation and enters that Goal's detail workspace. **Back to all Goals**, the title, state, ID, and brief revision data sit above the left navigation, not in a full-width second header. The right side starts directly with the selected panel. Goal record, active Core Goal, and Goal State revisions are not software versions. Long IDs are visually shortened; hover to see the full ID, whose original text remains selectable/copyable.
 
 The left navigation selects a single panel on the right:
 
 | Panel | Content and actions |
 | --- | --- |
-| Core Goal & design | Draft and AI discussion, save draft and complete design; after research starts, read the active goal, edit/save new revisions, inspect/activate revisions, and expand read-only design history |
-| Status & messages | State, stop reason, pause/resume and other task controls, Goal State document, answers or messages to Agents, and message history; permanent deletion appears here only for abandoned Goals |
-| Directions | Current and historical directions, failure counts, and associated planning/review records with raw details |
-| Work & history | Work Item Brief, Handoff, permission/budget details, context references, and Supervisor planning/review history |
-| Logs | This Goal's latest 200 structured events with raw details, plus stdout/stderr tails for its current or historical Managed Processes |
+| 01 Core Goal & design | Draft and AI discussion, save draft and complete design; after research starts, read the active goal, edit/save new revisions, inspect/activate revisions, and expand read-only design history |
+| 02 Approvals | Only this Goal's requests and grant history, pending first; This time, Always in this Goal, Reject, and Reject because. Its navigation badge shows this Goal's pending count |
+| 03 Status & messages | State, stop reason, pause/resume and other task controls, Goal State document, answers or messages to Agents, and message history; permanent deletion appears here only for abandoned Goals |
+| 04 Directions | Current and historical directions, failure counts, and associated planning/review records with raw details |
+| 05 Work & history | Work Item Brief, Handoff, permission/budget details, context references, and Supervisor planning/review history |
+| 06 Logs | This Goal's latest 200 structured events with raw details, plus stdout/stderr tails for its current or historical Managed Processes |
 
 Designing Goals open **Core Goal & design** by default; other Goals open **Status & messages**. Navigation refreshes the selected panel in place, without stacking every section into one long page. The URL retains the Goal and panel, supporting browser back/forward and returning to the same panel after reload. Panel changes, language changes, and live updates preserve unsaved drafts and messages in page memory. **Reloading or closing the page still loses unsaved text**; save important edits first.
 
-**Approvals** groups requests and history by Goal, showing the title, ID, pending count, and total count. Groups with pending requests come first. The four choices and exact authorization scope are unchanged; approval does not automatically resume a Goal. **Process** also groups by Goal. The active Managed Process appears in its group, without being duplicated as history. Inspect details, read stdout/stderr, or safely stop the active process group. A group title links directly to its Goal.
+On narrow screens, Goal identity and a horizontally scrollable section bar move above the panel. Swipe the bar to find other sections; navigation keeps the current section visible without scrolling the document.
 
-**System** retains global slots, runtime information, recent system events, and the OpenAPI link. Goal logs use a Goal-scoped event stream and do not mix in another Goal's events. They are not the complete raw Pi conversation transcript.
+Handle **Approvals** inside the corresponding Goal's **section 02**. The UI requests Goal-scoped data and checks ownership again, without mixing other Goals' requests. Grants remain restricted to this Goal and the exact scope; approval does not automatically resume a Goal. Historical expired records start collapsed, preserving opened disclosures across refreshes and language changes. **Process** remains grouped by Goal. The active Managed Process appears in its group, without being duplicated as history. Inspect details, read stdout/stderr, or safely stop the active process group. A group title links directly to its Goal.
+
+**System** adds a **Pending approvals** metric matching the badge beside its primary tab, counting only PENDING requests. The “Goals awaiting approval” summary links directly to each Goal's section 02; System has no cross-Goal decision buttons. The old `#approvals` address redirects to System. Global slots, runtime information, recent system events, and the OpenAPI link remain. Goal logs use a Goal-scoped event stream and do not mix in another Goal's events. They are not the complete raw Pi conversation transcript.
+
+#### Goal Design controls
 
 During Goal Design, only one AI round may be outstanding. **Send to AI and update draft** stays disabled while the round is queued, replying, editing, or stopping. You can keep editing your input; live refreshes preserve it. The backend also rejects additional messages while busy rather than creating extra design jobs.
 
 **Interrupt AI thinking and editing** cancels a queued round or stops the current design Agent, and cancels this Goal's other pending design jobs. Sending remains disabled until stopping finishes. Then edit and send again, or explicitly choose **Retry AI design**. Saved drafts, conversation, and unsaved edits in the current page remain; late output from the canceled round cannot overwrite the draft. Interruption never automatically retries, abandons the Goal, or starts research. Closing the page still loses unsaved page-local edits.
+
+#### Appearance
+
+The header theme selector offers **Light / Dark / System theme**, defaulting to the system. Automatic mode follows OS appearance changes immediately; an explicit Light or Dark choice is not overridden by the OS. Themes cover content, editors, approvals, logs, dialogs, and notifications. Switching never reloads the Goal or discards unsaved input.
+
+The choice is saved in this browser origin's `localStorage`, survives reloads, and synchronizes with other tabs on the same origin. It does not change pi-work configuration or other devices' preferences. Clearing browser site data also clears this preference.
 
 ### `pi-work uninstall`
 

@@ -1,6 +1,7 @@
 // Hash routes keep the shell static, support browser history, and survive reloads.
 export const goalSections = Object.freeze([
   { id: "core", label: "Core Goal 与设计", description: "目标正文、编辑与设计对话。" },
+  { id: "approvals", label: "Approvals", description: "仅处理此目标的审批申请与授权历史。" },
   { id: "status", label: "状态与留言", description: "当前状态、停止原因、任务控制与留言。" },
   { id: "directions", label: "方向修订", description: "Supervisor 的方向选择、修订与失败记录。" },
   { id: "work", label: "工作与历史", description: "工作项、交接报告、规划复核历史与上下文。" },
@@ -10,7 +11,8 @@ export const goalSections = Object.freeze([
 export function parseRoute(hash) {
   const fallback = { view: "goals", goalId: null, section: null };
   const parts = String(hash).replace(/^#/, "").split("/");
-  if (["approvals", "process", "system"].includes(parts[0]) && parts.length === 1) return { ...fallback, view: parts[0] };
+  if (parts[0] === "approvals" && parts.length === 1) return { ...fallback, view: "system" };
+  if (["process", "system"].includes(parts[0]) && parts.length === 1) return { ...fallback, view: parts[0] };
   if (parts[0] !== "goals" || !parts[1] || parts.length > 3) return fallback;
   let goalId;
   try { goalId = decodeURIComponent(parts[1]); } catch { return fallback; }
@@ -24,6 +26,11 @@ export function goalHref(goalId, section = "status") {
 }
 
 export function defaultGoalSection(goal) { return goal?.state === "DESIGNING" ? "core" : "status"; }
+
+export function approvalsForGoal(records, goalId) {
+  if (!goalId) return [];
+  return records.filter(item => item.goalId === goalId).sort((left, right) => Number(right.status === "PENDING") - Number(left.status === "PENDING"));
+}
 
 export function groupByGoal(records, goals) {
   const known = new Map(goals.map(goal => [goal.id, goal]));
@@ -41,6 +48,7 @@ export function goalSectionPaths(goalId, section) {
   const base = `/api/v1/goals/${encodeURIComponent(goalId)}`;
   const paths = {
     core: { revisions: `${base}/core-goal/revisions`, design: `${base}/design` },
+    approvals: { approvals: `/api/v1/approvals?goalId=${encodeURIComponent(goalId)}` },
     status: { system: "/api/v1/status", workItems: `${base}/work-items`, messages: `${base}/messages` },
     directions: { directions: `${base}/directions`, cycles: `${base}/cycles` },
     work: { workItems: `${base}/work-items`, cycles: `${base}/cycles`, contexts: `${base}/contexts` },

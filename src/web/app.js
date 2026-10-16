@@ -2,7 +2,8 @@ import { dateTime, enumLabel, errorMessage, getLocale, hasTranslation, selectLoc
 import { canDeleteGoal, deleteGoalFromUi } from "./goal-deletion.js";
 import { expandedApprovalIds, nextApprovalExpiryDelay, renderApprovalCard } from "./approval-card.js";
 import { goalDesignControls } from "./goal-design-controls.js";
-import { defaultGoalSection, goalHref, goalSectionPaths, goalSections, groupByGoal, parseRoute } from "./navigation.js";
+import { approvalsForGoal, defaultGoalSection, goalHref, goalSectionPaths, goalSections, groupByGoal, parseRoute } from "./navigation.js";
+import { createThemeController } from "./theme.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
@@ -14,6 +15,7 @@ const state = {
   goalSection: null,
   goalsRenderVersion: 0,
   processRenderVersion: 0,
+  systemRenderVersion: 0,
   approvals: [],
   process: null,
   lastEventId: "",
@@ -40,6 +42,10 @@ setLocale(state.locale);
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const themeController = createThemeController({
+  root: document.documentElement, storage: localStorage, media: matchMedia("(prefers-color-scheme: dark)"),
+  onChange: preference => { $("#theme-select").value = preference; },
+});
 
 function element(tag, options = {}, children = []) {
   const node = document.createElement(tag);
@@ -57,7 +63,7 @@ function badge(value) { return element("span", { class: `badge ${value}`, text: 
 function code(value) { return element("code", { text: value ?? "—" }); }
 const coreSources = { USER_EDITED: "用户编辑", USER_CREATED: "用户新建", USER_ACCEPTED_SUPERVISOR_CANDIDATE: "用户确认 AI 候选", SUPERVISOR_CANDIDATE: "AI 更新的草稿（尚未激活）" };
 const sourceLabel = (source) => coreSources[source] ? t(coreSources[source]) : source;
-const viewLabels = { goals: "Goals", approvals: "Approvals", process: "Process", system: "System" };
+const viewLabels = { goals: "Goals", process: "Process", system: "System" };
 
 const staticText = [];
 const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -175,23 +181,36 @@ function renderGoalNavigation() {
   const focusedSection = nav.contains(document.activeElement) ? document.activeElement.dataset.goalSection : null;
   nav.replaceChildren(...goalSections.map((section, index) => {
     const link = element("a", { class: `section-link${section.id === state.goalSection ? " active" : ""}`, href: goalHref(state.selectedGoalId, section.id), "data-goal-section": section.id }, [element("span", { class: "section-number", text: String(index + 1).padStart(2, "0") }), element("span", { text: t(section.label) })]);
+    if (section.id === "approvals") link.append(element("b", { class: "section-count", "data-goal-approval-count": "true", text: String(state.goals.find(goal => goal.id === state.selectedGoalId)?.pendingApprovalCount ?? 0) }));
     if (section.id === state.goalSection) link.setAttribute("aria-current", "page");
     return link;
   }));
   if (focusedSection) $(`[data-goal-section="${focusedSection}"]`, nav)?.focus({ preventScroll: true });
+  // Mobile sections scroll horizontally. A different Goal/history entry must
+  // reveal its active section without scrollIntoView moving the document.
+  const active = $('[aria-current="page"]', nav);
+  if (active && nav.scrollWidth > nav.clientWidth) {
+    const bounds = nav.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.left < bounds.left) nav.scrollLeft -= bounds.left - item.left;
+    else if (item.right > bounds.right) nav.scrollLeft += item.right - bounds.right;
+  }
 }
 
 function renderGoalIdentity(goal) {
+  const identifier = code(goal.id);
+  identifier.title = goal.id;
   $("#goal-identity").replaceChildren(
     element("div", { class: "identity-title" }, [element("h1", { text: goal.title }), badge(goal.state)]),
     element("p", { text: t("目标版本 {revision} · Core Goal {core} · 状态文档 {goalState}", { revision: goal.revision, core: goal.activeCoreGoalRevision ?? "—", goalState: goal.latestGoalStateRevision ?? "—" }) }),
-    code(goal.id),
+    identifier,
   );
   document.title = `${goal.title} · Pi Workbench`;
 }
 
 function applyRoute() {
   const route = parseRoute(location.hash);
+  if (location.hash === "#approvals") history.replaceState(null, "", "#system");
   const goal = state.goals.find(item => item.id === route.goalId);
   const section = route.goalId ? route.section ?? defaultGoalSection(goal) : null;
   const changed = state.view !== route.view || state.selectedGoalId !== route.goalId || state.goalSection !== section;
@@ -206,6 +225,7 @@ function applyRoute() {
   $$(".view").forEach(item => item.classList.toggle("active", item.id === `view-${route.view}`));
   $("#goal-index").hidden = Boolean(route.goalId);
   $("#goal-workspace").hidden = !route.goalId;
+  $("#main-content").classList.toggle("goal-open", Boolean(route.goalId));
   if (changed) {
     state.goalRenderVersion += 1;
     state.goalEventAbort?.abort();
@@ -213,6 +233,8 @@ function applyRoute() {
     $("#goal-detail").replaceChildren(element("p", { class: "hint", text: t("正在加载…") }));
     $("#goal-detail").setAttribute("aria-busy", "false");
     $("#goal-identity").replaceChildren();
+    if ($("#approval-rejection-dialog").open) $("#approval-rejection-dialog").close();
+    state.rejectionApproval = null;
     window.scrollTo({ top: 0, behavior: "instant" });
   }
   if (route.goalId) {
@@ -222,7 +244,7 @@ function applyRoute() {
   } else {
     document.title = `${t(viewLabels[route.view])} · Pi Workbench`;
     if (!state.connectionError) {
-      const refresh = { goals: loadGoals, approvals: async () => { await Promise.all([loadGoals(), loadApprovals()]); }, process: async () => { await Promise.all([loadGoals(), loadProcess()]); }, system: refreshSystem }[route.view];
+      const refresh = { goals: loadGoals, process: async () => { await Promise.all([loadGoals(), loadProcess()]); }, system: async () => { await Promise.all([refreshSystem(), loadGoals(), loadApprovals()]); } }[route.view];
       refresh().catch(error => toast(error, true));
     }
   }
@@ -257,7 +279,7 @@ async function loadGoals() {
     card.append(meta);
     list.append(card);
   }
-  renderApprovals(); renderProcess();
+  renderApprovalSummary(); renderProcess();
   if (state.selectedGoalId) await renderGoal(state.selectedGoalId);
 }
 
@@ -501,7 +523,7 @@ async function renderGoalPanel(goalId, section, current) {
   if (!summary.cleanupPending && section === "status" && summary.latestGoalStateRevision) paths.goalState = `/api/v1/goals/${goalId}/goal-state`;
   const payload = Object.fromEntries(await Promise.all(Object.entries(paths).map(async ([key, path]) => [key, await api(path)])));
   const goal = summary;
-  const { revisions = { items: [] }, directions = { items: [] }, workItems = { items: [] }, design, contexts = { items: [] }, system, messages = { items: [] }, cycles = { items: [] }, goalState, processes } = payload;
+  const { revisions = { items: [] }, directions = { items: [] }, workItems = { items: [] }, design, contexts = { items: [] }, system, messages = { items: [] }, cycles = { items: [] }, goalState, processes, approvals } = payload;
   if (!current()) return;
   if (section === "status" && goal.state === "WAITING_HUMAN" && !goal.stopReason) {
     const cycles = await api(`/api/v1/goals/${goalId}/cycles`);
@@ -608,7 +630,7 @@ async function renderGoalPanel(goalId, section, current) {
       element("dt", { text: t("State") }), element("dd", {}, badge(goal.state)),
       element("dt", { text: t("Workspace") }), element("dd", {}, code(goal.workspacePath)),
       element("dt", { text: t("当前工作项") }), element("dd", {}, goal.activeWorkItemId ? element("a", { class: "back-link", href: goalHref(goal.id, "work"), text: goal.activeWorkItemId }) : t("none")),
-      element("dt", { text: t("待审批") }), element("dd", {}, element("a", { class: "back-link", href: "#approvals", text: String(goal.pendingApprovalCount) })),
+      element("dt", { text: t("待审批") }), element("dd", {}, element("a", { class: "back-link", href: goalHref(goal.id, "approvals"), text: String(goal.pendingApprovalCount) })),
     ]));
     if (goal.state === "DESIGNING") panel.append(element("p", {}, element("a", { class: "back-link", href: goalHref(goal.id, "core"), text: t("前往 Core Goal，讨论并完成目标设计 →") })));
   }
@@ -723,6 +745,7 @@ async function renderGoalPanel(goalId, section, current) {
     messageSection.append(recordTable([t("Type"), t("State"), t("Content"), t("Created")], messages.items.slice().reverse().map((message) => [enumLabel(message.type), badge(message.state), message.content, dateTime(message.createdAt)])));
     panel.append(messageSection);
   }
+  if (section === "approvals") panel.append(goalApprovalSection(goal, approvals.items, expandedApprovalIds(targetPanel)));
   if (section === "logs") {
     const logs = element("section", { class: "subsection" });
     logs.append(element("h3", { text: t("目标事件日志") }), element("p", { class: "hint", text: t("显示此目标最近 200 条事件；点击事件查看原始详情。进程输出可分别读取 stdout 和 stderr。") }), element("p", { class: "hint", id: "goal-log-status" }), element("div", { class: "event-list", id: "goal-event-list" }));
@@ -731,6 +754,8 @@ async function renderGoalPanel(goalId, section, current) {
   const expanded = new Set($$("details[data-disclosure][open]", targetPanel).map(item => item.dataset.disclosure));
   for (const disclosure of $$("details[data-disclosure]", panel)) disclosure.open = expanded.has(disclosure.dataset.disclosure);
   renderGoalIdentity(goal);
+  const approvalCount = $("[data-goal-approval-count]");
+  if (approvalCount) approvalCount.textContent = String(section === "approvals" ? approvalsForGoal(approvals.items, goal.id).filter(item => item.status === "PENDING").length : goal.pendingApprovalCount);
   targetPanel.replaceChildren(panel);
   if (section === "logs") {
     renderGoalEvents();
@@ -751,10 +776,9 @@ async function loadApprovals() {
   clearTimeout(state.approvalExpiryTimer);
   const expiryDelay = nextApprovalExpiryDelay(payload.items);
   state.approvalExpiryTimer = expiryDelay === null ? null : setTimeout(() => loadApprovals().catch(error => toast(error, true)), expiryDelay);
-  const pending = payload.items.filter((item) => item.status === "PENDING" && !state.deletedGoals.has(item.goalId));
-  $("#approval-count").textContent = String(pending.length);
   state.approvals = payload.items.filter(item => !state.deletedGoals.has(item.goalId));
-  renderApprovals();
+  renderApprovalSummary();
+  if (state.selectedGoalId && state.goalSection === "approvals") await renderGoal(state.selectedGoalId);
 }
 
 function goalGroupHeader(group, summary) {
@@ -764,38 +788,58 @@ function goalGroupHeader(group, summary) {
   return header;
 }
 
-function renderApprovals() {
-  const list = $("#approval-list");
-  const expanded = expandedApprovalIds(list);
-  list.replaceChildren();
-  if (!state.approvals.length) { list.append(element("div", { class: "empty-state", text: t("没有 Approval。") })); return; }
-  const groups = groupByGoal(state.approvals, state.goals).sort((left, right) => Number(right.items.some(item => item.status === "PENDING")) - Number(left.items.some(item => item.status === "PENDING")));
-  for (const group of groups) {
-    const section = element("section", { class: "goal-group", "data-approval-goal": group.goalId ?? "" });
-    section.append(goalGroupHeader(group, t("{pending} 项待审批 · 共 {count} 项", { pending: group.items.filter(item => item.status === "PENDING").length, count: group.items.length })));
-    const cards = element("div", { class: "stack" });
-    for (const approval of [...group.items].sort((left, right) => Number(right.status === "PENDING") - Number(left.status === "PENDING"))) {
-      if (state.rejectionApproval?.id === approval.id && approval.status === "PENDING") state.rejectionApproval = approval;
-      cards.append(renderApprovalCard(approval, {
-        element, badge, code, expanded: expanded.has(approval.id),
-        onDecision: async (item, decision) => {
-          if (decision === "deny-reason") {
-            state.rejectionApproval = item;
-            $("#approval-rejection-scope").textContent = `${item.goalId}\n${item.id}\n${JSON.stringify(item.requestedScope, null, 2)}`;
-            $("#approval-rejection-form").reset();
-            $("#approval-rejection-dialog").showModal();
-            return;
-          }
-          const body = decision === "deny" ? { decision: "deny" } : { decision: "approve", grantMode: decision };
-          try {
-            await mutate(`/api/v1/approvals/${item.id}/decision`, body, { "if-match": `\"${item.revision}\"` });
-            await loadApprovals();
-          } catch (error) { toast(error, true); }
-        },
-      }));
-    }
-    section.append(cards); list.append(section);
+function renderApprovalSummary() {
+  const pending = state.approvals.filter(item => item.status === "PENDING");
+  $("#system-approval-count").textContent = String(pending.length);
+  $("#system-approval-count").setAttribute("aria-label", t("待审批总数：{count}", { count: pending.length }));
+  const count = $('[data-metric="pending-approvals"] strong');
+  if (count) count.textContent = String(pending.length);
+  const goalCount = $("[data-goal-approval-count]");
+  if (goalCount) goalCount.textContent = String(state.goals.find(goal => goal.id === state.selectedGoalId)?.pendingApprovalCount ?? 0);
+  const target = $("#pending-approval-goals");
+  target.replaceChildren();
+  if (!pending.length) { target.append(element("p", { class: "hint", text: t("当前没有待审批请求。") })); return; }
+  for (const group of groupByGoal(pending, state.goals)) {
+    target.append(element("a", { class: "pending-goal-link", href: goalHref(group.goalId, "approvals"), "data-pending-goal": group.goalId }, [element("span", { text: group.goal?.title ?? group.goalId }), element("b", { text: t("{count} 项待审批", { count: group.items.length }) })]));
   }
+}
+
+function goalApprovalSection(goal, records, expanded) {
+  const items = approvalsForGoal(records, goal.id);
+  const section = element("section", { class: "subsection", "data-approval-goal": goal.id });
+  const refresh = element("button", { class: "quiet compact", text: t("刷新") });
+  refresh.addEventListener("click", async () => {
+    refresh.disabled = true;
+    try { await Promise.all([loadApprovals(), loadGoals()]); }
+    catch (error) { toast(error, true); }
+    finally { refresh.disabled = false; }
+  });
+  section.append(element("div", { class: "subhead" }, [element("p", { class: "hint", text: t("{pending} 项待审批 · 共 {count} 项", { pending: items.filter(item => item.status === "PENDING").length, count: items.length }) }), refresh]), element("p", { class: "hint", text: t("批准只进入后续权限快照，绝不会补执行原调用。") }));
+  const cards = element("div", { class: "stack approval-list", id: "approval-list" });
+  if (!items.length) cards.append(element("p", { class: "empty-state", text: t("此目标暂无审批记录。") }));
+  for (const approval of items) {
+    if (state.rejectionApproval?.id === approval.id && approval.status === "PENDING") state.rejectionApproval = approval;
+    cards.append(renderApprovalCard(approval, {
+      element, badge, code, expanded: expanded.has(approval.id),
+      onDecision: async (item, decision) => {
+        if (state.selectedGoalId !== goal.id || state.goalSection !== "approvals" || item.goalId !== goal.id) return;
+        if (decision === "deny-reason") {
+          state.rejectionApproval = item;
+          $("#approval-rejection-scope").textContent = `${item.goalId}\n${item.id}\n${JSON.stringify(item.requestedScope, null, 2)}`;
+          $("#approval-rejection-form").reset();
+          $("#approval-rejection-dialog").showModal();
+          return;
+        }
+        const body = decision === "deny" ? { decision: "deny" } : { decision: "approve", grantMode: decision };
+        try {
+          await mutate(`/api/v1/approvals/${item.id}/decision`, body, { "if-match": `\"${item.revision}\"` });
+          await Promise.all([loadApprovals(), loadGoals()]);
+        } catch (error) { toast(error, true); }
+      },
+    }));
+  }
+  section.append(cards);
+  return section;
 }
 
 async function loadProcess() {
@@ -935,7 +979,9 @@ async function streamGoalEvents(goalId) {
 }
 
 async function refreshSystem() {
+  const renderVersion = ++state.systemRenderVersion;
   const status = await api("/api/v1/status");
+  if (renderVersion !== state.systemRenderVersion) return;
   $("#workspace-root").textContent = status.runtime.workspaceRoot;
   const grid = $("#system-grid");
   grid.replaceChildren();
@@ -944,12 +990,18 @@ async function refreshSystem() {
     [t("Process slot"), enumLabel(status.processSlot.occupied ? status.processSlot.job.state : "FREE")],
     [t("Queued Goals"), status.scheduler.queuedGoalCount],
     [t("Active Goals"), `${status.goals.active}/${status.goals.total}`],
+    [t("待审批"), state.approvals.filter(item => item.status === "PENDING").length, "pending-approvals"],
     [t("Workbench"), status.runtime.version],
     [t("Pi contract"), status.runtime.piRequiredVersion],
     [t("Sandbox"), status.runtime.sandboxBackend],
     [t("Browser"), enumLabel(status.runtime.browserEnabled ? "ENABLED" : "DISABLED")],
   ];
-  for (const [label, value] of metrics) grid.append(element("article", { class: "metric" }, [element("small", { text: label }), element("strong", { text: String(value) })]));
+  for (const [label, value, key] of metrics) {
+    const metric = element("article", { class: "metric" }, [element("small", { text: label }), element("strong", { text: String(value) })]);
+    if (key) metric.dataset.metric = key;
+    grid.append(metric);
+  }
+  renderApprovalSummary();
 }
 
 function appendEvent(event) {
@@ -1010,6 +1062,10 @@ document.addEventListener("click", event => {
   event.preventDefault(); navigate(link.getAttribute("href"));
 });
 window.addEventListener("hashchange", applyRoute);
+$("#theme-select").addEventListener("change", event => themeController.setPreference(event.target.value));
+window.addEventListener("storage", event => {
+  if (event.storageArea === localStorage && (event.key === "pi-work-theme" || event.key === null)) themeController.setPreference(event.newValue, { persist: false });
+});
 $("#locale-button").addEventListener("click", async () => {
   state.locale = getLocale() === "zh-CN" ? "en-US" : "zh-CN";
   setLocale(state.locale);
@@ -1037,7 +1093,7 @@ $("#core-form").addEventListener("submit", async (event) => {
 $("#approval-rejection-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const item = state.rejectionApproval;
-  if (!item) return;
+  if (!item || item.goalId !== state.selectedGoalId || state.goalSection !== "approvals") return;
   const form = event.currentTarget;
   const submit = $("button[type=submit]", form);
   submit.disabled = true;
@@ -1048,14 +1104,13 @@ $("#approval-rejection-form").addEventListener("submit", async (event) => {
     $("#approval-rejection-dialog").close();
     state.rejectionApproval = null;
     form.reset();
-    await loadApprovals();
+    await Promise.all([loadApprovals(), loadGoals()]);
   } catch (error) { toast(error, true); }
   finally { submit.disabled = false; }
 });
 $$('[data-close]').forEach((button) => button.addEventListener("click", () => $(`#${button.dataset.close}`).close()));
-$("#refresh-approvals").addEventListener("click", () => loadApprovals().catch((error) => toast(error, true)));
 $("#refresh-process").addEventListener("click", () => loadProcess().catch((error) => toast(error, true)));
-$("#refresh-system").addEventListener("click", () => refreshSystem().catch((error) => toast(error, true)));
+$("#refresh-system").addEventListener("click", () => Promise.all([refreshSystem(), loadGoals(), loadApprovals()]).catch((error) => toast(error, true)));
 window.addEventListener("unhandledrejection", (event) => toast(event.reason instanceof Error ? event.reason : String(event.reason), true));
 
 applyRoute();
