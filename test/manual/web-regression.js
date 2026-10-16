@@ -37,7 +37,14 @@
     field.value = text; field.dispatchEvent(new Event("input", { bubbles: true }));
     return field;
   }
+  function choose(menu, value) {
+    document.querySelector(`#${menu}-button`).click();
+    const popup = document.querySelector(`#${menu}-menu`);
+    if (popup.hidden) throw new Error(`${menu} menu did not open`);
+    popup.querySelector(`[data-menu-value="${value}"]`).click();
+  }
   try {
+    check(!document.querySelector('#theme-select') && document.querySelectorAll('.header-icon-button svg').length === 2, "theme and language use icon buttons rather than a native select");
     check(!document.querySelector('[data-view="approvals"]') && document.querySelectorAll('.primary-nav [data-view]').length === 3, "approvals are not a global primary tab");
     for (const section of ["core", "approvals", "status", "directions", "work", "logs"]) {
       await panel(waiting, section);
@@ -66,10 +73,10 @@
     input(draftSelector, draft); input(feedbackSelector, "UNSAVED Chrome regression feedback");
     await panel(waiting, "work"); await panel(design, "core");
     check(document.querySelector(draftSelector).value === draft && document.querySelector(feedbackSelector).value === "UNSAVED Chrome regression feedback", "unsaved draft and feedback survive changing Goals/panels");
-    document.querySelector("#locale-button").click();
+    choose("locale", "en-US");
     await until(() => document.documentElement.lang === "en-US" && document.querySelector(draftSelector)?.value === draft);
     check(document.querySelector("#goal-navigation").textContent.includes("Work & history"), "Goal navigation translated to English");
-    document.querySelector("#locale-button").click();
+    choose("locale", "zh-CN");
     await until(() => document.documentElement.lang === "zh-CN" && document.querySelector(draftSelector)?.value === draft);
     await delay(150);
     const focused = document.querySelector(feedbackSelector);
@@ -129,10 +136,10 @@
     check(!!expired && !expired.open, "historical expired approval starts collapsed inside its Goal");
     expired.querySelector('summary').click();
     const expiredId = expired.dataset.approvalId;
-    document.querySelector('#locale-button').click();
+    choose("locale", "en-US");
     await until(() => document.documentElement.lang === 'en-US' && document.querySelector('.panel-heading h2')?.textContent === 'Approvals' && document.querySelector('#goal-detail').getAttribute('aria-busy') === 'false');
     check(document.querySelector(`details[data-approval-id="${expiredId}"]`).open, "Goal approval disclosure survives translation and live rerender");
-    document.querySelector('#locale-button').click();
+    choose("locale", "zh-CN");
     await until(() => document.documentElement.lang === 'zh-CN' && document.querySelector('.panel-heading h2')?.textContent === '审批' && document.querySelector('#goal-detail').getAttribute('aria-busy') === 'false');
     const denyReason = [...document.querySelectorAll('#approval-list button')].find(button => button.textContent === '拒绝并说明原因…');
     denyReason.click();
@@ -163,22 +170,22 @@
     await panel(design, "core");
     const themeDraft = document.querySelector(draftSelector);
     const draftValue = themeDraft.value;
-    const selectTheme = preference => { const select = document.querySelector('#theme-select'); select.value = preference; select.dispatchEvent(new Event('change', {bubbles:true})); };
+    const selectTheme = preference => choose("theme", preference);
     const colors = {};
     for (const preference of ['dark','light','system']) {
       selectTheme(preference);
       colors[preference] = getComputedStyle(document.body).backgroundColor;
       const expected = preference === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' : preference;
-      check(document.documentElement.dataset.colorScheme === expected && localStorage.getItem('pi-work-theme') === preference && document.querySelector(draftSelector) === themeDraft && themeDraft.value === draftValue, `${preference} theme applies and persists without replacing unsaved input`);
+      check(document.documentElement.dataset.colorScheme === expected && localStorage.getItem('pi-work-theme') === preference && document.querySelector(draftSelector) === themeDraft && themeDraft.value === draftValue && document.querySelector('#theme-menu').hidden && document.querySelector('#theme-menu [aria-checked=true]').dataset.menuValue === preference, `${preference} custom menu applies and persists without replacing unsaved input`);
     }
     check(colors.dark !== colors.light, 'light and dark provide distinct real page colors');
     document.querySelector('[data-view="goals"]').click();
     check(!document.querySelector("#goal-index").hidden && document.querySelector("#goal-workspace").hidden, "top Goals returns to full list rather than stale detail");
     checkWidth("Goal list");
-    document.querySelector("#locale-button").click();
+    choose("locale", "en-US");
     await until(() => document.title === "Goals · Pi Workbench");
     check(document.title === "Goals · Pi Workbench", "primary view document title follows UI language");
-    document.querySelector("#locale-button").click();
+    choose("locale", "zh-CN");
     return { passed: results.length, checks: results };
   } finally { window.fetch = originalFetch; }
 })()

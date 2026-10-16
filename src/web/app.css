@@ -79,12 +79,28 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .brand strong, .brand small { display: block; }
 .brand small { color: var(--muted); margin-top: 2px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
 .top-actions { display: flex; align-items: center; gap: 10px; }
-.theme-picker { display: inline-flex; flex-shrink: 0; }
-#theme-select { width: auto; font-size: 12px; padding: 9px 10px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-.status-pill { border: 1px solid var(--line); border-radius: 999px; padding: 7px 11px; color: var(--muted); font-size: 12px; }
+.top-actions .header-pill, .top-actions .status-pill { display: inline-flex; align-items: center; justify-content: center; height: 36px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 999px; padding: 0 12px; color: var(--muted); background: transparent; font-size: 12px; line-height: 1; white-space: nowrap; }
+.top-actions .header-pill:hover, .top-actions .header-pill[aria-expanded="true"] { color: var(--lime); border-color: var(--accent-border); background: var(--accent-surface); }
+.top-actions .header-icon-button { width: 36px; padding: 0; }
+.header-icon-button > svg { width: 21px; height: 21px; }
+.header-icon-button > .translation-icon { width: 23px; height: 23px; }
+.top-actions svg { display: block; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.palette-dots { fill: currentColor; stroke: none; }
+.translation-back { fill: var(--panel-2); }
+.translation-front { fill: var(--panel); }
 .status-pill.online { color: var(--lime); border-color: var(--accent-border); }
 .status-pill.offline { color: var(--orange); }
+.header-menu { position: relative; flex-shrink: 0; }
+.header-dropdown { position: absolute; top: calc(100% + 10px); right: 0; width: 210px; max-width: calc(100vw - 24px); padding: 7px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: var(--toast-shadow); transform: translateX(var(--menu-offset,0px)); z-index: 20; }
+.header-dropdown::before { content: ""; position: absolute; inset: -12px 0 auto; height: 12px; }
+.menu-caption { margin: 0; padding: 9px 10px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.top-actions .menu-choice { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 10px; border: 0; border-radius: 8px; color: var(--ink); background: transparent; font-size: 13px; line-height: 1.4; text-align: left; }
+.top-actions .menu-choice:hover, .top-actions .menu-choice:focus-visible { background: var(--panel-2); }
+.top-actions .menu-choice[aria-checked="true"] { color: var(--lime); background: var(--accent-surface); }
+.menu-option-icon { width: 18px; height: 18px; }
+.menu-check { width: 16px; height: 16px; margin-left: auto; visibility: hidden; }
+.menu-choice[aria-checked="true"] .menu-check { visibility: visible; }
 .shell { min-height: calc(100vh - 76px); }
 .primary-nav { display: flex; align-items: center; gap: 6px; }
 .nav-item { background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 9px; padding: 12px 18px; display: flex; gap: 8px; align-items: center; text-align: left; cursor: pointer; text-decoration: none; font-weight: 650; white-space: nowrap; }
@@ -280,9 +296,6 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus-ring)
 @media (max-width: 560px) {
   .brand-mark { width: 30px; height: 34px; }
   .topbar { gap: 8px; padding: 8px 10px; }
-  .top-actions button { padding: 8px 10px; }
-  .status-pill { padding: 6px 8px; }
-  #theme-select { padding: 8px 5px; }
   .nav-item { padding: 10px 8px; }
   main { padding: 26px 14px 50px; }
   main.goal-open { padding: 18px 14px 40px; }
@@ -290,4 +303,9 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus-ring)
   .goal-grid { grid-template-columns: 1fr; }
   .goal-facts { grid-template-columns: 80px minmax(0,1fr); }
   #toast { inset: auto 10px 10px; max-width: calc(100vw - 20px); }
+}
+@media (pointer: coarse) {
+  .top-actions .header-pill, .top-actions .status-pill { height: 44px; }
+  .top-actions .header-icon-button { width: 44px; }
+  .top-actions .menu-choice { min-height: 44px; }
 }

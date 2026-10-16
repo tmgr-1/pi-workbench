@@ -22,9 +22,28 @@
     </nav>
     <div class="top-actions">
       <span id="connection" class="status-pill offline">未连接</span>
-      <label class="theme-picker"><span class="sr-only">主题</span><select id="theme-select" aria-label="主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
-      <button id="locale-button" class="quiet" type="button">English</button>
-      <button id="token-button" class="quiet">设置 API Token</button>
+      <div class="header-menu" data-header-menu="theme">
+        <button id="theme-button" class="header-pill header-icon-button" type="button" aria-label="主题" aria-haspopup="menu" aria-controls="theme-menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 0 0 18h1.4a2.4 2.4 0 0 0 1.7-4.1 1.4 1.4 0 0 1 1-2.4H18a3 3 0 0 0 3-3C21 6.8 17 3 12 3Z"/><g class="palette-dots"><circle cx="7" cy="10" r="1"/><circle cx="9" cy="6.5" r="1"/><circle cx="14" cy="6.5" r="1"/><circle cx="17.5" cy="10" r="1"/></g></svg>
+        </button>
+        <div id="theme-menu" class="header-dropdown" role="menu" aria-label="主题" hidden>
+          <p class="menu-caption" role="presentation">主题</p>
+          <button class="menu-choice" type="button" role="menuitemradio" aria-checked="true" data-menu-value="system" tabindex="-1"><svg class="menu-option-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg><span>跟随系统</span><svg class="menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
+          <button class="menu-choice" type="button" role="menuitemradio" aria-checked="false" data-menu-value="light" tabindex="-1"><svg class="menu-option-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><span>浅色</span><svg class="menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
+          <button class="menu-choice" type="button" role="menuitemradio" aria-checked="false" data-menu-value="dark" tabindex="-1"><svg class="menu-option-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14A8.7 8.7 0 0 1 10 3.5 8.8 8.8 0 1 0 20.5 14Z"/></svg><span>深色</span><svg class="menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
+        </div>
+      </div>
+      <div class="header-menu" data-header-menu="locale">
+        <button id="locale-button" class="header-pill header-icon-button" type="button" aria-label="语言" aria-haspopup="menu" aria-controls="locale-menu" aria-expanded="false">
+          <svg class="translation-icon" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect class="translation-back" x="2.5" y="3" width="15" height="17" rx="2"/><path d="M12 8a3.2 3.2 0 1 0 0 5.5V11H9.5"/><rect class="translation-front" x="12" y="10" width="13.5" height="15" rx="2"/><path d="M15 14.5h7.5M19 12.5v2m2 0c-.3 3.3-2.2 5.5-5.8 7m1-6.7c.5 2.7 2.3 5 6 6.7"/></svg>
+        </button>
+        <div id="locale-menu" class="header-dropdown" role="menu" aria-label="语言" hidden>
+          <p class="menu-caption" role="presentation">语言</p>
+          <button class="menu-choice" type="button" role="menuitemradio" aria-checked="true" data-menu-value="zh-CN" tabindex="-1"><span lang="zh-CN">简体中文</span><svg class="menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
+          <button class="menu-choice" type="button" role="menuitemradio" aria-checked="false" data-menu-value="en-US" tabindex="-1"><span lang="en">English</span><svg class="menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
+        </div>
+      </div>
+      <button id="token-button" class="header-pill" type="button">设置 API Token</button>
     </div>
   </header>
 

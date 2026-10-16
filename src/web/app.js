@@ -4,6 +4,7 @@ import { expandedApprovalIds, nextApprovalExpiryDelay, renderApprovalCard } from
 import { goalDesignControls } from "./goal-design-controls.js";
 import { approvalsForGoal, defaultGoalSection, goalHref, goalSectionPaths, goalSections, groupByGoal, parseRoute } from "./navigation.js";
 import { createThemeController } from "./theme.js";
+import { createHeaderMenus, updateMenuSelection } from "./header-menus.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
@@ -44,7 +45,10 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const themeController = createThemeController({
   root: document.documentElement, storage: localStorage, media: matchMedia("(prefers-color-scheme: dark)"),
-  onChange: preference => { $("#theme-select").value = preference; },
+  onChange: preference => updateMenuSelection($("#theme-menu"), preference),
+});
+const headerMenus = createHeaderMenus($(".top-actions"), {
+  onSelect: (menu, value) => menu === "theme" ? themeController.setPreference(value) : changeLocale(value),
 });
 
 function element(tag, options = {}, children = []) {
@@ -78,9 +82,7 @@ function translateStatic() {
   document.documentElement.lang = getLocale();
   for (const { node, key, prefix, suffix } of staticText) node.nodeValue = prefix + t(key) + suffix;
   for (const { node, attribute, key } of staticAttributes) node.setAttribute(attribute, t(key));
-  const button = $("#locale-button");
-  button.textContent = getLocale() === "zh-CN" ? "English" : "中文";
-  button.setAttribute("aria-label", getLocale() === "zh-CN" ? "Switch to English" : "切换到中文");
+  updateMenuSelection($("#locale-menu"), getLocale());
   $("#connection").textContent = state.connectionError ? state.connectionError instanceof Error ? errorMessage(state.connectionError) : t(state.connectionError) : t("已连接");
 }
 translateStatic();
@@ -209,6 +211,7 @@ function renderGoalIdentity(goal) {
 }
 
 function applyRoute() {
+  headerMenus.close();
   const route = parseRoute(location.hash);
   if (location.hash === "#approvals") history.replaceState(null, "", "#system");
   const goal = state.goals.find(item => item.id === route.goalId);
@@ -1062,12 +1065,12 @@ document.addEventListener("click", event => {
   event.preventDefault(); navigate(link.getAttribute("href"));
 });
 window.addEventListener("hashchange", applyRoute);
-$("#theme-select").addEventListener("change", event => themeController.setPreference(event.target.value));
 window.addEventListener("storage", event => {
   if (event.storageArea === localStorage && (event.key === "pi-work-theme" || event.key === null)) themeController.setPreference(event.newValue, { persist: false });
 });
-$("#locale-button").addEventListener("click", async () => {
-  state.locale = getLocale() === "zh-CN" ? "en-US" : "zh-CN";
+async function changeLocale(locale) {
+  if (!["zh-CN", "en-US"].includes(locale) || getLocale() === locale) return;
+  state.locale = locale;
   setLocale(state.locale);
   localStorage.setItem("pi-work-locale", state.locale);
   translateStatic();
@@ -1076,7 +1079,7 @@ $("#locale-button").addEventListener("click", async () => {
   renderEvents();
   if (state.lastToastError && ($("#toast").matches(":popover-open") || $("#toast").classList.contains("show"))) toast(state.lastToastError, true);
   await Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]);
-});
+}
 $("#token-button").addEventListener("click", () => $("#token-dialog").showModal());
 $("#token-form").addEventListener("submit", async (event) => {
   event.preventDefault(); state.token = $("#token-input").value.trim(); sessionStorage.setItem("pi-work-token", state.token); $("#token-dialog").close(); await connect();

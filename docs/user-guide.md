@@ -594,7 +594,7 @@ Prints the URL in `service.json` if present, otherwise the configured host/port.
 pi-work open
 ```
 
-The Web header switches between “中文” and “English”. This changes UI text/date formatting only, not Goal content, AI replies, paths, or original diagnostics. Language preference is stored locally in the browser; the API Token stays only in the current tab's `sessionStorage`. Unsaved design drafts and event connections survive language switching.
+Use the round translation icon in the Web header to choose **简体中文** or **English** from the page's own menu. This changes UI text/date formatting only, not Goal content, AI replies, paths, or original diagnostics. Language preference is stored locally in the browser; the API Token stays only in the current tab's `sessionStorage`. Unsaved design drafts and event connections survive language switching.
 
 #### Workbench navigation
 
@@ -629,7 +629,9 @@ During Goal Design, only one AI round may be outstanding. **Send to AI and updat
 
 #### Appearance
 
-The header theme selector offers **Light / Dark / System theme**, defaulting to the system. Automatic mode follows OS appearance changes immediately; an explicit Light or Dark choice is not overridden by the OS. Themes cover content, editors, approvals, logs, dialogs, and notifications. Switching never reloads the Goal or discards unsaved input.
+The round palette icon in the header opens a custom **Light / Dark / System theme** menu, defaulting to the system. Automatic mode follows OS appearance changes immediately; an explicit Light or Dark choice is not overridden by the OS. Themes cover content, editors, approvals, logs, dialogs, and notifications. Switching never reloads the Goal or discards unsaved input.
+
+Header controls share the connection indicator's pill shape and height; theme and language use circular icon buttons. Click or hover to open their page-drawn menus (tap on touchscreens); a check marks the current choice. Clicking pins a hovered menu until a choice, an outside click, or Escape closes it. Keyboard users can use Enter/Space or Up/Down to open, arrows and Home/End to move, Enter/Space to choose, and Escape or Tab to leave. Hover does not steal editor focus. Menus stay within the viewport and use the current theme; no native select popup, image download, or icon dependency is involved.
 
 The choice is saved in this browser origin's `localStorage`, survives reloads, and synchronizes with other tabs on the same origin. It does not change pi-work configuration or other devices' preferences. Clearing browser site data also clears this preference.
 

@@ -1,6 +1,8 @@
 // UI-only translations. Goal content, AI output, file paths, IDs, and diagnostics stay unchanged.
 export const translations = Object.freeze({
   "主题": "Theme",
+  "语言": "Language",
+  "简体中文": ["简体中文", "简体中文"],
   "跟随系统": "System theme",
   "浅色": "Light",
   "深色": "Dark",
