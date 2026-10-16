@@ -61,6 +61,10 @@ Coverage includes PATH/npm Pi discovery, installation, ordinary Pi remaining una
 
 E2E tests spawn real processes, open loopback ports, and launch Chrome. Run them on a controlled development host. Never use actual configuration directories as test paths.
 
+## Chrome MCP frontend checks
+
+Frontend changes also require real browser interaction, including screenshots, not only API tests. Use the [isolated frontend fixture and checklist](../test/manual/README.md) on the fixed QA port 43118. It supplies Goals, approvals, process history, and real local process output without model calls. Never reuse the user's live Controller or Goal data. The browser regression expression checks panel navigation, async races, dirty input, scoped event streams, and Goal grouping; manual steps cover creation/editing, approval decisions, interruption, deletion, process stopping, and responsive layouts.
+
 ## Build and package contents
 
 `npm run build` clears and rebuilds `dist/`, copies the Web UI and runtime OpenAPI, and writes `dist/build-info.json`. Use `npm pack --dry-run` to review release files. Tests, temporary directories, browser profiles, Sessions, and credentials are excluded from the package `files` list.
@@ -86,6 +90,7 @@ Keep current English and Simplified Chinese documentation synchronized. The defa
 | `src/browser/` | Chrome CDP, isolated profiles, and egress proxy |
 | `src/process/` | Single long-running Process Slot |
 | `src/controller/` | Loopback HTTP, SSE, authentication, and static UI |
+| `src/web/` | Vanilla JavaScript UI, hash routes, per-Goal panels, translations, and Goal-grouped approvals/processes |
 | `src/tools/` | Controlled file/Shell/Web/Browser/Process tools |
 
 ## Design invariants

@@ -12,8 +12,14 @@
   <header class="topbar">
     <a class="brand" href="#goals" aria-label="Pi Workbench home">
       <span class="brand-mark">π</span>
-      <span><strong>Pi Workbench</strong><small>single-agent control plane</small></span>
+      <span><strong>Pi Workbench</strong></span>
     </a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <a href="#goals" data-view="goals" class="nav-item active">Goals</a>
+      <a href="#approvals" data-view="approvals" class="nav-item">Approvals <b id="approval-count">0</b></a>
+      <a href="#process" data-view="process" class="nav-item">Process</a>
+      <a href="#system" data-view="system" class="nav-item">System</a>
+    </nav>
     <div class="top-actions">
       <span id="connection" class="status-pill offline">未连接</span>
       <button id="locale-button" class="quiet" type="button">English</button>
@@ -22,25 +28,25 @@
   </header>
 
   <div class="shell">
-    <nav class="sidebar" aria-label="Main navigation">
-      <button data-view="goals" class="nav-item active"><span>01</span> Goals</button>
-      <button data-view="approvals" class="nav-item"><span>02</span> Approvals <b id="approval-count">0</b></button>
-      <button data-view="process" class="nav-item"><span>03</span> Process</button>
-      <button data-view="system" class="nav-item"><span>04</span> System</button>
-      <a class="nav-item nav-link" href="/api/v1/openapi.yaml" target="_blank"><span>↗</span> OpenAPI</a>
-    </nav>
-
-    <main>
+    <main id="main-content">
       <section id="view-goals" class="view active">
-        <div class="section-heading">
-          <div><p class="eyebrow">Mission control</p><h1>Goals</h1><p>Core Goal 由你激活；Supervisor 与 Worker 始终串行运行。</p></div>
-          <button id="new-goal-button" class="primary">新建 Goal</button>
+        <div id="goal-index">
+          <div class="section-heading">
+            <div><p class="eyebrow">Mission control</p><h1>Goals</h1><p>Core Goal 由你激活；Supervisor 与 Worker 始终串行运行。</p></div>
+            <button id="new-goal-button" class="primary">新建 Goal</button>
+          </div>
+          <p id="goal-count" class="hint"></p>
+          <div id="goal-list" class="goal-grid empty-card">尚无数据</div>
         </div>
-        <div class="goal-layout">
-          <div id="goal-list" class="card-list empty-card">尚无数据</div>
-          <article id="goal-detail" class="detail-panel">
-            <div class="empty-state"><span>π</span><h2>选择一个 Goal</h2><p>这里会显示状态、Core Goal revisions、Directions 与 Work Items。</p></div>
-          </article>
+        <div id="goal-workspace" hidden>
+          <header class="goal-heading">
+            <a id="back-to-goals" class="back-link" href="#goals">← 返回所有目标</a>
+            <div id="goal-identity" class="goal-identity"></div>
+          </header>
+          <div class="goal-layout">
+            <nav id="goal-navigation" class="goal-sidebar" aria-label="Goal sections"></nav>
+            <article id="goal-detail" class="detail-panel" aria-live="polite" aria-busy="false"></article>
+          </div>
         </div>
       </section>
 
@@ -51,12 +57,12 @@
 
       <section id="view-process" class="view">
         <div class="section-heading"><div><p class="eyebrow">Exactly one slot</p><h1>Managed Process</h1><p>长期进程与 Agent Run 分离，并受 PID/PGID 身份校验和硬超时保护。</p></div><button id="refresh-process" class="quiet">刷新</button></div>
-        <article id="process-card" class="detail-panel"></article>
-        <article class="detail-panel history-panel"><h2>进程历史</h2><div id="process-history"></div></article>
+        <div id="process-card" class="slot-summary"></div>
+        <div id="process-history" class="stack"></div>
       </section>
 
       <section id="view-system" class="view">
-        <div class="section-heading"><div><p class="eyebrow">Local control plane</p><h1>System</h1><p>仅绑定 loopback；所有非健康接口要求 bearer token。</p></div><button id="refresh-system" class="quiet">刷新</button></div>
+        <div class="section-heading"><div><p class="eyebrow">Local control plane</p><h1>System</h1><p>仅绑定 loopback；所有非健康接口要求 bearer token。</p></div><div class="table-actions"><a class="back-link" href="/api/v1/openapi.yaml" target="_blank" rel="noopener">OpenAPI ↗</a><button id="refresh-system" class="quiet">刷新</button></div></div>
         <div id="system-grid" class="metric-grid"></div>
         <article class="detail-panel"><h2>最近事件</h2><div id="event-list" class="event-list"></div></article>
       </section>

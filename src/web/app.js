@@ -2,13 +2,20 @@ import { dateTime, enumLabel, errorMessage, getLocale, hasTranslation, selectLoc
 import { canDeleteGoal, deleteGoalFromUi } from "./goal-deletion.js";
 import { expandedApprovalIds, nextApprovalExpiryDelay, renderApprovalCard } from "./approval-card.js";
 import { goalDesignControls } from "./goal-design-controls.js";
+import { defaultGoalSection, goalHref, goalSectionPaths, goalSections, groupByGoal, parseRoute } from "./navigation.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
   locale: selectLocale(localStorage.getItem("pi-work-locale"), navigator.language),
   connectionError: "未连接",
   goals: [],
+  view: "goals",
   selectedGoalId: null,
+  goalSection: null,
+  goalsRenderVersion: 0,
+  processRenderVersion: 0,
+  approvals: [],
+  process: null,
   lastEventId: "",
   eventAbort: null,
   toastTimer: null,
@@ -22,6 +29,12 @@ const state = {
   steerEdits: new Map(),
   events: [],
   deletedGoals: new Set(),
+  goalEventAbort: null,
+  goalEvents: [],
+  goalLogId: null,
+  goalLogStatus: "正在连接目标日志…",
+  controlBusy: new Set(),
+  steerBusy: new Set(),
 };
 setLocale(state.locale);
 
@@ -44,6 +57,7 @@ function badge(value) { return element("span", { class: `badge ${value}`, text: 
 function code(value) { return element("code", { text: value ?? "—" }); }
 const coreSources = { USER_EDITED: "用户编辑", USER_CREATED: "用户新建", USER_ACCEPTED_SUPERVISOR_CANDIDATE: "用户确认 AI 候选", SUPERVISOR_CANDIDATE: "AI 更新的草稿（尚未激活）" };
 const sourceLabel = (source) => coreSources[source] ? t(coreSources[source]) : source;
+const viewLabels = { goals: "Goals", approvals: "Approvals", process: "Process", system: "System" };
 
 const staticText = [];
 const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -124,6 +138,7 @@ async function api(path, options = {}) {
 }
 
 async function connect() {
+  state.goalEventAbort?.abort(); state.goalEventAbort = null;
   try {
     await api("/api/v1/health");
     if (!state.token) throw new Error(t("需要 API Token"));
@@ -149,61 +164,127 @@ async function mutate(path, body, headers = {}) {
   return value;
 }
 
-function showView(name) {
-  $$(".nav-item[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === name));
-  $$(".view").forEach((item) => item.classList.toggle("active", item.id === `view-${name}`));
-  location.hash = name;
+function navigate(hash, replace = false) {
+  if (replace) history.replaceState(null, "", hash);
+  else if (location.hash !== hash) history.pushState(null, "", hash);
+  applyRoute();
+}
+
+function renderGoalNavigation() {
+  const nav = $("#goal-navigation");
+  const focusedSection = nav.contains(document.activeElement) ? document.activeElement.dataset.goalSection : null;
+  nav.replaceChildren(...goalSections.map((section, index) => {
+    const link = element("a", { class: `section-link${section.id === state.goalSection ? " active" : ""}`, href: goalHref(state.selectedGoalId, section.id), "data-goal-section": section.id }, [element("span", { class: "section-number", text: String(index + 1).padStart(2, "0") }), element("span", { text: t(section.label) })]);
+    if (section.id === state.goalSection) link.setAttribute("aria-current", "page");
+    return link;
+  }));
+  if (focusedSection) $(`[data-goal-section="${focusedSection}"]`, nav)?.focus({ preventScroll: true });
+}
+
+function renderGoalIdentity(goal) {
+  $("#goal-identity").replaceChildren(
+    element("div", { class: "identity-title" }, [element("h1", { text: goal.title }), badge(goal.state)]),
+    element("p", { text: t("目标版本 {revision} · Core Goal {core} · 状态文档 {goalState}", { revision: goal.revision, core: goal.activeCoreGoalRevision ?? "—", goalState: goal.latestGoalStateRevision ?? "—" }) }),
+    code(goal.id),
+  );
+  document.title = `${goal.title} · Pi Workbench`;
+}
+
+function applyRoute() {
+  const route = parseRoute(location.hash);
+  const goal = state.goals.find(item => item.id === route.goalId);
+  const section = route.goalId ? route.section ?? defaultGoalSection(goal) : null;
+  const changed = state.view !== route.view || state.selectedGoalId !== route.goalId || state.goalSection !== section;
+  state.view = route.view;
+  state.selectedGoalId = route.goalId;
+  state.goalSection = section;
+  $$(".nav-item[data-view]").forEach(item => {
+    item.classList.toggle("active", item.dataset.view === route.view);
+    if (item.dataset.view === route.view) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+  $$(".view").forEach(item => item.classList.toggle("active", item.id === `view-${route.view}`));
+  $("#goal-index").hidden = Boolean(route.goalId);
+  $("#goal-workspace").hidden = !route.goalId;
+  if (changed) {
+    state.goalRenderVersion += 1;
+    state.goalEventAbort?.abort();
+    state.goalEventAbort = null;
+    $("#goal-detail").replaceChildren(element("p", { class: "hint", text: t("正在加载…") }));
+    $("#goal-detail").setAttribute("aria-busy", "false");
+    $("#goal-identity").replaceChildren();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+  if (route.goalId) {
+    renderGoalNavigation();
+    if (goal) renderGoalIdentity(goal);
+    if (state.token) renderGoal(route.goalId);
+  } else {
+    document.title = `${t(viewLabels[route.view])} · Pi Workbench`;
+    if (!state.connectionError) {
+      const refresh = { goals: loadGoals, approvals: async () => { await Promise.all([loadGoals(), loadApprovals()]); }, process: async () => { await Promise.all([loadGoals(), loadProcess()]); }, system: refreshSystem }[route.view];
+      refresh().catch(error => toast(error, true));
+    }
+  }
+}
+
+function selectGoal(goalId, section) {
+  const goal = state.goals.find(item => item.id === goalId);
+  navigate(goalHref(goalId, section ?? defaultGoalSection(goal)));
 }
 
 async function loadGoals() {
+  const renderVersion = ++state.goalsRenderVersion;
   const payload = await api("/api/v1/goals");
+  if (renderVersion !== state.goalsRenderVersion) return;
   state.goals = payload.items.filter(goal => !state.deletedGoals.has(goal.id));
   if (state.selectedGoalId && !state.goals.some(goal => goal.id === state.selectedGoalId)) clearDeletedGoal(state.selectedGoalId);
   const list = $("#goal-list");
-  list.className = "card-list";
+  list.className = "goal-grid";
   list.replaceChildren();
+  $("#goal-count").textContent = t("共 {count} 个目标 · 点击目标进入独立工作区", { count: state.goals.length });
   if (!state.goals.length) {
-    list.className = "card-list empty-card";
+    list.className = "goal-grid empty-card";
     list.textContent = t("尚无 Goal。新建后，Supervisor 会先进行 Goal Design。");
-    return;
   }
   for (const goal of state.goals) {
-    const card = element("article", { class: `goal-card${goal.id === state.selectedGoalId ? " selected" : ""}`, tabIndex: 0 });
+    const card = element("a", { class: "goal-card", href: goalHref(goal.id, defaultGoalSection(goal)), "data-goal-id": goal.id });
     card.append(element("div", { class: "row" }, [element("h3", { text: goal.title }), badge(goal.state)]));
-    card.append(element("p", { text: goal.initialPrompt.slice(0, 140) }));
-    card.append(element("p", { text: t("rev {revision} · core {core}", { revision: goal.revision, core: goal.activeCoreGoalRevision ?? "—" }) }));
-    card.addEventListener("click", () => selectGoal(goal.id));
-    card.addEventListener("keydown", (event) => { if (event.key === "Enter") selectGoal(goal.id); });
+    card.append(element("p", { class: "goal-summary", text: goal.initialPrompt.slice(0, 180) }));
+    card.append(element("p", { class: "goal-path", text: goal.workspacePath }));
+    const meta = element("div", { class: "goal-card-meta" }, [element("small", { text: t("rev {revision} · core {core}", { revision: goal.revision, core: goal.activeCoreGoalRevision ?? "—" }) })]);
+    if (goal.pendingApprovalCount) meta.append(element("span", { class: "pending-count", text: t("{count} 项待审批", { count: goal.pendingApprovalCount }) }));
+    card.append(meta);
     list.append(card);
   }
+  renderApprovals(); renderProcess();
   if (state.selectedGoalId) await renderGoal(state.selectedGoalId);
 }
 
 function clearDeletedGoal(goalId) {
   state.deletedGoals.add(goalId);
+  state.goals = state.goals.filter(goal => goal.id !== goalId);
+  state.approvals = state.approvals.filter(item => item.goalId !== goalId);
+  if (state.process) state.process.history = state.process.history.filter(job => job.goalId !== goalId);
   state.designEdits.delete(goalId);
   state.steerEdits.delete(goalId);
   state.events = state.events.filter(event => event.goalId !== goalId);
   renderEvents();
   if (state.selectedGoalId !== goalId) return;
-  state.selectedGoalId = null;
-  state.goalRenderVersion += 1;
-  $("#goal-detail").replaceChildren(element("h2", { text: t("选择一个 Goal") }));
-}
-
-async function selectGoal(goalId) {
-  state.selectedGoalId = goalId;
-  $$(".goal-card").forEach((card, index) => card.classList.toggle("selected", state.goals[index]?.id === goalId));
-  await renderGoal(goalId);
+  navigate("#goals", true);
+  toast(t("该目标已不存在，已返回目标列表。"));
 }
 
 function recordTable(headers, rows) {
+  if (!rows.length) return element("p", { class: "empty-state compact-empty", text: t("暂无记录。") });
+  const wrapper = element("div", { class: "table-scroll" });
   const table = element("table", { class: "records" });
   table.append(element("thead", {}, element("tr", {}, headers.map((header) => element("th", { text: header })))));
   const body = element("tbody");
   for (const row of rows) body.append(element("tr", {}, row.map((cell) => element("td", {}, cell instanceof Node ? cell : element("span", { text: cell ?? "—" })))));
   table.append(body);
-  return table;
+  wrapper.append(table);
+  return wrapper;
 }
 
 function showDetails(title, content) {
@@ -214,6 +295,7 @@ function showDetails(title, content) {
 
 async function showCoreRevision(goalId, revision, editable = false) {
   const value = await api(`/api/v1/goals/${goalId}/core-goal/revisions/${revision}`);
+  if (state.selectedGoalId !== goalId || state.goalSection !== "core") return;
   if (editable) {
     openCoreEditor(goalId, value.markdown);
   } else showDetails(t("Core Goal revision {revision}", { revision }), value.markdown);
@@ -360,12 +442,14 @@ function goalDesignSection(goal, design) {
 }
 
 async function showWorkItem(workItemId) {
+  const origin = location.hash;
   const item = await api(`/api/v1/work-items/${workItemId}`);
   const [handoff, contexts] = await Promise.all([
     api(`/api/v1/work-items/${workItemId}/handoff`).catch((error) => error.code === "HANDOFF_NOT_READY" ? null : Promise.reject(error)),
     api(`/api/v1/goals/${item.goalId}/contexts`),
   ]);
   const related = contexts.items.filter((context) => context.workItemId === workItemId);
+  if (location.hash !== origin) return;
   const lines = [
     `ID: ${item.id}`,
     `${t("Role")}: ${enumLabel(item.role)}`,
@@ -387,46 +471,54 @@ async function showWorkItem(workItemId) {
 }
 
 async function renderGoal(goalId) {
+  if (state.view !== "goals" || state.selectedGoalId !== goalId) return;
+  const section = state.goalSection;
   const renderVersion = ++state.goalRenderVersion;
+  const current = () => renderVersion === state.goalRenderVersion && goalId === state.selectedGoalId && section === state.goalSection && state.view === "goals";
+  $("#goal-detail").setAttribute("aria-busy", "true");
+  try { await renderGoalPanel(goalId, section, current); }
+  catch (error) {
+    if (!current()) return;
+    const retry = element("button", { class: "quiet", text: t("重试加载") });
+    retry.addEventListener("click", () => renderGoal(goalId));
+    $("#goal-detail").replaceChildren(element("p", { class: "error-text", text: errorMessage(error) }), retry);
+    toast(error, true);
+  } finally { if (current()) $("#goal-detail").setAttribute("aria-busy", "false"); }
+}
+
+async function renderGoalPanel(goalId, section, current) {
   const summary = await api(`/api/v1/goals/${goalId}`).catch(error => {
-    if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return null;
+    if (!current()) return null;
     if (error.code === "NOT_FOUND") { clearDeletedGoal(goalId); return null; }
     throw error;
   });
-  if (!summary || renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
-  const payload = summary.cleanupPending ? [summary, { items: [] }, { items: [] }, { items: [] }, { messages: [] }, { items: [] }, null] : await Promise.all([
-    summary,
-    api(`/api/v1/goals/${goalId}/core-goal/revisions`),
-    api(`/api/v1/goals/${goalId}/directions`),
-    api(`/api/v1/goals/${goalId}/work-items`),
-    api(`/api/v1/goals/${goalId}/design`),
-    api(`/api/v1/goals/${goalId}/contexts`),
-    api("/api/v1/status"),
-  ]).catch(error => {
-    if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return null;
-    throw error;
-  });
-  if (!payload) return;
-  const [goal, revisions, directions, workItems, design, contexts, system] = payload;
-  if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
-  if (goal.state === "WAITING_HUMAN" && !goal.stopReason) {
+  if (!summary || !current()) return;
+  if (!parseRoute(location.hash).section && !summary.cleanupPending) {
+    navigate(goalHref(goalId, defaultGoalSection(summary)), true);
+    return;
+  }
+  const paths = summary.cleanupPending ? {} : goalSectionPaths(goalId, section);
+  if (!summary.cleanupPending && section === "status" && summary.latestGoalStateRevision) paths.goalState = `/api/v1/goals/${goalId}/goal-state`;
+  const payload = Object.fromEntries(await Promise.all(Object.entries(paths).map(async ([key, path]) => [key, await api(path)])));
+  const goal = summary;
+  const { revisions = { items: [] }, directions = { items: [] }, workItems = { items: [] }, design, contexts = { items: [] }, system, messages = { items: [] }, cycles = { items: [] }, goalState, processes } = payload;
+  if (!current()) return;
+  if (section === "status" && goal.state === "WAITING_HUMAN" && !goal.stopReason) {
     const cycles = await api(`/api/v1/goals/${goalId}/cycles`);
     const cycle = cycles.items.filter((item) => ["ASK_HUMAN", "PROPOSE_SATISFIED", "PROPOSE_ABANDON"].includes(item.decision?.decision)).at(-1);
     if (cycle) goal.stopReason = { type: cycle.decision.decision, message: cycle.decision.humanRequest ?? "", cycleId: cycle.id, at: cycle.decision.committedAt ?? cycle.updatedAt };
   }
-  if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
-  const messages = { items: design.messages };
-  const panel = $("#goal-detail");
+  const activeRevision = !summary.cleanupPending && section === "core" && goal.activeCoreGoalRevision ? await api(`/api/v1/goals/${goalId}/core-goal/revisions/${goal.activeCoreGoalRevision}`) : null;
+  if (!current()) return;
+  const targetPanel = $("#goal-detail");
   const focused = document.activeElement;
-  const focus = panel.contains(focused) && focused.matches("textarea[data-design-field],textarea[data-goal-steer]") ? { selector: focused.matches("[data-design-field]") ? `textarea[data-design-field="${focused.dataset.designField}"]` : "textarea[data-goal-steer]", start: focused.selectionStart, end: focused.selectionEnd } : null;
-  panel.replaceChildren();
-  const header = element("div", { class: "detail-header" }, [
-    element("div", { class: "detail-title" }, [element("h2", { text: goal.title }), element("p", { text: goal.id })]),
-    badge(goal.state),
-  ]);
-  panel.append(header);
+  const focus = targetPanel.contains(focused) && focused.matches("textarea[data-design-field],textarea[data-goal-steer]") ? { selector: focused.matches("[data-design-field]") ? `textarea[data-design-field="${focused.dataset.designField}"]` : "textarea[data-goal-steer]", start: focused.selectionStart, end: focused.selectionEnd, scrollTop: focused.scrollTop } : null;
+  const chatScroll = $("[data-chat-history]", targetPanel)?.scrollTop;
+  const panel = element("div", { class: "goal-section", "data-section": section, "data-goal-id": goalId });
+  const definition = goalSections.find(item => item.id === section);
+  panel.append(element("div", { class: "panel-heading" }, [element("h2", { text: t(definition.label) }), element("p", { text: t(definition.description) })]));
   const buttons = element("div", { class: "button-row" });
-  if (canDeleteGoal(goal)) {
+  if ((section === "status" || goal.cleanupPending) && canDeleteGoal(goal)) {
     const remove = element("button", { class: "danger", text: t("永久删除目标及文件"), "data-delete-goal": goal.id });
     remove.addEventListener("click", () => deleteGoalFromUi(goal, {
       confirm: message => window.confirm(message), request: api, t,
@@ -440,12 +532,13 @@ async function renderGoal(goalId) {
     }));
     buttons.append(remove);
   }
-  if (!["DESIGNING", "ABANDONED"].includes(goal.state)) {
+  if (section === "core" && !["DESIGNING", "ABANDONED"].includes(goal.state)) {
     const coreButton = element("button", { text: t("编辑 Core Goal（保存新版本）") });
     coreButton.addEventListener("click", async () => {
       try {
         const revision = goal.activeCoreGoalRevision ?? revisions.items.at(-1)?.revision;
         const value = revision ? await api(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision}`) : design.draft;
+        if (state.selectedGoalId !== goal.id || state.goalSection !== "core") return;
         openCoreEditor(goal.id, value.markdown);
       } catch (error) { toast(error, true); }
     });
@@ -461,11 +554,13 @@ async function renderGoal(goalId) {
     NEEDS_REVIEW: ["reopen", "pause", "abandon"],
     ABANDONED: [],
   };
-  const actions = actionsByState[goal.state] ?? [];
+  const actions = section === "status" ? actionsByState[goal.state] ?? [] : [];
   const actionLabels = { pause: "暂停任务", resume: "恢复任务", abort: "中止并请求复核", abandon: "永久放弃 Goal", reopen: "重新开启" };
   for (const action of actions) {
     const button = element("button", { text: t(actionLabels[action]), class: action === "abandon" ? "danger" : "quiet" });
+    button.disabled = state.controlBusy.has(goalId);
     button.addEventListener("click", async () => {
+      if (state.controlBusy.has(goalId)) return;
       if (action === "abandon" && !window.confirm(t("永久放弃此 Goal？这不是完成设计或暂停。放弃后不可恢复执行，但已保存的草稿、对话和产物会保留，工作区仍归此 Goal 所有。未保存的编辑不会写入历史。"))) return;
       const body = { action, reason: action === "pause" ? "user-paused" : "Web UI control" };
       if (action === "resume" && goal.state === "WAITING_HUMAN" && goal.stopReason?.type !== "ASK_HUMAN") {
@@ -479,16 +574,20 @@ async function renderGoal(goalId) {
           body.reviewedRecoveryWorkItemId = interrupted.id;
         }
       }
-      try { await mutate(`/api/v1/goals/${goal.id}/control`, body, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); } catch (error) { toast(error, true); }
+      state.controlBusy.add(goalId); button.disabled = true;
+      try { await mutate(`/api/v1/goals/${goal.id}/control`, body, { "if-match": `\"${goal.revision}\"` }); }
+      catch (error) { toast(error, true); }
+      finally { state.controlBusy.delete(goalId); await loadGoals(); }
     });
     buttons.append(button);
   }
-  panel.append(buttons);
+  if (buttons.childElementCount) panel.append(buttons);
   if (goal.cleanupPending) {
     panel.append(element("p", { class: "error-text", text: t("上次清理未完成，部分文件可能已删除。排除错误后，可再次点击删除继续清理；不要在原路径放入新项目。") }), code(goal.workspacePath));
+    renderGoalIdentity(goal); targetPanel.replaceChildren(panel);
     return;
   }
-  if (["PAUSED", "WAITING_HUMAN"].includes(goal.state)) {
+  if (section === "status" && ["PAUSED", "WAITING_HUMAN"].includes(goal.state)) {
     const stopping = system.agentSlot.occupied && system.agentSlot.goalId === goal.id;
     const reason = goal.stopReason;
     const stop = element("section", { class: "subsection stop-panel" });
@@ -502,100 +601,147 @@ async function renderGoal(goalId) {
     if (system.processSlot.job?.goalId === goal.id && system.processSlot.occupied) stop.append(element("p", { text: t("注意：独立的 Managed Process {id} 仍在运行。", { id: system.processSlot.job.id }) }));
     panel.append(stop);
   }
-  if (design.workspaceConflict) panel.append(element("p", { class: "error-text", text: t("历史数据中的工作区与 Goal“{title}”重叠，不能开始研究。现有文件未移动；请在独立子目录创建新 Goal 并复制已确认的草稿。", { title: design.workspaceConflict.title }) }));
-  if (goal.state === "ABANDONED") panel.append(element("p", { class: "hint", text: t("此目标已放弃，历史和项目文件仍保留。可点击“永久删除目标及文件”彻底清理，删除后该工作区路径可重新使用。") }));
-  panel.append(element("div", { class: "markdown-preview", text: `${t("Initial prompt")}\n\n${goal.initialPrompt}\n\n${t("Background")}\n\n${goal.background || "—"}\n\n${t("Workspace")}\n\n${goal.workspacePath}` }));
+  if (design?.workspaceConflict) panel.append(element("p", { class: "error-text", text: t("历史数据中的工作区与 Goal“{title}”重叠，不能开始研究。现有文件未移动；请在独立子目录创建新 Goal 并复制已确认的草稿。", { title: design.workspaceConflict.title }) }));
+  if (section === "status") {
+    if (goal.state === "ABANDONED") panel.append(element("p", { class: "hint", text: t("此目标已放弃，历史和项目文件仍保留。可点击“永久删除目标及文件”彻底清理，删除后该工作区路径可重新使用。") }));
+    panel.append(element("dl", { class: "goal-facts" }, [
+      element("dt", { text: t("State") }), element("dd", {}, badge(goal.state)),
+      element("dt", { text: t("Workspace") }), element("dd", {}, code(goal.workspacePath)),
+      element("dt", { text: t("当前工作项") }), element("dd", {}, goal.activeWorkItemId ? element("a", { class: "back-link", href: goalHref(goal.id, "work"), text: goal.activeWorkItemId }) : t("none")),
+      element("dt", { text: t("待审批") }), element("dd", {}, element("a", { class: "back-link", href: "#approvals", text: String(goal.pendingApprovalCount) })),
+    ]));
+    if (goal.state === "DESIGNING") panel.append(element("p", {}, element("a", { class: "back-link", href: goalHref(goal.id, "core"), text: t("前往 Core Goal，讨论并完成目标设计 →") })));
+  }
 
-  if (goal.latestGoalStateRevision) {
-    const goalState = await api(`/api/v1/goals/${goal.id}/goal-state`);
-    if (renderVersion !== state.goalRenderVersion || goalId !== state.selectedGoalId) return;
+  if (goalState) {
     const stateSection = element("section", { class: "subsection" });
     stateSection.append(element("div", { class: "subhead" }, [element("h2", { text: t("Goal State") }), element("span", { text: t("revision {revision}", { revision: goalState.revision }) })]));
     stateSection.append(element("pre", { class: "markdown-preview", text: goalState.markdown }));
     panel.append(stateSection);
   }
 
-  if (["DESIGNING", "ABANDONED"].includes(goal.state)) panel.append(goalDesignSection(goal, design));
-  else {
-    const history = element("details", { class: "subsection" });
-    history.append(element("summary", { text: t("查看 Goal Design 对话与定稿历史") }), goalDesignSection(goal, design));
-    panel.append(history);
+  if (section === "core") {
+    if (activeRevision) panel.append(element("section", { class: "subsection" }, [element("h3", { text: t("当前生效的 Core Goal · 版本 {revision}", { revision: activeRevision.revision }) }), element("pre", { class: "markdown-preview core-body", text: activeRevision.markdown })]));
+    if (goal.state === "DESIGNING" || !activeRevision) panel.append(goalDesignSection(goal, design));
+    else {
+      const history = element("details", { class: "subsection", "data-disclosure": "design-history" });
+      history.append(element("summary", { text: t("查看 Goal Design 对话与定稿历史") }), goalDesignSection(goal, design));
+      panel.append(history);
+    }
+    const initial = element("details", { class: "subsection", "data-disclosure": "initial-goal" });
+    initial.append(element("summary", { text: t("初始目标、背景与工作区") }), element("pre", { class: "markdown-preview", text: `${t("Initial prompt")}\n\n${goal.initialPrompt}\n\n${t("Background")}\n\n${goal.background || "—"}\n\n${t("Workspace")}\n\n${goal.workspacePath}` }));
+    panel.append(initial);
   }
 
-  if (goal.state !== "DESIGNING" && !["SATISFIED", "ABANDONED"].includes(goal.state)) {
+  if (section === "status" && goal.state !== "DESIGNING" && !["SATISFIED", "ABANDONED"].includes(goal.state)) {
     const steer = element("section", { class: "subsection design-box" });
     const answering = goal.state === "WAITING_HUMAN" && goal.stopReason?.type === "ASK_HUMAN";
     steer.append(element("h2", { text: t(answering ? "回答当前问题" : goal.activeWorkItemId ? "Steer 当前 Worker" : "给 Supervisor 留言") }));
     const form = element("form", { class: "inline-form" });
     const input = element("textarea", { rows: 3, value: state.steerEdits.get(goal.id) ?? "", placeholder: t(answering ? "请回答上方的 AI 问题，然后点击恢复任务" : "说明行为变更、约束或需要复核的事项"), required: true, "data-goal-steer": goal.id });
     input.addEventListener("input", () => state.steerEdits.set(goal.id, input.value));
-    const button = element("button", { class: "quiet", text: t(answering ? "保存回答" : "持久化并投递") });
+    input.setAttribute("aria-label", t(answering ? "回答当前问题" : "给 Supervisor 留言"));
+    const button = element("button", { class: "quiet", disabled: state.steerBusy.has(goal.id), text: t(answering ? "保存回答" : "持久化并投递") });
     form.append(input, button);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      await mutate(`/api/v1/goals/${goal.id}/messages`, { type: answering ? "GOAL_FEEDBACK" : goal.activeWorkItemId ? "STEER_CURRENT" : "GOAL_FEEDBACK", content: input.value, targetWorkItemId: answering ? null : goal.activeWorkItemId, ...(answering ? { replyToCycleId: goal.stopReason.cycleId } : {}) });
-      input.value = "";
-      state.steerEdits.delete(goal.id);
-      await renderGoal(goal.id);
+      if (state.steerBusy.has(goal.id)) return;
+      const content = input.value;
+      state.steerBusy.add(goal.id); button.disabled = true;
+      try {
+        await mutate(`/api/v1/goals/${goal.id}/messages`, { type: answering ? "GOAL_FEEDBACK" : goal.activeWorkItemId ? "STEER_CURRENT" : "GOAL_FEEDBACK", content, targetWorkItemId: answering ? null : goal.activeWorkItemId, ...(answering ? { replyToCycleId: goal.stopReason.cycleId } : {}) });
+        if (state.steerEdits.get(goal.id) === content) state.steerEdits.delete(goal.id);
+      } catch (error) { toast(error, true); }
+      finally { state.steerBusy.delete(goal.id); await renderGoal(goal.id); }
     });
     steer.append(form);
     panel.append(steer);
   }
 
-  const core = element("section", { class: "subsection" });
-  core.append(element("div", { class: "subhead" }, [element("h2", { text: t("Core Goal revisions") }), element("span", { text: t("active: {revision}", { revision: goal.activeCoreGoalRevision ?? t("none") }) })]));
-  core.append(recordTable([t("Revision"), t("Source"), "SHA-256", t("Action")], revisions.items.map((revision) => {
-    const actions = element("div", { class: "table-actions" });
-    const view = element("button", { text: t("查看"), class: "quiet compact" });
-    view.addEventListener("click", () => showCoreRevision(goal.id, revision.revision));
-    const edit = element("button", { text: t("基于此版编辑"), class: "quiet compact" });
-    edit.addEventListener("click", () => showCoreRevision(goal.id, revision.revision, true));
-    actions.append(view);
-    if (goal.state !== "ABANDONED") actions.append(edit);
-    if (revision.active) actions.append(badge("ACTIVE"));
-    else if (goal.state !== "ABANDONED") {
-      const activate = element("button", { text: t(goal.state === "DESIGNING" ? "激活此版并开始研究" : "激活"), class: "compact" });
-      activate.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision.revision}/activate`, { expectedSha256: revision.sha256 }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); });
-      actions.append(activate);
-    }
-    return [String(revision.revision), sourceLabel(revision.source), code(revision.sha256), actions];
-  })));
-  panel.append(core);
+  if (section === "core") {
+    const core = element("section", { class: "subsection" });
+    core.append(element("div", { class: "subhead" }, [element("h2", { text: t("Core Goal revisions") }), element("span", { text: t("active: {revision}", { revision: goal.activeCoreGoalRevision ?? t("none") }) })]));
+    core.append(recordTable([t("Revision"), t("Source"), "SHA-256", t("Action")], revisions.items.map((revision) => {
+      const actions = element("div", { class: "table-actions" });
+      const view = element("button", { text: t("查看"), class: "quiet compact" });
+      view.addEventListener("click", () => showCoreRevision(goal.id, revision.revision));
+      const edit = element("button", { text: t("基于此版编辑"), class: "quiet compact" });
+      edit.addEventListener("click", () => showCoreRevision(goal.id, revision.revision, true));
+      actions.append(view);
+      if (goal.state !== "ABANDONED") actions.append(edit);
+      if (revision.active) actions.append(badge("ACTIVE"));
+      else if (goal.state !== "ABANDONED") {
+        const activate = element("button", { text: t(goal.state === "DESIGNING" ? "激活此版并开始研究" : "激活"), class: "compact" });
+        activate.addEventListener("click", async () => { await mutate(`/api/v1/goals/${goal.id}/core-goal/revisions/${revision.revision}/activate`, { expectedSha256: revision.sha256 }, { "if-match": `\"${goal.revision}\"` }); await loadGoals(); });
+        actions.append(activate);
+      }
+      return [String(revision.revision), sourceLabel(revision.source), code(revision.sha256), actions];
+    })));
+    panel.append(core);
+  }
 
-  const directionSection = element("section", { class: "subsection" });
-  directionSection.append(element("h2", { text: t("Directions") }));
-  directionSection.append(recordTable(["#", t("State"), t("Intent"), t("Failures")], directions.items.map((direction) => [String(direction.sequence), badge(direction.status), direction.intent, `${direction.failureCount}/${direction.maxFailures}`])));
-  panel.append(directionSection);
+  if (section === "directions") {
+    const directionSection = element("section", { class: "subsection" });
+    directionSection.append(element("h2", { text: t("Directions") }));
+    directionSection.append(recordTable(["#", t("State"), t("Intent"), t("Failures"), t("Details")], directions.items.map((direction) => {
+      const details = element("button", { class: "quiet compact", text: t("查看") });
+      details.addEventListener("click", () => showDetails(`${t("Directions")} #${direction.sequence}`, JSON.stringify(direction, null, 2)));
+      return [String(direction.sequence), badge(direction.status), direction.intent, `${direction.failureCount}/${direction.maxFailures}`, details];
+    })));
+    panel.append(directionSection);
+    panel.append(cycleHistory(cycles.items.filter(cycle => cycle.draft?.direction || cycle.decision?.directionUpdate), t("方向修订历史")));
+  }
 
-  const workSection = element("section", { class: "subsection" });
-  workSection.append(element("h2", { text: t("Work Items") }));
-  workSection.append(recordTable([t("Role"), t("State"), t("Purpose"), t("Details")], workItems.items.map((item) => {
-    const details = element("button", { class: "quiet compact", text: item.id });
-    details.addEventListener("click", () => showWorkItem(item.id));
-    return [enumLabel(item.role), badge(item.state), item.purpose, details];
-  })));
-  panel.append(workSection);
+  if (section === "work") {
+    const workSection = element("section", { class: "subsection" });
+    workSection.append(element("h2", { text: t("Work Items") }));
+    workSection.append(recordTable([t("Role"), t("State"), t("Purpose"), t("Details")], workItems.items.map((item) => {
+      const details = element("button", { class: "quiet compact", text: item.id });
+      details.addEventListener("click", () => showWorkItem(item.id));
+      return [enumLabel(item.role), badge(item.state), item.purpose, details];
+    })));
+    panel.append(workSection);
 
-  const contextSection = element("section", { class: "subsection" });
-  contextSection.append(element("h2", { text: t("Context Refs ({count})", { count: contexts.items.length }) }));
-  contextSection.append(recordTable([t("Kind"), t("Title / summary"), t("Bytes"), "ID"], contexts.items.map((context) => {
-    const open = element("button", { class: "quiet compact", text: context.id });
-    open.addEventListener("click", async () => {
-      const body = await api(`/api/v1/contexts/${context.id}/content?maxBytes=131072`);
-      showDetails(`${context.title} · ${context.id}`, `${context.summary}\nsha256=${context.sha256}\n\n${body.content}${body.truncated ? `\n\n${t("[truncated; nextOffset={offset}]", { offset: body.nextOffset })}` : ""}`);
-    });
-    return [enumLabel(context.kind), `${context.title}\n${context.summary}`, String(context.byteLength), open];
-  })));
-  panel.append(contextSection);
+    const contextSection = element("section", { class: "subsection" });
+    contextSection.append(element("h2", { text: t("Context Refs ({count})", { count: contexts.items.length }) }));
+    contextSection.append(recordTable([t("Kind"), t("Title / summary"), t("Bytes"), "ID"], contexts.items.map((context) => {
+      const open = element("button", { class: "quiet compact", text: context.id });
+      open.addEventListener("click", async () => {
+        const body = await api(`/api/v1/contexts/${context.id}/content?maxBytes=131072`);
+        if (state.selectedGoalId !== goal.id || state.goalSection !== "work") return;
+        showDetails(`${context.title} · ${context.id}`, `${context.summary}\nsha256=${context.sha256}\n\n${body.content}${body.truncated ? `\n\n${t("[truncated; nextOffset={offset}]", { offset: body.nextOffset })}` : ""}`);
+      });
+      return [enumLabel(context.kind), `${context.title}\n${context.summary}`, String(context.byteLength), open];
+    })));
+    panel.append(contextSection);
+    panel.append(cycleHistory(cycles.items, t("Supervisor 规划与复核历史")));
+  }
 
-  const messageSection = element("section", { class: "subsection" });
-  messageSection.append(element("h2", { text: t("User messages ({count})", { count: messages.items.length }) }));
-  messageSection.append(recordTable([t("Type"), t("State"), t("Content"), t("Created")], messages.items.slice(-10).reverse().map((message) => [enumLabel(message.type), badge(message.state), message.content, dateTime(message.createdAt)])));
-  panel.append(messageSection);
+  if (section === "status") {
+    const messageSection = element("section", { class: "subsection" });
+    messageSection.append(element("h2", { text: t("User messages ({count})", { count: messages.items.length }) }));
+    messageSection.append(recordTable([t("Type"), t("State"), t("Content"), t("Created")], messages.items.slice().reverse().map((message) => [enumLabel(message.type), badge(message.state), message.content, dateTime(message.createdAt)])));
+    panel.append(messageSection);
+  }
+  if (section === "logs") {
+    const logs = element("section", { class: "subsection" });
+    logs.append(element("h3", { text: t("目标事件日志") }), element("p", { class: "hint", text: t("显示此目标最近 200 条事件；点击事件查看原始详情。进程输出可分别读取 stdout 和 stderr。") }), element("p", { class: "hint", id: "goal-log-status" }), element("div", { class: "event-list", id: "goal-event-list" }));
+    panel.append(logs, processLogTable(processes.items.filter(job => job.goalId === goal.id)));
+  }
+  const expanded = new Set($$("details[data-disclosure][open]", targetPanel).map(item => item.dataset.disclosure));
+  for (const disclosure of $$("details[data-disclosure]", panel)) disclosure.open = expanded.has(disclosure.dataset.disclosure);
+  renderGoalIdentity(goal);
+  targetPanel.replaceChildren(panel);
+  if (section === "logs") {
+    renderGoalEvents();
+    if (!state.goalEventAbort) streamGoalEvents(goal.id);
+  }
   if (focus) {
     const target = $(focus.selector, panel);
     target?.focus({ preventScroll: true }); target?.setSelectionRange(focus.start, focus.end);
+    if (target) target.scrollTop = focus.scrollTop;
   }
+  if (chatScroll !== undefined && $("[data-chat-history]", panel)) $("[data-chat-history]", panel).scrollTop = chatScroll;
 }
 
 async function loadApprovals() {
@@ -605,56 +751,187 @@ async function loadApprovals() {
   clearTimeout(state.approvalExpiryTimer);
   const expiryDelay = nextApprovalExpiryDelay(payload.items);
   state.approvalExpiryTimer = expiryDelay === null ? null : setTimeout(() => loadApprovals().catch(error => toast(error, true)), expiryDelay);
-  const pending = payload.items.filter((item) => item.status === "PENDING");
+  const pending = payload.items.filter((item) => item.status === "PENDING" && !state.deletedGoals.has(item.goalId));
   $("#approval-count").textContent = String(pending.length);
+  state.approvals = payload.items.filter(item => !state.deletedGoals.has(item.goalId));
+  renderApprovals();
+}
+
+function goalGroupHeader(group, summary) {
+  const identity = element("div", {}, [element("h2", {}, group.goal ? element("a", { class: "goal-title-link", href: goalHref(group.goalId, defaultGoalSection(group.goal)), text: group.goal.title }) : group.goalId ?? t("未关联目标"))]);
+  if (group.goalId) identity.append(code(group.goalId));
+  const header = element("header", { class: "group-heading" }, [identity, element("span", { class: "hint", text: summary })]);
+  return header;
+}
+
+function renderApprovals() {
   const list = $("#approval-list");
   const expanded = expandedApprovalIds(list);
   list.replaceChildren();
-  if (!payload.items.length) { list.append(element("div", { class: "empty-state", text: t("没有 Approval。") })); return; }
-  for (const approval of payload.items) {
-    if (state.rejectionApproval?.id === approval.id && approval.status === "PENDING") state.rejectionApproval = approval;
-    list.append(renderApprovalCard(approval, {
-      element, badge, code, expanded: expanded.has(approval.id),
-      onDecision: async (item, decision) => {
-        if (decision === "deny-reason") {
-          state.rejectionApproval = item;
-          $("#approval-rejection-scope").textContent = `${item.goalId}\n${item.id}\n${JSON.stringify(item.requestedScope, null, 2)}`;
-          $("#approval-rejection-form").reset();
-          $("#approval-rejection-dialog").showModal();
-          return;
-        }
-        const body = decision === "deny" ? { decision: "deny" } : { decision: "approve", grantMode: decision };
-        try {
-          await mutate(`/api/v1/approvals/${item.id}/decision`, body, { "if-match": `\"${item.revision}\"` });
-          await loadApprovals();
-        } catch (error) { toast(error, true); }
-      },
-    }));
+  if (!state.approvals.length) { list.append(element("div", { class: "empty-state", text: t("没有 Approval。") })); return; }
+  const groups = groupByGoal(state.approvals, state.goals).sort((left, right) => Number(right.items.some(item => item.status === "PENDING")) - Number(left.items.some(item => item.status === "PENDING")));
+  for (const group of groups) {
+    const section = element("section", { class: "goal-group", "data-approval-goal": group.goalId ?? "" });
+    section.append(goalGroupHeader(group, t("{pending} 项待审批 · 共 {count} 项", { pending: group.items.filter(item => item.status === "PENDING").length, count: group.items.length })));
+    const cards = element("div", { class: "stack" });
+    for (const approval of [...group.items].sort((left, right) => Number(right.status === "PENDING") - Number(left.status === "PENDING"))) {
+      if (state.rejectionApproval?.id === approval.id && approval.status === "PENDING") state.rejectionApproval = approval;
+      cards.append(renderApprovalCard(approval, {
+        element, badge, code, expanded: expanded.has(approval.id),
+        onDecision: async (item, decision) => {
+          if (decision === "deny-reason") {
+            state.rejectionApproval = item;
+            $("#approval-rejection-scope").textContent = `${item.goalId}\n${item.id}\n${JSON.stringify(item.requestedScope, null, 2)}`;
+            $("#approval-rejection-form").reset();
+            $("#approval-rejection-dialog").showModal();
+            return;
+          }
+          const body = decision === "deny" ? { decision: "deny" } : { decision: "approve", grantMode: decision };
+          try {
+            await mutate(`/api/v1/approvals/${item.id}/decision`, body, { "if-match": `\"${item.revision}\"` });
+            await loadApprovals();
+          } catch (error) { toast(error, true); }
+        },
+      }));
+    }
+    section.append(cards); list.append(section);
   }
 }
 
 async function loadProcess() {
+  const renderVersion = ++state.processRenderVersion;
   const [slot, history] = await Promise.all([api("/api/v1/process"), api("/api/v1/process/jobs")]);
+  if (renderVersion !== state.processRenderVersion) return;
+  state.process = { slot, history: history.items.filter(job => !state.deletedGoals.has(job.goalId)) };
+  renderProcess();
+}
+
+function renderProcess() {
+  if (!state.process) return;
+  const { slot, history } = state.process;
   const card = $("#process-card");
   card.replaceChildren();
-  if (!slot.occupied) card.append(element("div", { class: "empty-state", text: t("Managed Process Slot 当前为空。") }));
-  else {
-    card.append(element("div", { class: "detail-header" }, [element("div", {}, [element("h2", { text: slot.job.purpose }), code(slot.job.id)]), badge(slot.job.state)]));
-    card.append(element("pre", { class: "markdown-preview", text: JSON.stringify(slot.job, null, 2) }));
-    const actions = element("div", { class: "button-row" });
-    const log = element("button", { text: t("读取日志") });
-    log.addEventListener("click", async () => { const value = await api("/api/v1/process/log?tailLines=300"); showDetails(`${slot.job.id} stdout`, value.content || t("(empty)")); });
-    const stop = element("button", { text: t("停止进程组"), class: "danger" });
-    stop.addEventListener("click", async () => { await mutate("/api/v1/process/stop", { reason: "Stopped from Web UI" }, { "if-match": `\"${slot.revision}\"` }); await loadProcess(); });
-    actions.append(log, stop); card.append(actions);
+  const active = slot.occupied ? slot.job : null;
+  card.append(element("p", { class: "hint", text: t(slot.occupied ? "进程槽已占用；当前进程显示在所属目标下。" : "Managed Process Slot 当前为空。") }));
+  if (slot.occupied && !active) card.append(element("p", { class: "error-text", text: t("进程槽身份信息缺失，需要人工复核；不能安全停止未知进程。") }));
+  const jobs = active ? [active, ...history.filter(job => job.id !== active.id)] : history;
+  const list = $("#process-history");
+  list.replaceChildren();
+  if (!jobs.length) { list.append(element("p", { class: "empty-state", text: t("暂无进程记录。") })); return; }
+  for (const group of groupByGoal(jobs, state.goals)) {
+    const section = element("section", { class: "goal-group", "data-process-goal": group.goalId ?? "" });
+    section.append(goalGroupHeader(group, t("共 {count} 个进程", { count: group.items.length })));
+    if (active && group.items.some(job => job.id === active.id)) {
+      const running = element("article", { class: "process-active" });
+      running.append(element("div", { class: "subhead" }, [element("h3", { text: active.purpose }), badge(active.state)]), code(active.id));
+      const info = element("details");
+      info.append(element("summary", { text: t("查看进程详情") }), element("pre", { class: "markdown-preview", text: JSON.stringify(active, null, 2) }));
+      const actions = processLogActions(active);
+      const stop = element("button", { text: t("停止进程组"), class: "danger" });
+      stop.addEventListener("click", async () => {
+        stop.disabled = true;
+        try { await mutate("/api/v1/process/stop", { reason: "Stopped from Web UI" }, { "if-match": `\"${slot.revision}\"` }); await loadProcess(); }
+        catch (error) { toast(error, true); stop.disabled = false; }
+      });
+      actions.append(stop); running.append(info, actions); section.append(running);
+    }
+    const past = group.items.filter(job => job.id !== active?.id);
+    if (past.length) section.append(element("h3", { class: "history-title", text: t("进程历史") }), processRecords(past));
+    list.append(section);
   }
-  const historyTarget = $("#process-history");
-  historyTarget.replaceChildren();
-  historyTarget.append(recordTable([t("State"), t("Purpose"), t("Runtime"), "ID"], history.items.map((job) => {
+}
+
+function processLogActions(job) {
+  const actions = element("div", { class: "table-actions" });
+  for (const stream of ["stdout", "stderr"]) {
+    const log = element("button", { class: "quiet compact", text: stream });
+    log.addEventListener("click", async () => {
+      const origin = location.hash;
+      log.disabled = true;
+      try {
+        const value = await api(`/api/v1/process/log?processId=${encodeURIComponent(job.id)}&stream=${stream}&tailLines=300`);
+        if (location.hash !== origin) return;
+        showDetails(`${job.id} ${stream}`, `${value.content || t("(empty)")}${value.truncated ? `\n\n${t("[日志已截断，仅显示末尾内容]")}` : ""}`);
+      } catch (error) { toast(error, true); }
+      finally { log.disabled = false; }
+    });
+    actions.append(log);
+  }
+  return actions;
+}
+
+function processRecords(jobs) {
+  return recordTable([t("State"), t("Purpose"), t("Runtime"), t("Details"), t("日志")], jobs.map((job) => {
     const details = element("button", { class: "quiet compact", text: job.id });
-    details.addEventListener("click", async () => showDetails(`Managed Process ${job.id}`, JSON.stringify(await api(`/api/v1/process/jobs/${job.id}`), null, 2)));
-    return [badge(job.state), job.purpose, `${job.runtimeSeconds}s`, details];
-  })));
+    details.addEventListener("click", async () => {
+      const origin = location.hash;
+      try {
+        const value = await api(`/api/v1/process/jobs/${job.id}`);
+        if (location.hash === origin) showDetails(`Managed Process ${job.id}`, JSON.stringify(value, null, 2));
+      } catch (error) { toast(error, true); }
+    });
+    return [badge(job.state), job.purpose, job.runtimeSeconds === undefined ? "—" : `${job.runtimeSeconds}s`, details, processLogActions(job)];
+  }));
+}
+
+function processLogTable(jobs) {
+  return element("section", { class: "subsection" }, [element("h3", { text: t("受管进程输出") }), processRecords(jobs)]);
+}
+
+function cycleHistory(cycles, title) {
+  return element("section", { class: "subsection" }, [element("h2", { text: title }), recordTable([t("Type"), t("State"), t("决定"), t("Created"), t("Details")], cycles.slice().reverse().map(cycle => {
+    const details = element("button", { class: "quiet compact", text: t("查看") });
+    details.addEventListener("click", () => showDetails(cycle.id, JSON.stringify(cycle, null, 2)));
+    return [enumLabel(cycle.type), badge(cycle.state), cycle.decision ? enumLabel(cycle.decision.decision ?? cycle.decision.type) : cycle.failure?.reason ?? "—", dateTime(cycle.createdAt), details];
+  }))]);
+}
+
+function renderGoalEvents() {
+  const list = $("#goal-event-list");
+  if (!list || state.view !== "goals" || state.goalSection !== "logs") return;
+  $("#goal-log-status").textContent = t(state.goalLogStatus);
+  const events = state.goalLogId === state.selectedGoalId ? state.goalEvents : [];
+  list.replaceChildren(...events.map(event => {
+    const details = element("button", { class: "quiet compact", text: t("查看") });
+    details.addEventListener("click", () => showDetails(`${event.type} · ${event.id}`, JSON.stringify(event, null, 2)));
+    return element("div", { class: "event goal-event" }, [element("time", { text: dateTime(event.timestamp) }), element("span", { text: hasTranslation(`event.${event.type}`) ? t(`event.${event.type}`) : event.type }), details]);
+  }));
+  if (!events.length) list.append(element("p", { class: "hint", text: t("暂无记录。") }));
+}
+
+async function streamGoalEvents(goalId) {
+  const abort = new AbortController(); state.goalEventAbort = abort;
+  if (state.goalLogId !== goalId) { state.goalEvents = []; state.goalLogId = goalId; }
+  let lastEventId = "";
+  while (!abort.signal.aborted) {
+    state.goalLogStatus = "正在连接目标日志…"; renderGoalEvents();
+    try {
+      const headers = { authorization: `Bearer ${state.token}` };
+      if (lastEventId) headers["last-event-id"] = lastEventId;
+      const response = await fetch(`/api/v1/goals/${goalId}/events`, { headers, signal: abort.signal });
+      if (abort.signal.aborted) return;
+      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+      state.goalLogStatus = "目标日志实时连接中"; renderGoalEvents();
+      const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
+      while (!abort.signal.aborted) {
+        const { value, done } = await reader.read(); if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+          const data = frame.split("\n").find(line => line.startsWith("data: "))?.slice(6);
+          if (!data || abort.signal.aborted) continue;
+          const event = JSON.parse(data); lastEventId = event.id;
+          if (event.goalId !== goalId || state.deletedGoals.has(goalId)) continue;
+          state.goalEvents = [event, ...state.goalEvents.filter(item => item.id !== event.id)].sort((a, b) => b.id.localeCompare(a.id)).slice(0, 200);
+        }
+        if (!abort.signal.aborted) renderGoalEvents();
+      }
+    } catch { if (abort.signal.aborted) return; }
+    if (abort.signal.aborted) return;
+    state.goalLogStatus = "目标日志连接已中断，正在重连…"; renderGoalEvents();
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
 }
 
 async function refreshSystem() {
@@ -712,7 +989,7 @@ async function streamEvents() {
           if (data) {
             const event = JSON.parse(data); appendEvent(event);
             if (event.type === "goal.deleted") clearDeletedGoal(event.data.deletedGoalId);
-            if (/^(goal|goal_design|supervisor|scheduler|message|work_item|core_goal|approval|process)\./.test(event.type)) {
+            if (/^(goal|goal_state|goal_design|direction|supervisor|scheduler|message|work_item|core_goal|approval|process|context)\./.test(event.type)) {
               clearTimeout(state.refreshTimer);
               state.refreshTimer = setTimeout(() => Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]), 100);
             }
@@ -726,12 +1003,20 @@ async function streamEvents() {
   }
 }
 
-$$('.nav-item[data-view]').forEach((item) => item.addEventListener("click", () => showView(item.dataset.view)));
+document.addEventListener("click", event => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest("a[href^='#']");
+  if (!link) return;
+  event.preventDefault(); navigate(link.getAttribute("href"));
+});
+window.addEventListener("hashchange", applyRoute);
 $("#locale-button").addEventListener("click", async () => {
   state.locale = getLocale() === "zh-CN" ? "en-US" : "zh-CN";
   setLocale(state.locale);
   localStorage.setItem("pi-work-locale", state.locale);
   translateStatic();
+  if (!state.selectedGoalId) document.title = `${t(viewLabels[state.view])} · Pi Workbench`;
+  if (state.selectedGoalId) renderGoalNavigation();
   renderEvents();
   if (state.lastToastError && ($("#toast").matches(":popover-open") || $("#toast").classList.contains("show"))) toast(state.lastToastError, true);
   await Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]);
@@ -743,7 +1028,7 @@ $("#token-form").addEventListener("submit", async (event) => {
 $("#new-goal-button").addEventListener("click", () => $("#goal-dialog").showModal());
 $("#goal-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const form = event.currentTarget; const data = Object.fromEntries(new FormData(form)); data.priority = Number(data.priority);
-  try { const goal = await mutate("/api/v1/goals", data); form.reset(); $("#goal-dialog").close(); state.selectedGoalId = goal.id; await loadGoals(); } catch (error) { toast(error, true); }
+  try { const goal = await mutate("/api/v1/goals", data); form.reset(); $("#goal-dialog").close(); await loadGoals(); selectGoal(goal.id, "core"); } catch (error) { toast(error, true); }
 });
 $("#core-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); const goalId = data.goalId; delete data.goalId;
@@ -773,5 +1058,5 @@ $("#refresh-process").addEventListener("click", () => loadProcess().catch((error
 $("#refresh-system").addEventListener("click", () => refreshSystem().catch((error) => toast(error, true)));
 window.addEventListener("unhandledrejection", (event) => toast(event.reason instanceof Error ? event.reason : String(event.reason), true));
 
-showView(location.hash.slice(1) || "goals");
+applyRoute();
 connect();

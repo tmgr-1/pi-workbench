@@ -16,6 +16,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Changed
 
+- The Web UI now uses first-row primary navigation and a full Goal list. Each Goal opens its own workspace with Back, identity/revisions, left section navigation, and one right-hand panel. Approvals and Managed Processes are grouped by Goal; Goal logs use a dedicated scoped event stream. Deep links, browser history, bilingual labels, and page-local unsaved input are preserved across panel/live refreshes.
 - Default Worker budgets are now 30 model turns, 150 tool calls and 60 minutes; each Goal allows 25 automatic Supervisor Cycles per UTC day. The lifetime ceiling remains 50 Cycles and the Worker token limit remains null. Reinstallation migrates recognized previous defaults without rewriting historical Work Items.
 - Goal Design permits only one outstanding AI round: Web submission stays disabled and the backend rejects more messages until the round ends. A scoped interrupt button stops thinking/editing and pending design jobs, preserves drafts and conversation, and rejects late output without retrying automatically.
 - Human approval waiting is unlimited (`defaultTtlMinutes: 0`), including old pending requests after startup migration. New approvals offer This time (one protected attempt by the next new Worker), Always in this Goal (exact scope only), Reject, and Reject because (planning guidance for both Agent roles). Web, CLI, API, and help describe the same semantics; no period/duration grant.
