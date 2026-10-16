@@ -8,6 +8,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Added
 
+- A local, green π SVG favicon matching the workbench identity.
 - English-first GitHub documentation, complete English and Simplified Chinese guides, paired language links, and documentation indexes.
 - Permanent deletion in abandoned Goal details: remove the workspace, Goal records, and attributable internal data while protecting other Goals and system configuration. Existing Goals are supported; unsafe paths and unfinished tasks block cleanup.
 - MIT License, with npm metadata, API licensing information, and third-party notices.
@@ -16,6 +17,7 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Changed
 
+- The connection indicator and Token settings are one Connected/Disconnected button with private-safe connection details on hover or keyboard focus. Replacing the tab's Token cancels the former authenticated stream; failed authentication or stream loss cannot keep a false Connected label. Phone headers remain on one row with compact bilingual controls down to 320px.
 - Header controls now share a pill style; theme/language use round, locally drawn palette/translation icons and custom radio menus instead of a native select or language toggle. Menus support hover, click/touch, keyboard navigation, focus-safe dismissal, current-choice marks, and viewport clamping without new dependencies.
 - Goal identity, Back, and revision data now sit above the left section navigation, freeing the right panel from a full-width second header. Approvals move to each Goal's section 02 with strict Goal filtering; System owns the global pending badge, overview metric, and per-Goal links. Light, Dark, and system-adaptive themes cover the full UI, persist locally, and follow OS/tab changes without replacing draft inputs.
 - The Web UI now uses first-row primary navigation and a full Goal list. Each Goal opens its own workspace with Back, identity/revisions, left section navigation, and one right-hand panel. Approvals and Managed Processes are grouped by Goal; Goal logs use a dedicated scoped event stream. Deep links, browser history, bilingual labels, and page-local unsaved input are preserved across panel/live refreshes.

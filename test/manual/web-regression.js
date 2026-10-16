@@ -43,7 +43,49 @@
     if (popup.hidden) throw new Error(`${menu} menu did not open`);
     popup.querySelector(`[data-menu-value="${value}"]`).click();
   }
+  function checkHeader() {
+    const centers = [...document.querySelectorAll('.topbar > .brand,.topbar > .primary-nav,.topbar > .top-actions')].map(node => { const box = node.getBoundingClientRect(); return box.top + box.height / 2; });
+    check(Math.max(...centers) - Math.min(...centers) < 2, `${document.documentElement.lang} header stays on one line`);
+    checkWidth("header");
+  }
   try {
+    check(document.querySelector('#connection').tagName === 'BUTTON' && !document.querySelector('#token-button') && document.querySelector('link[rel=icon]').href.endsWith('/ui/favicon.svg'), "one connection/Token button and a real tab icon are available");
+    checkHeader();
+    const validToken = sessionStorage.getItem('pi-work-token');
+    let observedStream;
+    const submitToken = value => {
+      if (!document.querySelector('#token-dialog').open) document.querySelector('#connection').click();
+      document.querySelector('#token-input').value = value;
+      document.querySelector('#token-form').requestSubmit();
+    };
+    try {
+      window.fetch = (url, options) => { if (String(url) === '/api/v1/events') observedStream = options.signal; return originalFetch(url, options); };
+      submitToken(validToken);
+      await until(() => observedStream && document.querySelector('#connection').classList.contains('online'));
+      submitToken('invalid-isolated-browser-test');
+      await until(() => document.querySelector('#token-dialog').open && document.querySelector('#connection').classList.contains('offline'));
+      check(observedStream.aborted, "changing Token aborts the former authenticated event stream");
+      check(['未连接','Disconnected'].includes(document.querySelector('#connection').textContent), "a rejected Token shows only Disconnected on the merged control");
+      const info = document.querySelector('#connection-info').textContent;
+      check(!info.includes(validToken) && !info.includes('invalid-isolated-browser-test') && document.querySelector('#connection-address').textContent === location.origin, "connection details identify the Controller without revealing either Token");
+    } finally {
+      window.fetch = originalFetch;
+      submitToken(validToken);
+      await until(() => document.querySelector('#connection').classList.contains('online') && !document.querySelector('#token-dialog').open);
+    }
+    check(document.querySelector('#connection-auth').textContent.includes('已验证') || document.querySelector('#connection-auth').textContent.includes('verified'), "the same merged control reconnects and reports successful local API validation");
+    let endStream;
+    try {
+      window.fetch = (url, options) => String(url) === '/api/v1/events' ? Promise.resolve(new Response(new ReadableStream({ start(controller) { endStream = () => controller.close(); } }), { headers: { 'content-type': 'text/event-stream' } })) : originalFetch(url, options);
+      submitToken(validToken);
+      await until(() => endStream && document.querySelector('#connection').classList.contains('online'));
+      window.fetch = originalFetch;
+      endStream();
+      await until(() => document.querySelector('#connection').classList.contains('offline'));
+      check(['未连接','Disconnected'].includes(document.querySelector('#connection').textContent), "a closed event connection cannot leave a false Connected indicator");
+      await until(() => document.querySelector('#connection').classList.contains('online'));
+      check(true, "the status recovers after reconnecting the real authenticated event stream");
+    } finally { window.fetch = originalFetch; }
     check(!document.querySelector('#theme-select') && document.querySelectorAll('.header-icon-button svg').length === 2, "theme and language use icon buttons rather than a native select");
     check(!document.querySelector('[data-view="approvals"]') && document.querySelectorAll('.primary-nav [data-view]').length === 3, "approvals are not a global primary tab");
     for (const section of ["core", "approvals", "status", "directions", "work", "logs"]) {
@@ -76,6 +118,7 @@
     choose("locale", "en-US");
     await until(() => document.documentElement.lang === "en-US" && document.querySelector(draftSelector)?.value === draft);
     check(document.querySelector("#goal-navigation").textContent.includes("Work & history"), "Goal navigation translated to English");
+    checkHeader();
     choose("locale", "zh-CN");
     await until(() => document.documentElement.lang === "zh-CN" && document.querySelector(draftSelector)?.value === draft);
     await delay(150);

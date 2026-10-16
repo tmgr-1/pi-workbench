@@ -483,7 +483,11 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       assert.match(upgradedUi, /id="theme-button"/);
       for (const id of ["theme-menu", "locale-menu"]) assert.match(upgradedUi, new RegExp(`id="${id}"[^>]*role="menu"`));
       assert.doesNotMatch(upgradedUi, /id="theme-select"/);
-      for (const file of ["theme-init.js", "theme.js", "header-menus.js"]) assert.equal((await fetch(`${baseUrl}/ui/${file}`)).status, 200, file);
+      assert.doesNotMatch(upgradedUi, /id="token-button"/);
+      assert.match(upgradedUi, /<button id="connection"[^>]*aria-controls="token-dialog"/);
+      for (const file of ["theme-init.js", "theme.js", "header-menus.js", "connection-control.js"]) assert.equal((await fetch(`${baseUrl}/ui/${file}`)).status, 200, file);
+      const icon = await fetch(`${baseUrl}/ui/favicon.svg`);
+      assert.equal(icon.status, 200); assert.equal(icon.headers.get("content-type"), "image/svg+xml");
       const thisTime = await api("POST", `/api/v1/approvals/${migratedApproval.id}/decision`, { decision: "approve", grantMode: "once" }, { "if-match": `"${migratedApproval.revision}"` });
       assert.equal(thisTime.grantMode, "once");
       assert.equal(thisTime.boundWorkItemId, null);

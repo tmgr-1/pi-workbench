@@ -3,7 +3,15 @@ export function updateMenuSelection(popup, value) {
   for (const item of popup.querySelectorAll('[role="menuitemradio"]')) item.setAttribute("aria-checked", String(item.dataset.menuValue === value));
 }
 
-export function createHeaderMenus(container, { onSelect, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function positionHeaderPopup(popup) {
+  popup.style.setProperty("--menu-offset", "0px");
+  const bounds = popup.getBoundingClientRect();
+  const width = popup.ownerDocument.documentElement.clientWidth;
+  const offset = bounds.left < 12 ? 12 - bounds.left : bounds.right > width - 12 ? width - 12 - bounds.right : 0;
+  popup.style.setProperty("--menu-offset", `${offset}px`);
+}
+
+export function createHeaderMenus(container, { onSelect, onOpen = () => {}, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const document = container.ownerDocument;
   const menus = [...container.querySelectorAll("[data-header-menu]")].map(root => ({
     root, trigger: root.querySelector('[aria-haspopup="menu"]'), popup: root.querySelector('[role="menu"]'),
@@ -18,13 +26,6 @@ export function createHeaderMenus(container, { onSelect, setTimer = setTimeout, 
     listeners.push(() => target.removeEventListener(type, listener));
   }
   function cancelTimers() { clearTimer(leaveTimer); clearTimer(tabTimer); leaveTimer = tabTimer = null; }
-  function position(menu) {
-    menu.popup.style.setProperty("--menu-offset", "0px");
-    const bounds = menu.popup.getBoundingClientRect();
-    const width = document.documentElement.clientWidth;
-    const offset = bounds.left < 12 ? 12 - bounds.left : bounds.right > width - 12 ? width - 12 - bounds.right : 0;
-    menu.popup.style.setProperty("--menu-offset", `${offset}px`);
-  }
   function close({ restoreFocus = false } = {}) {
     cancelTimers();
     if (!active) return;
@@ -38,11 +39,12 @@ export function createHeaderMenus(container, { onSelect, setTimer = setTimeout, 
   function open(menu, { pinned = false, focus = null } = {}) {
     cancelTimers();
     if (active !== menu) close();
+    onOpen();
     active = menu;
     menu.pinned = pinned;
     menu.popup.hidden = false;
     menu.trigger.setAttribute("aria-expanded", "true");
-    position(menu);
+    positionHeaderPopup(menu.popup);
     if (focus !== null) {
       const selected = menu.items.find(item => item.getAttribute("aria-checked") === "true");
       (focus === "first" ? menu.items[0] : focus === "last" ? menu.items.at(-1) : selected ?? menu.items[0])?.focus({ preventScroll: true });
@@ -93,6 +95,6 @@ export function createHeaderMenus(container, { onSelect, setTimer = setTimeout, 
     event.preventDefault();
     close({ restoreFocus: active.root.contains(document.activeElement) });
   });
-  listen(document.defaultView, "resize", () => { if (active) position(active); });
+  listen(document.defaultView, "resize", () => { if (active) positionHeaderPopup(active.popup); });
   return { close, dispose() { close(); for (const remove of listeners) remove(); } };
 }

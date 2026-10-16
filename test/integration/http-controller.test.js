@@ -84,6 +84,10 @@ test("HTTP API authenticates, applies idempotency, ETags, controls, and static C
   const languageModule = await invoke(controller, "GET", "/ui/i18n.js");
   assert.equal(languageModule.statusCode, 200);
   assert.match(languageModule.getHeader("content-type"), /text\/javascript/);
+  const icon = await invoke(controller, "GET", "/ui/favicon.svg");
+  assert.equal(icon.statusCode, 200);
+  assert.equal(icon.getHeader("content-type"), "image/svg+xml");
+  assert.match(Buffer.concat(icon.chunks).toString("utf8"), /viewBox="0 0 64 64"/);
 });
 
 test("Goal Design API exposes editable drafts and explicit revision-checked completion", async (t) => {

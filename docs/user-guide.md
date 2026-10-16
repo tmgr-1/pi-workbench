@@ -596,6 +596,10 @@ pi-work open
 
 Use the round translation icon in the Web header to choose **简体中文** or **English** from the page's own menu. This changes UI text/date formatting only, not Goal content, AI replies, paths, or original diagnostics. Language preference is stored locally in the browser; the API Token stays only in the current tab's `sessionStorage`. Unsaved design drafts and event connections survive language switching.
 
+The **Connected / Disconnected** pill is also the Token settings button; there is no separate Token button. Click it in either state to enter or replace this tab's Token. Hover, or focus it with the keyboard, to inspect the Controller address, authentication result, last successful connection and failure reason. Token contents are never shown. This changes only the browser's credential, not the server's Token. Connected means the local Controller API was authenticated, not that a model provider is ready. Failed authentication and a broken event connection show Disconnected; a restored authenticated event stream restores Connected.
+
+On phones, the brand, primary navigation, connection button and two icon buttons stay on one line. Spacing and fonts shrink on narrow screens (verified down to 320px in both languages); menu options keep larger touch targets. A compact pending badge may be visually shortened; System still shows the exact total. The browser tab uses the same green π identity as the page.
+
 #### Workbench navigation
 
 The first row contains the primary **Goals / Process / System** sections. **Goals** shows cards with each Goal's title, state, initial-goal summary, workspace, active Core Goal revision, and pending approval count. **New Goal** is also here. Approvals are no longer a primary tab; the global pending badge is beside **System**.

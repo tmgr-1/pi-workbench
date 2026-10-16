@@ -5,11 +5,14 @@ import { goalDesignControls } from "./goal-design-controls.js";
 import { approvalsForGoal, defaultGoalSection, goalHref, goalSectionPaths, goalSections, groupByGoal, parseRoute } from "./navigation.js";
 import { createThemeController } from "./theme.js";
 import { createHeaderMenus, updateMenuSelection } from "./header-menus.js";
+import { connectionPresentation, createConnectionControl } from "./connection-control.js";
 
 const state = {
   token: sessionStorage.getItem("pi-work-token") || "",
   locale: selectLocale(localStorage.getItem("pi-work-locale"), navigator.language),
   connectionError: "未连接",
+  connectionVersion: 0,
+  connectionVerifiedAt: null,
   goals: [],
   view: "goals",
   selectedGoalId: null,
@@ -49,7 +52,26 @@ const themeController = createThemeController({
 });
 const headerMenus = createHeaderMenus($(".top-actions"), {
   onSelect: (menu, value) => menu === "theme" ? themeController.setPreference(value) : changeLocale(value),
+  onOpen: () => connectionControl.close(),
 });
+const connectionControl = createConnectionControl($(".connection-control"), {
+  onShow: () => headerMenus.close(),
+  onEdit: () => { $("#token-input").value = ""; $("#token-dialog").showModal(); },
+});
+
+function renderConnection() {
+  const error = state.connectionError === null ? null : state.connectionError instanceof Error ? errorMessage(state.connectionError) : t(state.connectionError);
+  const view = connectionPresentation({ error, origin: location.origin, verifiedAt: state.connectionVerifiedAt, hasToken: Boolean(state.token) }, { t, dateTime });
+  const button = $("#connection");
+  button.textContent = view.label;
+  button.classList.toggle("online", view.connected);
+  button.classList.toggle("offline", !view.connected);
+  $("#connection-address").textContent = view.origin;
+  $("#connection-auth").textContent = view.auth;
+  $("#connection-verified").textContent = view.verified;
+  $("#connection-reason").textContent = view.reason;
+  $("#connection-reason").hidden = !view.reason;
+}
 
 function element(tag, options = {}, children = []) {
   const node = document.createElement(tag);
@@ -83,7 +105,7 @@ function translateStatic() {
   for (const { node, key, prefix, suffix } of staticText) node.nodeValue = prefix + t(key) + suffix;
   for (const { node, attribute, key } of staticAttributes) node.setAttribute(attribute, t(key));
   updateMenuSelection($("#locale-menu"), getLocale());
-  $("#connection").textContent = state.connectionError ? state.connectionError instanceof Error ? errorMessage(state.connectionError) : t(state.connectionError) : t("已连接");
+  renderConnection();
 }
 translateStatic();
 
@@ -130,6 +152,7 @@ function toast(message, isError = false) {
 }
 
 async function api(path, options = {}) {
+  const connectionVersion = state.connectionVersion;
   const headers = { accept: "application/json", ...(options.headers || {}) };
   if (state.token) headers.authorization = `Bearer ${state.token}`;
   if (options.body !== undefined) headers["content-type"] = "application/json";
@@ -140,28 +163,34 @@ async function api(path, options = {}) {
     const error = new Error(payload?.error?.message || `HTTP ${response.status}`);
     error.code = payload?.error?.code;
     error.details = payload?.error?.details;
+    if (error.code === "AUTH_REQUIRED" && connectionVersion === state.connectionVersion) { state.connectionError = error; renderConnection(); }
     throw error;
   }
   return payload;
 }
 
 async function connect() {
+  const connectionVersion = ++state.connectionVersion;
+  state.eventAbort?.abort(); state.eventAbort = null;
   state.goalEventAbort?.abort(); state.goalEventAbort = null;
+  clearTimeout(state.refreshTimer);
+  clearTimeout(state.approvalExpiryTimer);
+  state.connectionError = "正在验证连接…";
+  renderConnection();
   try {
     await api("/api/v1/health");
     if (!state.token) throw new Error(t("需要 API Token"));
     await refreshSystem();
-    const connection = $("#connection");
-    state.connectionError = null;
-    connection.textContent = t("已连接");
-    connection.className = "status-pill online";
     await Promise.all([loadGoals(), loadApprovals(), loadProcess()]);
+    if (connectionVersion !== state.connectionVersion) return;
+    state.connectionError = null;
+    state.connectionVerifiedAt = new Date().toISOString();
+    renderConnection();
     streamEvents();
   } catch (error) {
-    const connection = $("#connection");
+    if (connectionVersion !== state.connectionVersion) return;
     state.connectionError = state.token ? error : "需要 API Token";
-    connection.textContent = state.token ? errorMessage(error) : t("需要 API Token");
-    connection.className = "status-pill offline";
+    renderConnection();
     if (!state.token || error.code === "AUTH_REQUIRED") $("#token-dialog").showModal();
   }
 }
@@ -212,6 +241,7 @@ function renderGoalIdentity(goal) {
 
 function applyRoute() {
   headerMenus.close();
+  connectionControl.close();
   const route = parseRoute(location.hash);
   if (location.hash === "#approvals") history.replaceState(null, "", "#system");
   const goal = state.goals.find(item => item.id === route.goalId);
@@ -1025,15 +1055,24 @@ function renderEvents() {
 async function streamEvents() {
   state.eventAbort?.abort();
   const abort = new AbortController(); state.eventAbort = abort;
-  while (!abort.signal.aborted) {
+  const connectionVersion = state.connectionVersion;
+  while (!abort.signal.aborted && connectionVersion === state.connectionVersion) {
     try {
       const headers = { authorization: `Bearer ${state.token}` };
       if (state.lastEventId) headers["last-event-id"] = state.lastEventId;
       const response = await fetch("/api/v1/events", { headers, signal: abort.signal });
       if (!response.ok || !response.body) throw new Error(`event stream HTTP ${response.status}`);
+      if (abort.signal.aborted || connectionVersion !== state.connectionVersion) break;
+      if (state.connectionError !== null) {
+        state.connectionError = null;
+        state.connectionVerifiedAt = new Date().toISOString();
+        renderConnection();
+      }
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
       while (true) {
-        const { value, done } = await reader.read(); if (done) break;
+        const { value, done } = await reader.read();
+        if (abort.signal.aborted || connectionVersion !== state.connectionVersion) break;
+        if (done) throw new Error(t("连接已中断，正在重连…"));
         buffer += decoder.decode(value, { stream: true });
         let boundary;
         while ((boundary = buffer.indexOf("\n\n")) >= 0) {
@@ -1052,7 +1091,9 @@ async function streamEvents() {
         }
       }
     } catch (error) {
-      if (abort.signal.aborted) break;
+      if (abort.signal.aborted || connectionVersion !== state.connectionVersion) break;
+      state.connectionError = error;
+      renderConnection();
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 1500));
     }
   }
@@ -1080,7 +1121,6 @@ async function changeLocale(locale) {
   if (state.lastToastError && ($("#toast").matches(":popover-open") || $("#toast").classList.contains("show"))) toast(state.lastToastError, true);
   await Promise.allSettled([loadGoals(), loadApprovals(), loadProcess(), refreshSystem()]);
 }
-$("#token-button").addEventListener("click", () => $("#token-dialog").showModal());
 $("#token-form").addEventListener("submit", async (event) => {
   event.preventDefault(); state.token = $("#token-input").value.trim(); sessionStorage.setItem("pi-work-token", state.token); $("#token-dialog").close(); await connect();
 });

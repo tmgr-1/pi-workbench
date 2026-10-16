@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Pi Workbench</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
   <script src="/ui/theme-init.js"></script>
   <link rel="stylesheet" href="/ui/app.css">
 </head>
@@ -21,7 +21,15 @@
       <a href="#system" data-view="system" class="nav-item">System <b id="system-approval-count" aria-label="待审批总数">0</b></a>
     </nav>
     <div class="top-actions">
-      <span id="connection" class="status-pill offline">未连接</span>
+      <div class="connection-control">
+        <button id="connection" class="header-pill status-pill offline" type="button" aria-haspopup="dialog" aria-controls="token-dialog" aria-describedby="connection-info">未连接</button>
+        <div id="connection-info" class="header-dropdown connection-info" role="tooltip" hidden>
+          <p class="menu-caption">连接信息</p>
+          <dl><dt>控制服务</dt><dd><code id="connection-address"></code></dd><dt>身份验证</dt><dd id="connection-auth"></dd><dt>最近连通</dt><dd id="connection-verified"></dd></dl>
+          <p id="connection-reason" class="hint"></p>
+          <p class="hint">点击连接状态可设置或更换当前标签页的 API Token，不会修改服务端 Token。</p>
+        </div>
+      </div>
       <div class="header-menu" data-header-menu="theme">
         <button id="theme-button" class="header-pill header-icon-button" type="button" aria-label="主题" aria-haspopup="menu" aria-controls="theme-menu" aria-expanded="false">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 0 0 18h1.4a2.4 2.4 0 0 0 1.7-4.1 1.4 1.4 0 0 1 1-2.4H18a3 3 0 0 0 3-3C21 6.8 17 3 12 3Z"/><g class="palette-dots"><circle cx="7" cy="10" r="1"/><circle cx="9" cy="6.5" r="1"/><circle cx="14" cy="6.5" r="1"/><circle cx="17.5" cy="10" r="1"/></g></svg>
@@ -43,7 +51,6 @@
           <button class="menu-choice" type="button" role="menuitemradio" aria-checked="false" data-menu-value="en-US" tabindex="-1"><span lang="en">English</span><svg class="menu-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
         </div>
       </div>
-      <button id="token-button" class="header-pill" type="button">设置 API Token</button>
     </div>
   </header>
 

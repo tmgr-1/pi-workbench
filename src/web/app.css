@@ -92,8 +92,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .status-pill.online { color: var(--lime); border-color: var(--accent-border); }
 .status-pill.offline { color: var(--orange); }
 .header-menu { position: relative; flex-shrink: 0; }
+.connection-control { position: relative; flex-shrink: 0; }
 .header-dropdown { position: absolute; top: calc(100% + 10px); right: 0; width: 210px; max-width: calc(100vw - 24px); padding: 7px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: var(--toast-shadow); transform: translateX(var(--menu-offset,0px)); z-index: 20; }
 .header-dropdown::before { content: ""; position: absolute; inset: -12px 0 auto; height: 12px; }
+.connection-info.header-dropdown { width: 300px; padding: 14px; }
+.connection-info .menu-caption { padding: 0 0 12px; }
+.connection-info dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 10px 12px; margin: 0 0 12px; font-size: 12px; }
+.connection-info dt { color: var(--muted); }
+.connection-info dd { margin: 0; overflow-wrap: anywhere; }
+.connection-info .hint { line-height: 1.6; }
+.connection-info #connection-reason { color: var(--orange); margin-bottom: 10px; overflow-wrap: anywhere; }
 .menu-caption { margin: 0; padding: 9px 10px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .top-actions .menu-choice { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 10px; border: 0; border-radius: 8px; color: var(--ink); background: transparent; font-size: 13px; line-height: 1.4; text-align: left; }
 .top-actions .menu-choice:hover, .top-actions .menu-choice:focus-visible { background: var(--panel-2); }
@@ -270,18 +278,24 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus-ring)
 #toast .dismiss { float: right; padding: 0 5px; margin-left: 8px; }
 @media (max-width: 1180px) {
   .topbar { gap: 12px; padding: 12px 20px; }
-  .brand strong { display: none; }
+  .brand > span:last-child { display: none; }
   .nav-item { padding: 12px 14px; }
   .top-actions { gap: 6px; }
   .top-actions button { font-size: 12px; }
   .goal-layout { grid-template-columns: 220px minmax(0,1fr); gap: 18px; }
 }
 @media (max-width: 760px) {
-  .topbar { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 12px; padding: 10px 14px; }
-  .primary-nav { justify-content: end; gap: 2px; }
-  .nav-item { padding: 10px 11px; font-size: 13px; }
-  .top-actions { grid-column: 1 / -1; justify-content: end; flex-wrap: wrap; }
-  .top-actions #connection { margin-right: auto; max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar { min-height: 52px; gap: 6px; padding: 8px; flex-wrap: nowrap; }
+  .brand { flex-shrink: 0; }
+  .brand-mark { width: 26px; height: 30px; border-radius: 8px; font-size: 21px; }
+  .primary-nav { gap: 1px; flex-shrink: 0; }
+  .nav-item { padding: 8px 4px; gap: 4px; font-size: 11px; }
+  .nav-item b { max-width: 30px; overflow: hidden; text-overflow: ellipsis; font-size: 9px; padding: 3px 4px; }
+  .top-actions { gap: 4px; flex-wrap: nowrap; }
+  .top-actions .header-pill { height: 32px; padding: 0 7px; font-size: 11px; }
+  .top-actions .header-icon-button { width: 32px; padding: 0; }
+  .header-icon-button > svg { width: 18px; height: 18px; }
+  .header-icon-button > .translation-icon { width: 20px; height: 20px; }
   .goal-heading { gap: 12px; padding: 0 3px 14px; }
   .goal-sidebar { position: static; max-height: none; overflow: visible; }
   .goal-navigation { flex-direction: row; overflow-x: auto; gap: 6px; padding: 3px 3px 12px; }
@@ -294,9 +308,6 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus-ring)
   .group-heading { flex-direction: column; gap: 8px; }
 }
 @media (max-width: 560px) {
-  .brand-mark { width: 30px; height: 34px; }
-  .topbar { gap: 8px; padding: 8px 10px; }
-  .nav-item { padding: 10px 8px; }
   main { padding: 26px 14px 50px; }
   main.goal-open { padding: 18px 14px 40px; }
   .section-heading { align-items: start; flex-direction: column; }
@@ -304,8 +315,26 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus-ring)
   .goal-facts { grid-template-columns: 80px minmax(0,1fr); }
   #toast { inset: auto 10px 10px; max-width: calc(100vw - 20px); }
 }
-@media (pointer: coarse) {
+@media (max-width: 360px) {
+  .topbar { gap: 4px; padding: 8px 6px; }
+  .brand-mark { width: 24px; height: 28px; }
+  .nav-item { padding: 8px 3px; gap: 3px; font-size: 10px; }
+  .nav-item b { font-size: 8px; padding: 3px; }
+  .top-actions { gap: 3px; }
+  .top-actions .header-pill { height: 30px; padding: 0 6px; font-size: 10px; }
+  .top-actions .header-icon-button { width: 30px; padding: 0; }
+}
+@media (max-width: 340px) {
+  .topbar { gap: 3px; }
+  .nav-item { padding-inline: 2.5px; gap: 2px; font-size: 9.5px; }
+  .top-actions { gap: 2px; }
+  .top-actions .header-pill { padding-inline: 5px; font-size: 9.5px; }
+  .top-actions .header-icon-button { padding: 0; }
+}
+@media (pointer: coarse) and (min-width: 761px) {
   .top-actions .header-pill, .top-actions .status-pill { height: 44px; }
   .top-actions .header-icon-button { width: 44px; }
+}
+@media (pointer: coarse) {
   .top-actions .menu-choice { min-height: 44px; }
 }
