@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PiWorkError } from "../core/errors.js";
 import { readJson } from "../core/fs.js";
+import { localServiceUrl } from "../core/service-address.js";
 
 export class LocalApiClient {
   constructor(config) {
@@ -11,7 +12,7 @@ export class LocalApiClient {
 
   async endpoint() {
     const runtime = await readJson(join(this.config.paths.stateDir, "service.json"), null);
-    return runtime?.url ?? `http://${this.config.service.host === "::1" ? "[::1]" : this.config.service.host}:${this.config.service.port}`;
+    return runtime?.url ?? localServiceUrl(this.config.service.host, this.config.service.port);
   }
 
   async token() {

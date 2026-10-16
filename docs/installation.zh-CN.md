@@ -176,7 +176,7 @@ pi-work doctor
 
 ## 启动
 
-前台启动：
+默认后台启动（`-b` 可以省略）：
 
 ```bash
 pi-work serve
@@ -188,9 +188,19 @@ pi-work serve
 PI_WORK_CONFIG=/absolute/config.yaml pi-work serve
 ```
 
-当前版本故意不自动安装 systemd 服务或启用开机启动。若自行包装为服务，应保留同一个配置环境，并确保一次只启动一个 Controller。
+启动命令等独立 Controller 就绪后退出，打印 PID、本地 URL、日志与 Token 文件位置。CLI 退出或关闭终端不会停止后台进程。请从 `service.tokenFile` 安全读取 Token，或通过 `pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'` 持久设置自己的 Token；已有 Token 也会被替换，应先停止旧 Controller。要求 16–4096 个 bearer-token 字符，建议至少 32 位随机字符。参数可能进入 shell 历史或启动命令参数，不要分享完整命令；后台子进程通过私有 IPC 接收，不打印 Token。
 
-启动会直接打印 UI URL 与 API Token；浏览器连接窗口使用这个 Token。不要把包含 Token 的输出放到支持附件或公开日志。自行包装为服务时建议用 `pi-work serve --hide-token`，Token 仍存放在配置的 `service.tokenFile`。
+```bash
+pi-work logs --console --limit 100
+pi-work logs --console --follow   # Ctrl-C 只关闭查看器
+pi-work status --json
+pi-work stop --keep-process
+pi-work serve --front             # -f：先停止旧实例，再前台启动
+```
+
+前台运行默认打印 Token，可用 `--hide-token` 隐藏；后台始终不打印 Token，stdout/stderr 追加到 `stateDir/logs/serve.log`（`0600`）。请按需在停机后清理旧控制台日志。原有 `pi-work logs` 仍读取结构化事件，不是控制台输出。不安装 systemd 服务，不提供登录/开机自启或崩溃自动重启。若自行包装为外部服务，请使用 `serve --front --hide-token` 并保留同一配置环境。
+
+新配置默认监听 `0.0.0.0:43117`；升级不改写已有配置中显式填写的 `service.host`。`--host 0.0.0.0` 覆盖本次启动，修改 `service.host` 可持久更改；`--host 127.0.0.1` 则只允许本机访问。其他设备通过服务器 IP 或域名连接，通配监听时打印的回环 URL 留给本机 CLI 和 Agent 使用。Token 不加密 HTTP，请配置防火墙，在不可信网络中使用 HTTPS、VPN 或 SSH 隧道，详见[安全模型](security.zh-CN.md)。
 
 ## 常规卸载（保留数据）
 
@@ -264,6 +274,7 @@ pi-work uninstall \
 - `PI_WORK_CACHE_DIR`
 - `PI_WORK_WORKSPACE_ROOT`
 - `PI_WORK_TOKEN_FILE`
+- `PI_WORK_HOST`
 - `PI_WORK_PORT`
 - `PI_WORK_PI_EXECUTABLE`
 - `PI_WORK_PREFIX`（安装/卸载脚本）

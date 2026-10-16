@@ -166,7 +166,7 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       .replace("extraExtensions: []", `extraExtensions: [${JSON.stringify(mockProvider)}]`);
     await writeFile(configPath, configText, { mode: 0o600 });
 
-    service = spawn(cli, ["serve", "--config", configPath], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    service = spawn(cli, ["serve", "--front", "--config", configPath], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
     service.stdout.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -358,7 +358,7 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
     if (service.exitCode === null) await new Promise((resolvePromise) => service.once("exit", resolvePromise));
     service = null;
     serviceOutput = "";
-    service = spawn(cli, ["serve", "--config", configPath], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    service = spawn(cli, ["serve", "--front", "--config", configPath], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
     service.stdout.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     service.stderr.on("data", (chunk) => { serviceOutput = `${serviceOutput}${chunk}`.slice(-50000); });
     await waitUntil(async () => (await fetch(`${baseUrl}/api/v1/health`)).ok, { message: `restarted service did not become reachable: ${serviceOutput}` });
@@ -378,7 +378,7 @@ test("auto-detected Pi install, real runtime loop, approved replacement, and com
       PI_WORK_TOKEN_FILE: join(root, "other-config", "api-token"),
       PI_WORK_PORT: String(otherPort),
     };
-    otherService = spawn(cli, ["serve", "--config", configPath], { cwd: workspace, env: otherEnvironment, stdio: "ignore" });
+    otherService = spawn(cli, ["serve", "--front", "--config", configPath], { cwd: workspace, env: otherEnvironment, stdio: "ignore" });
     await waitUntil(async () => (await fetch(`http://127.0.0.1:${otherPort}/api/v1/health`)).ok, { message: "second service did not start" });
     await assert.rejects(
       execFileAsync(cli, ["uninstall", "--purge-data", "--restore-pi-profile", "--yes"], { cwd: workspace, env: environment, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }),

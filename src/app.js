@@ -13,8 +13,10 @@ import { PiAdapter } from "./pi/pi-adapter.js";
 import { Scheduler } from "./scheduler/scheduler.js";
 import { HttpController } from "./controller/http-server.js";
 import { assertPackageNotUninstalling } from "./install/lifecycle.js";
+import { validateApiToken, writeApiToken } from "./core/api-token.js";
 
 export async function createApplication(options = {}) {
+  if (options.apiToken !== undefined) validateApiToken(options.apiToken);
   const config = options.config ?? await loadConfig(options.configOptions);
   const store = new StateStore(config);
   const sandbox = new SandboxAdapter(config);
@@ -59,6 +61,9 @@ export async function createApplication(options = {}) {
         await store.forceRecoverAgentSlot();
         await assertPackageNotUninstalling(config.meta.projectRoot);
         const address = await controller.start();
+        // Do not rotate a running instance's token or change it on bind failure.
+        // The stateDir service lock is held before reaching this boundary.
+        if (options.apiToken !== undefined) await writeApiToken(config, options.apiToken);
         const identity = await processIdentity(process.pid);
         await atomicJson(runtimePath, {
           schemaVersion: 1,
@@ -72,6 +77,7 @@ export async function createApplication(options = {}) {
         started = true;
         return address;
       } catch (error) {
+        await controller.close({ abortCurrent: false }).catch(() => {});
         await serviceLock.release();
         throw error;
       }

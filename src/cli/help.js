@@ -19,7 +19,7 @@ const topics = {
     ],
     commands: [
       ["init", "Create or repair the local data layout and API token."],
-      ["serve", "Run the Controller, Scheduler, API, and web UI in the foreground."],
+      ["serve", "Start the detached background Controller; use --front/-f for foreground execution."],
       ["status", "Show service, Goal, Agent Run, and Managed Process status."],
       ["doctor", "Check Pi, npm, sandbox, browser, state, and host readiness."],
       ["stop", "Stop the Controller with an explicit Managed Process policy."],
@@ -30,7 +30,7 @@ const topics = {
       ["approval", "Approve or deny one request."],
       ["process", "Inspect, start, read, or stop the single Managed Process."],
       ["tui", "Open a paused Supervisor or Worker Pi session interactively."],
-      ["logs", "Read persisted Workbench events without contacting the service."],
+      ["logs", "Read structured events or view/follow background console output."],
       ["repair", "Repair incomplete JSONL tails in the local state store."],
       ["open", "Print the current local web UI URL."],
       ["uninstall", "Safely remove the package while preserving data by default."],
@@ -45,7 +45,8 @@ const topics = {
     ],
     examples: [
       ["pi-work init", "Initialize local state."],
-      ["pi-work serve", "Start the foreground service."],
+      ["pi-work serve", "Start in the background and return after readiness."],
+      ["pi-work logs --console --follow", "Follow the background Controller's console output."],
       ["pi-work help goal new", "Read detailed help for creating a Goal."],
       ["pi-work process log --help", "Read options for Managed Process logs."],
     ],
@@ -87,18 +88,38 @@ const topics = {
     notes: ["Directory ownership checks fail closed: existing non-empty, unclaimed, unsafe, or overlapping paths are rejected."],
   }),
 
-  serve: topic("pi-work serve", "run the Controller and Scheduler in the foreground", {
-    usage: ["pi-work serve [--config FILE] [--hide-token]"],
+  serve: topic("pi-work serve", "run the Controller and Scheduler in the foreground or background", {
+    usage: ["pi-work serve [--config FILE] [--host ADDRESS] [--set-token TOKEN] [--front|-f | --background|-b] [--hide-token]"],
     description: [
-      "Starts the authenticated local API, web UI, Scheduler, Pi RPC integration, and recovery monitors. The listening URL and local API token are printed after startup.",
+      "Starts the authenticated API, web UI, Scheduler, Pi RPC integration, and recovery monitors. New configurations bind to 0.0.0.0 (all IPv4 interfaces); existing explicit host settings remain in effect. The printed URL is a local client URL; remote browsers use the server's IP or hostname.",
+      "Background execution is the default (--background/-b is optional). It starts a detached Linux process in a new session, disconnects terminal input, and redirects stdout/stderr to stateDir/logs/serve.log. The launcher returns only after startup succeeds. Closing the CLI or terminal does not stop the Controller. Background output never prints the API token.",
+      "Use --front (-f) to keep the Controller in the current terminal instead. Foreground mode prints the API token unless --hide-token is supplied.",
       "Only one Controller may use a given stateDir. SIGINT or SIGTERM closes the current Agent Run and Controller cleanly; an independent Managed Process is preserved unless it is stopped explicitly first.",
     ],
-    options: [CONFIG_OPTION, ["--hide-token", "Suppress the API token in terminal output; recommended for services whose stdout is logged."]],
+    options: [
+      CONFIG_OPTION,
+      ["--host ADDRESS", "Override the bind IP for this launch: 0.0.0.0 for all IPv4 interfaces, 127.0.0.1 for local-only. PI_WORK_HOST is the environment equivalent."],
+      ["--set-token TOKEN", "Replace service.tokenFile with this token even when one already exists (0600). Persists for later starts and invalidates the old token. Requires 16–4096 bearer-token characters; prefer a long random token. Stop any existing Controller first."],
+      ["-b, --background", "Detach from the CLI/terminal, wait for readiness, then print PID, local URL, log path, and token-file path. Linux only; no startup service or automatic restart."],
+      ["-f, --front", "Run in the foreground until Ctrl-C or SIGTERM. Cannot be combined with --background/-b."],
+      ["--hide-token", "Suppress the API token in foreground terminal output; always enforced in background mode."],
+    ],
     examples: [
-      ["pi-work serve", "Start the default profile."],
+      ["pi-work serve", "Start the default profile in the background."],
+      ["pi-work serve -b --host 0.0.0.0 --set-token 'REPLACE_WITH_A_LONG_RANDOM_TOKEN'", "Start in the background with a persistent user-selected token."],
+      ["pi-work serve --host 127.0.0.1", "Keep this launch local-only."],
+      ["pi-work serve -f", "Run in the current terminal and print the connection token."],
+      ["pi-work logs --console --follow", "View console history and follow new background output."],
+      ["pi-work status --json", "Inspect a foreground or background Controller."],
+      ["pi-work stop --keep-process", "Safely stop the Controller while preserving an independent Managed Process."],
       ["PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/second.yaml", "Start a separately configured profile on another port."],
     ],
-    notes: ["When pi.provider/model are null, Pi's own defaults are used. Configure a usable model and credentials in ordinary Pi or in the workbench config. Never share terminal output containing the token."],
+    notes: [
+      "HTTP does not encrypt the token or project data. Use HTTPS, a VPN, or an SSH tunnel on untrusted networks, and restrict the port with a firewall. A token alone is not transport security.",
+      "--set-token may appear in shell history and in the launcher's process arguments. Do not use a short password or publish the command. In background mode the token is delivered to the child through private IPC, not child arguments/environment/logs.",
+      "The token is never changed if another Controller already holds this stateDir. Do not manually delete service locks. Existing Goals and uninstall safe-stop checks work the same way in either mode.",
+      "When pi.provider/model are null, Pi's own defaults are used. Configure a usable model and credentials in ordinary Pi or in the workbench config. Never share terminal output containing the token.",
+    ],
   }),
 
   status: topic("pi-work status", "show the current runtime summary", {
@@ -315,11 +336,18 @@ const topics = {
     notes: ["No Agent Run may be active, and the Goal must be PAUSED, DESIGNING, or WAITING_HUMAN. Workbench extensions, skills, prompt templates, and context files are disabled in the handoff TUI."],
   }),
 
-  logs: topic("pi-work logs", "read persisted Workbench events", {
-    usage: ["pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]"],
-    options: [["--goal GOAL_ID", "Read the selected Goal event stream instead of the global stream."], ["--limit N", "Return the newest positive number of records; default 200."], CONFIG_OPTION],
-    examples: [["pi-work logs --limit 50", "Read recent system-wide events."], ["pi-work logs --goal goal_... --limit 300", "Inspect one Goal's recent audit trail."]],
-    notes: ["Ensures the configured state layout is initialized, then reads files directly. Output is always JSON and the Controller need not be running."],
+  logs: topic("pi-work logs", "read structured events or background console output", {
+    usage: ["pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]", "pi-work logs --console [--follow] [--limit N] [--config FILE]"],
+    description: ["Without --console, reads persisted Workbench audit events as JSON. With --console, reads stdout/stderr captured from background serve runs as plain text. These are separate logs; console output is not a substitute for Goal events or Managed Process logs."],
+    options: [
+      ["--goal GOAL_ID", "Read the selected Goal event stream instead of the global stream; cannot be combined with --console."],
+      ["--console", "Read stateDir/logs/serve.log. Does not initialize or modify state; works even after the Controller stops."],
+      ["--follow", "Keep following console appends until Ctrl-C; requires --console. Stopping this viewer does not stop the Controller."],
+      ["--limit N", "Return the newest positive number of event records or console lines; default 200. Console history is capped at 1 MiB."],
+      CONFIG_OPTION,
+    ],
+    examples: [["pi-work logs --limit 50", "Read recent system-wide events."], ["pi-work logs --goal goal_... --limit 300", "Inspect one Goal's recent audit trail."], ["pi-work logs --console --limit 100", "View recent background console output."], ["pi-work logs --console --follow", "View history, then follow new console output; Ctrl-C exits only the viewer."]],
+    notes: ["Structured-event mode initializes/repairs state under init rules before reading files. No Controller is needed for either mode. Foreground console output stays in its terminal; it is not copied to serve.log. Background logs append across restarts and are not automatically rotated; manage retention when the Controller is stopped."],
   }),
 
   repair: topic("pi-work repair", "repair incomplete JSONL tails", {

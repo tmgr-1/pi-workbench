@@ -12,6 +12,7 @@ This guide covers routine checks, safe stopping, backups, and recovery for insta
 pi-work status --json
 pi-work doctor
 pi-work logs --limit 200
+pi-work logs --console --limit 100
 ```
 
 Doctor's `PASS/WARN/FAIL` checks cover Node, npm, the lockfile, the exact Pi version, Pi RPC/Extension capabilities, `prlimit`, bubblewrap, real mount isolation, Chrome, token permissions, state repair, the single-Agent policy, Core Goal gates, and disk space. `--quick` skips real RPC and sandbox probes and is for quick diagnosis only.
@@ -30,6 +31,7 @@ Defaults:
 - Service locks, temporary directories, and logs: `~/.local/state/pi-work/`
 - Rebuildable cache: `~/.cache/pi-work/`
 - Controller PID/start identity: `~/.local/state/pi-work/service.json`
+- Background Controller stdout/stderr: `~/.local/state/pi-work/logs/serve.log` (`pi-work logs --console --follow`)
 - Global events: `~/.local/share/pi-work/events.jsonl`
 
 Goals, Work Items, Context, and Processes have separate directories. JSON state is replaced atomically using a temporary file, fsync, and rename; events are append-only JSONL. A `.lock` directory has an owner/heartbeat and must not be deleted manually.
@@ -65,6 +67,8 @@ pi-work stop --stop-process
 ```
 
 `--keep-process` stops the Controller/Agent Run while leaving the independent Managed Process running. On restart, monitoring is reattached using its PID, Linux `/proc` start time, and PGID. An identity mismatch enters `NEEDS_REVIEW`; no signal is sent to a potentially reused PID.
+
+`serve` now runs detached by default; the CLI may already have exited while the Controller continues running. Use `status` and `stop`, not the launcher's PID. `pi-work logs --console --follow` observes captured console output; Ctrl-C closes only that viewer. Use `serve --front` / `-f` to attach a new run to the terminal after stopping the old one. Existing external service wrappers must use `serve --front --hide-token` so their supervisor tracks the real Controller. No operating-system service or auto-restart is installed.
 
 ## Crash recovery
 
@@ -135,7 +139,16 @@ Context, Sessions, Process logs, and browser screenshots grow over time. The imp
 
 ## Token rotation
 
-Stop the service, back up, delete only the exact token file, and run:
+To choose a replacement, safely stop the Controller and start again:
+
+```bash
+pi-work stop --keep-process
+pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'
+```
+
+An existing token is replaced atomically with `0600` permissions and the new value persists. Use at least 32 random characters; do not put an actual secret literal in shell history. The startup launcher can briefly expose argument values to local process inspection; a background child receives the Token through private IPC and never logs it. Old browser connections must use the replacement. A refused duplicate startup does not rotate the running instance's Token.
+
+To generate a fresh random Token instead, stop the Controller, back up, delete only the exact token file, and run:
 
 ```bash
 pi-work init

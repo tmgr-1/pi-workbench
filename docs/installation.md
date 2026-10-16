@@ -176,7 +176,7 @@ pi-work doctor
 
 ## Starting the service
 
-Run in the foreground:
+Start in the background (default; `-b` is optional):
 
 ```bash
 pi-work serve
@@ -188,9 +188,19 @@ With a custom configuration:
 PI_WORK_CONFIG=/absolute/config.yaml pi-work serve
 ```
 
-Workbench deliberately does not install systemd services or enable startup automatically. If you create a service wrapper, preserve the same configuration environment and run only one Controller per instance.
+The launcher returns only after the detached Controller is ready and prints its PID, local URL, log file, and token-file path. Closing the CLI or terminal does not stop it. Read the Token securely from `service.tokenFile`, or choose a persistent replacement with `pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'`. Replacement works even when a token already exists; stop the old Controller first. Use a long random value (16–4096 bearer-token characters, preferably 32 or more random characters). Do not share the command: its Token may be retained in shell history or launch arguments. Background children receive it over private IPC and never print it.
 
-Startup prints the UI URL and API Token. Use that Token in the browser connection dialog. Do not include token-bearing output in support attachments or public logs. For service wrappers, use `pi-work serve --hide-token`; the token remains in the configured `service.tokenFile`.
+```bash
+pi-work logs --console --limit 100
+pi-work logs --console --follow   # Ctrl-C closes only the viewer
+pi-work status --json
+pi-work stop --keep-process
+pi-work serve --front             # -f: foreground, after stopping the old instance
+```
+
+Foreground mode prints the Token unless `--hide-token` is set. Background mode always hides it and appends stdout/stderr to `stateDir/logs/serve.log` (`0600`); retain/remove old console logs while stopped as needed. The original `pi-work logs` still reads structured events, not console output. No systemd service, login/boot startup, or automatic crash restart is installed. If you use an external service wrapper, select `serve --front --hide-token` and preserve the same configuration environment.
+
+New configurations listen on `0.0.0.0:43117`; existing explicit `service.host` values remain unchanged during upgrade. Use `--host 0.0.0.0` for one launch or edit `service.host` for a persistent change; `--host 127.0.0.1` restricts access to this machine. Remote browsers use the server's IP or hostname. Wildcard binds still print a loopback URL for local CLI/Agent connections. Tokens do not encrypt HTTP: restrict the port with a firewall and use HTTPS, a VPN, or an SSH tunnel on untrusted networks. See the [security model](security.md).
 
 ## Regular uninstall: keep data
 
@@ -266,6 +276,7 @@ Supported deployment overrides:
 - `PI_WORK_CACHE_DIR`
 - `PI_WORK_WORKSPACE_ROOT`
 - `PI_WORK_TOKEN_FILE`
+- `PI_WORK_HOST`
 - `PI_WORK_PORT`
 - `PI_WORK_PI_EXECUTABLE`
 - `PI_WORK_PREFIX` (installation/uninstallation scripts)

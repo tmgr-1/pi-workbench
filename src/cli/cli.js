@@ -15,12 +15,14 @@ import { runUninstall } from "./uninstall.js";
 import { stopService } from "./stop-service.js";
 import { assertPackageNotUninstalling } from "../install/lifecycle.js";
 import { CLI_VERSION, helpFor, helpRequest, usageHint } from "./help.js";
+import { BACKGROUND_CHILD, backgroundStartup, notifyBackground, startBackground } from "./background.js";
+import { readConsoleLog } from "./console-log.js";
 
-const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-service", "stop-process", "hide-token", "purge-data", "restore-pi-profile", "yes", "once", "always"]);
+const BOOLEAN_FLAGS = new Set(["help", "version", "json", "quick", "redact", "keep-process", "stop-service", "stop-process", "hide-token", "purge-data", "restore-pi-profile", "yes", "once", "always", "front", "console", "follow"]);
 const COMMAND_GROUPS = new Set(["config", "goal", "approval", "process"]);
 const INVOCATIONS = Object.freeze({
   init: { positionals: 1, flags: ["config", "json"] },
-  serve: { positionals: 1, flags: ["config", "hide-token"] },
+  serve: { positionals: 1, flags: ["config", "hide-token", "host", "set-token", "background", "front"] },
   status: { positionals: 1, flags: ["config", "json"] },
   doctor: { positionals: 1, flags: ["config", "quick", "json"] },
   stop: { positionals: 1, flags: ["config", "keep-process", "stop-process"] },
@@ -46,7 +48,7 @@ const INVOCATIONS = Object.freeze({
   "process log": { positionals: 2, flags: ["config", "id", "stream", "lines"] },
   "process stop": { positionals: 2, flags: ["config", "reason"] },
   tui: { positionals: 2, flags: ["config"] },
-  logs: { positionals: 1, flags: ["config", "goal", "limit"] },
+  logs: { positionals: 1, flags: ["config", "goal", "limit", "console", "follow"] },
   repair: { positionals: 1, flags: ["config", "json"] },
   open: { positionals: 1, flags: ["config"] },
   uninstall: { positionals: 1, flags: ["config", "pi", "pi-home", "pi-agent-dir", "prefix", "purge-data", "restore-pi-profile", "stop-service", "stop-process", "yes"] },
@@ -60,6 +62,8 @@ function parseArguments(argv) {
     if (value === "--") { positional.push(...argv.slice(index + 1)); break; }
     if (value === "-h") { flags.help = true; continue; }
     if (value === "-V") { flags.version = true; continue; }
+    if (value === "-b") { flags.background = true; continue; }
+    if (value === "-f") { flags.front = true; continue; }
     if (!value.startsWith("--")) { positional.push(value); continue; }
     const separator = value.indexOf("=");
     if (separator > 2) {
@@ -67,6 +71,9 @@ function parseArguments(argv) {
       continue;
     }
     const name = value.slice(2);
+    // goal new --background TEXT is an existing text option. Only serve's
+    // --background is boolean, including its common pre-command forms.
+    if (name === "background" && (positional[0] === "serve" || !positional.length && (argv[index + 1] === "serve" || argv[index + 1] === undefined || argv[index + 1].startsWith("--")))) { flags.background = true; continue; }
     if (BOOLEAN_FLAGS.has(name)) { flags[name] = true; continue; }
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("--")) { flags[name] = next; index += 1; }
@@ -220,7 +227,9 @@ export async function runCli(argv = process.argv.slice(2)) {
     return runUninstall(flags);
   }
   if (command !== "stop" || process.env.PI_WORK_UNINSTALL_CONTROL !== "1") await assertPackageNotUninstalling(PROJECT_ROOT);
-  const config = await loadConfig({ path: flags.config });
+  optionValue(flags, "host", path);
+  optionValue(flags, "set-token", path);
+  const config = await loadConfig({ path: flags.config, environment: flags.host === undefined ? {} : { PI_WORK_HOST: flags.host } });
   const client = new LocalApiClient(config);
 
   if (command === "init") {
@@ -229,14 +238,26 @@ export async function runCli(argv = process.argv.slice(2)) {
     return 0;
   }
   if (command === "serve") {
-    const application = await createApplication({ config });
+    if (flags.background !== undefined && flags.background !== true) throw new Error(`--background does not take a value. ${usageHint("serve")}`);
+    if (flags.front !== undefined && flags.front !== true) throw new Error(`--front does not take a value. ${usageHint("serve")}`);
+    if (flags.front && flags.background) throw new Error("--front/-f and --background/-b are mutually exclusive");
+    if (!flags.front) {
+      if (process.env[BACKGROUND_CHILD] === "1") throw new Error("Recursive background launch is forbidden");
+      print(await startBackground(config, flags), true);
+      return 0;
+    }
+    const startup = process.env[BACKGROUND_CHILD] === "1" ? await backgroundStartup() : {};
+    if (process.env[BACKGROUND_CHILD] === "1") process.on("SIGHUP", () => {});
+    const application = await createApplication({ config, apiToken: startup.apiToken ?? flags["set-token"] });
     const address = await application.start();
     print(`Pi Workbench ${CLI_VERSION} listening on ${address.url}`);
-    if (!flags["hide-token"]) {
+    print(`Bind address: ${address.host}:${address.port}`);
+    if (!["127.0.0.1", "::1"].includes(address.host)) print("Network access is enabled. Use this machine's IP/hostname remotely. HTTP does not encrypt tokens; use HTTPS, a VPN, or an SSH tunnel on untrusted networks.");
+    if (!flags["hide-token"] && process.env[BACKGROUND_CHILD] !== "1") {
       print(`API Token: ${await application.store.token()}`);
       print("Use this token to connect the Web UI. It grants local API access; do not share terminal logs. Use --hide-token to suppress it.");
     }
-    await new Promise((resolvePromise) => {
+    await new Promise((resolvePromise, reject) => {
       let stopping = false;
       const stop = async () => {
         if (stopping) return;
@@ -246,6 +267,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       };
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
+      notifyBackground({ type: "pi-work.ready", address }).catch(async error => { await stop(); reject(error); });
     });
     return 0;
   }
@@ -336,6 +358,12 @@ export async function runCli(argv = process.argv.slice(2)) {
     optionValue(flags, "goal", ["logs"]);
     const rawLimit = optionValue(flags, "limit", ["logs"]);
     if (rawLimit !== undefined && (!Number.isInteger(Number(rawLimit)) || Number(rawLimit) < 1)) throw new Error(`--limit must be a positive integer. ${usageHint("logs")}`);
+    if (flags.follow && !flags.console) throw new Error("--follow requires --console; ordinary logs reads structured events");
+    if (flags.console) {
+      if (flags.goal) throw new Error("--console is the Controller's shared stdout/stderr log; --goal filters structured events only");
+      await readConsoleLog(config, { limit: Number(rawLimit ?? 200), follow: Boolean(flags.follow) });
+      return 0;
+    }
     const store = await new StateStore(config).initialize();
     print({ items: await store.readEvents({ goalId: flags.goal, limit: Number(flags.limit ?? 200) }) }, true);
     return 0;
@@ -356,6 +384,8 @@ export async function main(argv) {
   try {
     return await runCli(argv);
   } catch (error) {
+    await notifyBackground({ type: "pi-work.failed", message: `${error.code ? `${error.code}: ` : ""}${error.message}` }).catch(() => {});
+    if (process.env[BACKGROUND_CHILD] === "1" && process.connected) process.disconnect();
     const code = error.code ? `${error.code}: ` : "";
     process.stderr.write(`${code}${error.message}\n`);
     if (error.details && Object.keys(error.details).length) process.stderr.write(`${JSON.stringify(error.details)}\n`);

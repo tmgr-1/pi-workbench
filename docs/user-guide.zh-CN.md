@@ -73,7 +73,7 @@ pi-work status --config /srv/pi-work/lab.yaml
 | 命令 | 主要用途 | 是否需要 Controller |
 |---|---|---|
 | [`pi-work init`](#pi-work-init) | 初始化目录、状态文件和 API token | 否 |
-| [`pi-work serve`](#pi-work-serve) | 前台启动 Controller、Scheduler、API 和 UI | 自身即服务 |
+| [`pi-work serve`](#pi-work-serve) | 默认后台启动 Controller、Scheduler、API 和 UI；`-f` 切换前台 | 自身即服务 |
 | [`pi-work status`](#pi-work-status) | 查看系统、Goal、Agent Run 和 Process 摘要 | 是 |
 | [`pi-work doctor`](#pi-work-doctor) | 检查 Pi、沙箱、浏览器、状态和主机能力 | 否 |
 | [`pi-work stop`](#pi-work-stop) | 安全停止选定 Controller | 是，或至少有有效 service 记录 |
@@ -84,7 +84,7 @@ pi-work status --config /srv/pi-work/lab.yaml
 | [`pi-work approval ...`](#pi-work-approvals-与-pi-work-approval) | 决定一项审批 | 是 |
 | [`pi-work process ...`](#pi-work-process) | 管理唯一 Managed Process 槽 | 是 |
 | [`pi-work tui`](#pi-work-tui) | 人工进入受管 Pi Session | 否，但服务必须没有活动 Run |
-| [`pi-work logs`](#pi-work-logs) | 读取落盘事件 | 否 |
+| [`pi-work logs`](#pi-work-logs) | 读取落盘事件，或查看、跟随控制台输出 | 否 |
 | [`pi-work repair`](#pi-work-repair) | 修复 JSONL 的不完整尾记录 | 否 |
 | [`pi-work open`](#pi-work-open) | 输出 UI URL，不打开浏览器 | 否 |
 | [`pi-work uninstall`](#pi-work-uninstall) | 从任意目录安全卸载 | 否 |
@@ -118,10 +118,10 @@ pi-work init --help
 ### `pi-work serve`
 
 ```bash
-pi-work serve [--config FILE] [--hide-token]
+pi-work serve [--config FILE] [--host ADDRESS] [--set-token TOKEN] [--front|-f | --background|-b] [--hide-token]
 ```
 
-以前台方式启动：
+默认在后台启动下列组件，`-b` / `--background` 可显式选择同一模式。需要前台运行时使用 `-f` / `--front`，不能同时指定两种模式：
 
 - 本地认证 API 和 Web UI；
 - 串行 Scheduler；
@@ -130,10 +130,20 @@ pi-work serve [--config FILE] [--hide-token]
 
 Web UI 新建 Goal 时会从认证后的系统状态读取并显示 `paths.workspaceRoot`。路径输入框只接收该根目录下的相对子目录，例如 `tutorial` 或 `team/tutorial`；目录不存在时由 Controller 安全创建。绝对路径、`.`、`..`、连续 `/` 和反斜杠会被拒绝。CLI 的路径规则见 `goal new`，两种入口最终都受同一个 workspace root 边界约束。
 
-启动成功后打印监听 URL 与 API Token，直接把 Token 输入网页连接窗口即可。默认 URL 是 `http://127.0.0.1:43117`。`--hide-token` 隐藏 Token 回显，适用于 stdout 被记录的服务；不要分享包含 Token 的终端输出。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
+后台启动命令会等待服务就绪，然后以 JSON 打印 Controller PID、监听地址、本地 URL、`logFile` 和 `tokenFile`，随后 CLI 退出。Controller 使用独立会话和进程组，不读取终端输入，stdout/stderr 写入 `stateDir/logs/serve.log`；CLI 退出或终端关闭后仍继续运行，并忽略 SIGHUP。后台输出不打印 Token，请安全读取所指的 Token 文件，或按下文指定自己的 Token。不安装 systemd 服务，不提供登录/开机自启、崩溃自动重启或重启电脑后继续运行的保证。
+
+新配置默认监听 `0.0.0.0:43117`（全部 IPv4 接口），已有配置中明确填写的 `service.host` 不会被改写。`--host ADDRESS` 优先于环境变量 `PI_WORK_HOST` 和配置文件，覆盖本次监听地址；`127.0.0.1` 仅本机可访问，`::` 为 IPv6 通配监听。通配监听时打印的 URL 使用回环地址，供本机 CLI 与 Agent RPC 连接；其他设备应访问服务器实际 IP 或域名，不要填写 `0.0.0.0`。请限制开放端口，在不可信网络中配合 HTTPS、VPN 或 SSH 隧道；Token 不会加密 HTTP。
+
+`--set-token TOKEN` 会原子替换已有的 `service.tokenFile`，权限保持 `0600`，后续启动及重装继续使用该 Token。旧 Token 随即失效，已打开的网页需要重新连接。应先安全停止已有 Controller；重复启动被拒绝时不会覆盖正在使用的 Token。Token 长度为 16–4096 个 ASCII bearer-token 字符（字母、数字、`._~+/-`，末尾可有 `=`），建议至少 32 位随机字符，不要用易猜密码。参数值可能留在 shell 历史和启动命令参数中，不要分享完整命令；后台子进程通过私有 IPC 接收它，自己的参数、环境和日志不包含 Token。多个配置共用 Token 文件时也会共同使用替换后的凭据，需要独立认证时请分别设置 Token 文件。
+
+前台运行时打印本地 URL 与 API Token，`--hide-token` 可隐藏 Token。不要分享含 Token 的终端输出。同一个 stateDir 只能有一个 Controller；另一套配置必须使用独立 stateDir 和端口。
 
 ```bash
 pi-work serve
+pi-work serve -b --host 0.0.0.0 --set-token 'YOUR_LONG_RANDOM_TOKEN'
+pi-work logs --console --follow
+pi-work stop --keep-process
+pi-work serve -f --host 127.0.0.1
 PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/lab.yaml
 ```
 
@@ -558,6 +568,7 @@ TUI 禁用 Workbench Extension、skills、prompt templates 和 context files，�
 
 ```bash
 pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]
+pi-work logs --console [--follow] [--limit N] [--config FILE]
 ```
 
 命令先按 `init` 的规则确保状态布局存在，再直接读取落盘 JSONL 事件，不要求服务运行。无 `--goal` 时读取全局事件；指定后读取该 Goal 的审计流。默认返回最新 200 条，`--limit` 必须是正整数，输出总是 JSON。
@@ -565,7 +576,11 @@ pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]
 ```bash
 pi-work logs --limit 50
 pi-work logs --goal <goal-id> --limit 300
+pi-work logs --console --limit 100
+pi-work logs --console --follow
 ```
+
+`--console` 读取后台保存的 stdout/stderr，输出纯文本而非 JSON 事件，不会初始化或修改状态。文件为 `stateDir/logs/serve.log`，包含历次后台运行的输出；`--limit` 此时代表行数，默认 200 行，首次历史最多读取 1 MiB。`--follow` 持续显示新增输出，支持文件截断或替换，按 Ctrl-C 只退出查看器，不停止 Controller。`--follow` 必须搭配 `--console`，`--console` 不能搭配 `--goal`。两种日志在 Controller 停止后均可读取。前台控制台输出只显示在原终端，不会写入此文件；后台日志跨次追加，没有自动轮转，请停机后管理保留策略。Managed Process 自身的 stdout/stderr 请使用 `pi-work process log`。
 
 ### `pi-work repair`
 
@@ -745,7 +760,7 @@ pi-work doctor
 终端 A：
 
 ```bash
-pi-work serve
+pi-work serve --front
 ```
 
 保持它运行。终端 B：

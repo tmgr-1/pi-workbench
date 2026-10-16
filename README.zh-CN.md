@@ -47,13 +47,15 @@ cd pi-workbench
 pi-work serve
 ```
 
-1. 打开终端打印的本地 Web 地址，用打印的 API Token 连接。页眉可切换中文或 English。
+1. 命令默认在后台启动，就绪后返回。打开打印的本地 Web 地址，使用输出中 `tokenFile` 所指文件内的 Token 连接；也可以通过 `--set-token 'YOUR_LONG_RANDOM_TOKEN'` 指定自己的长随机 Token。页眉可切换中文或 English。
 2. 点击“新建 Goal”，填写目标与项目子目录，例如 `demo`。页面会显示工作区根目录，缺失的子目录会自动创建。
 3. 在设计页面与 AI 讨论，或直接编辑 Core Goal 草稿。“保存草稿”只保存内容，不会启动任务。
 4. 确认目标、范围和验收条件后，点击“完成设计并开始研究”，进入规划、执行、交接和复核流程。
 5. 在页面查看进展、处理审批，或暂停任务。每个 Goal 应使用独立、不重叠的工作区。
 
-服务默认只监听本机地址。API Token 具有本地 API 访问权限，不要公开；如需将启动输出写入日志，请使用 `pi-work serve --hide-token`。
+新配置默认监听 `0.0.0.0:43117`，其他设备用服务器 IP 或域名访问。已有配置的显式监听地址保留；`--host 0.0.0.0` 可覆盖本次启动，`--host 127.0.0.1` 则仅允许本机访问。Token 具有工作台控制权限，不要公开；HTTP 不加密，在不可信网络中请使用 HTTPS、VPN 或 SSH 隧道。
+
+通过 `pi-work logs --console --follow` 查看后台控制台输出，使用 `pi-work stop --keep-process` 安全停止。需要前台运行并直接看到 Token 时，使用 `pi-work serve --front` / `-f`。后台模式在 CLI 退出或终端关闭后仍运行，日志不打印 Token；不安装自启服务，也不提供崩溃自动重启。
 
 更完整的操作示例见[从零完成一个 Goal](docs/user-guide.zh-CN.md#从零完成一个-goal完整教程)。
 

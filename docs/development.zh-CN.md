@@ -90,7 +90,7 @@ E2E 会派生真实进程、打开 loopback 端口并启动 Chrome，应在受�
 | `src/sandbox/` | bubblewrap、resource limit 与进程组 |
 | `src/browser/` | Chrome CDP、隔离 profile 和 egress proxy |
 | `src/process/` | 唯一长期 Process Slot |
-| `src/controller/` | loopback HTTP、SSE、认证与静态 UI |
+| `src/controller/` | 可配置监听的 HTTP、SSE、认证与静态 UI |
 | `src/web/` | 原生 JavaScript UI、hash 路由、目标内分区与审批、按目标分组的进程、翻译及浅色/深色/跟随系统主题 |
 | `src/tools/` | 受控文件/Shell/Web/Browser/Process 工具 |
 

@@ -8,6 +8,8 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Added
 
+- `pi-work serve --set-token TOKEN` atomically replaces and persists an existing API token. `--host` / `PI_WORK_HOST` supports network binding; local CLI and Agent RPC still use loopback for wildcard listeners.
+- `pi-work logs --console [--follow] [--limit N]` displays captured background stdout/stderr separately from existing structured event logs.
 - A local, green π SVG favicon matching the workbench identity.
 - English-first GitHub documentation, complete English and Simplified Chinese guides, paired language links, and documentation indexes.
 - Permanent deletion in abandoned Goal details: remove the workspace, Goal records, and attributable internal data while protecting other Goals and system configuration. Existing Goals are supported; unsafe paths and unfinished tasks block cleanup.
@@ -17,6 +19,8 @@ User-facing changes are recorded here. Run `pi-work --version` to inspect your i
 
 ### Changed
 
+- `pi-work serve` now starts a detached background Controller by default (`--background` / `-b` remains explicit); use `--front` / `-f` for foreground execution and update external service wrappers accordingly. Startup waits for readiness, prints PID/URL/log/token-file paths without the Token, and survives CLI exit and SIGHUP. Existing PID/start-identity stop and uninstall checks apply; no systemd unit or crash/boot restart is installed.
+- New configurations bind to `0.0.0.0`, while existing explicit `service.host` values remain unchanged. Remote access still requires the API Token; HTTP must be protected with HTTPS, a VPN, or tunneling on untrusted networks.
 - The connection indicator and Token settings are one Connected/Disconnected button with private-safe connection details on hover or keyboard focus. Replacing the tab's Token cancels the former authenticated stream; failed authentication or stream loss cannot keep a false Connected label. Phone headers remain on one row with compact bilingual controls down to 320px.
 - Header controls now share a pill style; theme/language use round, locally drawn palette/translation icons and custom radio menus instead of a native select or language toggle. Menus support hover, click/touch, keyboard navigation, focus-safe dismissal, current-choice marks, and viewport clamping without new dependencies.
 - Goal identity, Back, and revision data now sit above the left section navigation, freeing the right panel from a full-width second header. Approvals move to each Goal's section 02 with strict Goal filtering; System owns the global pending badge, overview metric, and per-Goal links. Light, Dark, and system-adaptive themes cover the full UI, persist locally, and follow OS/tab changes without replacing draft inputs.

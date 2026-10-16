@@ -12,6 +12,7 @@
 pi-work status --json
 pi-work doctor
 pi-work logs --limit 200
+pi-work logs --console --limit 100
 ```
 
 `doctor` 的 `PASS/WARN/FAIL` 检查包括 Node、npm、lockfile、Pi 精确版本、Pi RPC/Extension 能力、`prlimit`、bubblewrap、实际挂载隔离、Chrome、token 权限、状态修复、单 Agent 策略、Core Goal 门禁与磁盘空间。`--quick` 跳过真实 RPC 和沙箱探针，只适合快速诊断。
@@ -30,6 +31,7 @@ pi-work doctor --json
 - 服务锁、临时目录和日志：`~/.local/state/pi-work/`
 - 可重建缓存：`~/.cache/pi-work/`
 - Controller PID/启动身份：`~/.local/state/pi-work/service.json`
+- 后台 Controller 的 stdout/stderr：`~/.local/state/pi-work/logs/serve.log`（`pi-work logs --console --follow`）
 - 全局事件：`~/.local/share/pi-work/events.jsonl`
 
 Goal、Work Item、Context 和 Process 使用独立目录；JSON 状态以临时文件、fsync 与 rename 原子替换，事件为 JSONL 追加。目录中的 `.lock` 是有 owner/heartbeat 的锁目录，不应手工删除。
@@ -63,6 +65,8 @@ pi-work stop --stop-process
 ```
 
 `--keep-process` 会停止 Controller/Agent Run，而独立 Managed Process 继续运行。重启 Controller 后会通过 PID、Linux `/proc` 启动时间和 PGID 恢复监控。身份不一致时进入 `NEEDS_REVIEW`，不会向可能被 PID 复用的进程发送信号。
+
+`serve` 默认在独立后台运行，启动 CLI 退出后 Controller 仍在运行。请用 `status` 和 `stop` 管理，不要操作启动 CLI 的 PID。`pi-work logs --console --follow` 查看控制台日志，Ctrl-C 只停止查看器；先停掉旧实例，再通过 `serve --front` / `-f` 启动前台实例。现有外部服务包装器必须改为 `serve --front --hide-token`，让其管理真实 Controller。本功能不安装操作系统服务或提供自动重启。
 
 ## 崩溃恢复
 
@@ -133,7 +137,16 @@ Context、Session、Process 日志和浏览器截图会增长。当前实现限�
 
 ## Token 轮换
 
-停止服务，备份后删除精确的 token 文件，再执行：
+需要指定自己的新 Token 时，先安全停止 Controller，再启动：
+
+```bash
+pi-work stop --keep-process
+pi-work serve --set-token 'YOUR_LONG_RANDOM_TOKEN'
+```
+
+已有 Token 会被原子覆盖，权限保持 `0600`，新值持久保留。建议至少 32 位随机字符，不要把真实秘密以字面量留在 shell 历史里。启动 CLI 的参数可能被本机进程查看，后台子进程通过私有 IPC 接收且不打印 Token。旧网页连接需要改用新 Token；重复启动被拒绝时，不改写正在使用的 Token。
+
+如需自动生成随机 Token，先停服务、备份并删除精确的 Token 文件，再执行：
 
 ```bash
 pi-work init

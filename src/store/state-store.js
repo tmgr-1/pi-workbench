@@ -1,9 +1,7 @@
 import { EventEmitter } from "node:events";
-import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  chmod,
   mkdir,
   readFile,
   readdir,
@@ -24,6 +22,7 @@ import {
   sha256,
 } from "../core/fs.js";
 import { PiWorkError, invariant } from "../core/errors.js";
+import { ensureApiToken } from "../core/api-token.js";
 import { claimOwnedDirectory } from "../core/owned-directory.js";
 import { initialCoreGoal } from "../domain/goal-design.js";
 import { approvalFingerprint } from "../permissions/approval-grants.js";
@@ -199,10 +198,7 @@ export class StateStore extends EventEmitter {
     }
     if (!(await fileExists(this.paths.activeRun))) await atomicJson(this.paths.activeRun, { schemaVersion: 1, revision: 1, run: null });
     if (!(await fileExists(this.paths.processActive))) await atomicJson(this.paths.processActive, { schemaVersion: 1, revision: 1, jobId: null, state: null });
-    if (!(await fileExists(this.config.service.tokenFile))) {
-      await atomicWrite(this.config.service.tokenFile, `${randomBytes(32).toString("base64url")}\n`, { mode: 0o600 });
-    }
-    await chmod(this.config.service.tokenFile, 0o600);
+    await ensureApiToken(this.config);
     await this.repair();
     await this.upgradeApprovalWaitingPolicy();
     return this;

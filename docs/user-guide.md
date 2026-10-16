@@ -73,7 +73,7 @@ These commands operate on local files without a running `pi-work serve`:
 | Command | Purpose | Controller required? |
 | --- | --- | --- |
 | [`pi-work init`](#pi-work-init) | Initialize directories, state files, and API token | No |
-| [`pi-work serve`](#pi-work-serve) | Run Controller, Scheduler, API, and UI in the foreground | Starts the service |
+| [`pi-work serve`](#pi-work-serve) | Start Controller, Scheduler, API, and UI in the background; `-f` for foreground | Starts the service |
 | [`pi-work status`](#pi-work-status) | Summarize system, Goals, Agent Run, and Process | Yes |
 | [`pi-work doctor`](#pi-work-doctor) | Check Pi, sandbox, browser, state, and host capabilities | No |
 | [`pi-work stop`](#pi-work-stop) | Safely stop the selected Controller | Yes, or at least a valid service record |
@@ -84,7 +84,7 @@ These commands operate on local files without a running `pi-work serve`:
 | [`pi-work approval ...`](#pi-work-approvals-and-pi-work-approval) | Decide one approval | Yes |
 | [`pi-work process ...`](#pi-work-process) | Manage the single Managed Process slot | Yes |
 | [`pi-work tui`](#pi-work-tui) | Inspect a managed Pi Session interactively | No, but no Run may be active |
-| [`pi-work logs`](#pi-work-logs) | Read persisted events | No |
+| [`pi-work logs`](#pi-work-logs) | Read persisted events or view/follow console output | No |
 | [`pi-work repair`](#pi-work-repair) | Repair incomplete JSONL tails | No |
 | [`pi-work open`](#pi-work-open) | Print the UI URL without opening a browser | No |
 | [`pi-work uninstall`](#pi-work-uninstall) | Safely uninstall from any directory | No |
@@ -118,10 +118,10 @@ Initialization fails closed for nonempty directories without a valid Workbench o
 ### `pi-work serve`
 
 ```bash
-pi-work serve [--config FILE] [--hide-token]
+pi-work serve [--config FILE] [--host ADDRESS] [--set-token TOKEN] [--front|-f | --background|-b] [--hide-token]
 ```
 
-Starts these components in the foreground:
+Starts these components in the background by default (`-b` / `--background` explicitly selects the same mode). Use `-f` / `--front` for foreground execution; the modes cannot be combined:
 
 - local authenticated API and Web UI;
 - serial Scheduler;
@@ -130,10 +130,20 @@ Starts these components in the foreground:
 
 The Web New Goal dialog reads and displays `paths.workspaceRoot` from authenticated system state. Its path field accepts only a relative subdirectory, such as `tutorial` or `team/tutorial`; the Controller safely creates missing directories. Absolute paths, `.`, `..`, repeated `/`, and backslashes are rejected. See `goal new` for CLI path rules; both entry points enforce the same workspace-root boundary.
 
-On success, startup prints the listening URL and API Token. Enter the Token in the Web connection dialog. The default URL is `http://127.0.0.1:43117`. `--hide-token` suppresses the Token in stdout for services whose output is recorded. Never share token-bearing terminal output. Only one Controller may use a stateDir; another configuration needs a separate stateDir and port.
+In background mode, the launcher waits for readiness, prints JSON containing the Controller PID, bind address, local URL, `logFile`, and `tokenFile`, then exits. The Controller has its own session/process group, no terminal input, and stdout/stderr redirected to `stateDir/logs/serve.log`. It survives launcher exit and terminal closure, and ignores SIGHUP. Tokens are never printed in background output. Read the configured token file securely, or supply your own Token as described below. No systemd unit, login/boot startup, crash restart, or reboot survival is provided.
+
+New configurations bind to `0.0.0.0:43117` (all IPv4 interfaces). Existing explicit `service.host` values are unchanged. `--host ADDRESS` overrides `PI_WORK_HOST` and the config for this launch; use `127.0.0.1` for local-only access or `::` for an IPv6 wildcard. The printed URL uses loopback for wildcard binds so local CLI and Agent RPC work correctly; remote browsers use the server's real IP or hostname, not `0.0.0.0`. Restrict the exposed port and use HTTPS, a VPN, or SSH tunneling on untrusted networks; a bearer token does not encrypt HTTP.
+
+`--set-token TOKEN` replaces an existing `service.tokenFile` atomically with `0600` permissions and persists across restarts/reinstallation. Old Tokens stop working; reconnect open browser tabs with the replacement. Stop the existing Controller first: duplicate startups fail without rotating its Token. Use 16–4096 ASCII bearer-token characters (letters, digits, `._~+/-`, optional trailing `=`); prefer at least 32 random characters, not a memorable password. The value may appear in shell history and launch arguments; never share that command. A background child receives it over private IPC, not through its own arguments/environment/logs. Profiles sharing a token file share the replacement; use distinct token files when they need independent credentials.
+
+Foreground mode prints its local URL and API Token unless `--hide-token` is supplied. Never share token-bearing output. Only one Controller may use a stateDir; another configuration needs a separate stateDir and port.
 
 ```bash
 pi-work serve
+pi-work serve -b --host 0.0.0.0 --set-token 'YOUR_LONG_RANDOM_TOKEN'
+pi-work logs --console --follow
+pi-work stop --keep-process
+pi-work serve -f --host 127.0.0.1
 PI_WORK_PORT=43118 pi-work serve --config /srv/pi-work/lab.yaml
 ```
 
@@ -558,6 +568,7 @@ TUI disables the Workbench Extension, skills, prompt templates, and context file
 
 ```bash
 pi-work logs [--goal GOAL_ID] [--limit N] [--config FILE]
+pi-work logs --console [--follow] [--limit N] [--config FILE]
 ```
 
 Ensures the state layout exists using `init` rules, then reads persisted JSONL events directly; no service is required. Reads global events without `--goal`, otherwise that Goal's audit stream. Returns the latest 200 records by default. `--limit` must be a positive integer. Output is always JSON.
@@ -565,7 +576,11 @@ Ensures the state layout exists using `init` rules, then reads persisted JSONL e
 ```bash
 pi-work logs --limit 50
 pi-work logs --goal <goal-id> --limit 300
+pi-work logs --console --limit 100
+pi-work logs --console --follow
 ```
+
+`--console` reads captured background stdout/stderr as plain text, not JSON events, without initializing state. It reads `stateDir/logs/serve.log`, including previous runs; `--limit` selects lines (default 200, at most 1 MiB of initial history). `--follow` continues across appends, truncation, or log replacement; Ctrl-C exits only the viewer, not the Controller. `--follow` requires `--console`, and `--goal` cannot be combined with `--console`. Both log modes work while the Controller is stopped. Foreground output stays in its terminal and is not recorded here. Console logs append across restarts without automatic rotation; manage retention after stopping the Controller. Use `pi-work process log` for Managed Process stdout/stderr.
 
 ### `pi-work repair`
 
@@ -745,7 +760,7 @@ Resolve every `FAIL`. A disabled/missing browser may produce its associated `WAR
 Terminal A:
 
 ```bash
-pi-work serve
+pi-work serve --front
 ```
 
 Keep it running. Terminal B:

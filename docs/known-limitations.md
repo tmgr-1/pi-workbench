@@ -8,9 +8,10 @@ This page describes the current implementation's boundaries. Configuration canno
 
 ## Environment and deployment
 
-- Intended for local, single-user Linux use with one Controller per instance. This is not a multi-tenant, remote, or team control plane.
+- Intended for single-user Linux use with one Controller per instance. The same user's UI may be reached remotely through the configured listener and Token; this is not a multi-tenant or team control plane. HTTP is not encrypted; protect network exposure.
 - Only the toolchain listed in [Prerequisites](installation.md#prerequisites) is validated. Pi is not upgraded automatically, and there is no in-place `pi-work upgrade` command.
 - No default systemd user unit, startup service, tray application, or automatic browser launch. `pi-work open` only prints the URL.
+- `serve` is detached by default and survives CLI/terminal closure; `--front` / `-f` opts into the foreground. It does not provide crash restart, boot startup, or an exemption from OS user-session cleanup policies. Background console history is readable with `logs --console [--follow]` but not automatically rotated.
 - The Web UI exposes runtime OpenAPI but does not bundle a third-party Swagger UI, keeping the frontend offline-capable and free of frontend supply-chain dependencies.
 - No daily report, diagnostic-bundle export, Goal export/import, or automatic consistent-backup command.
 - File storage is designed for one host. NFS/distributed locks, database replication, and multiple concurrent writer processes are unsupported.

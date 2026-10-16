@@ -22,6 +22,16 @@ function configFromArguments(arguments_) {
   return index >= 0 ? arguments_[index + 1] ?? null : null;
 }
 
+function cliCommand(arguments_) {
+  const valueOptions = new Set(["--config", "--host", "--set-token"]);
+  for (let index = 0; index < arguments_.length; index += 1) {
+    if (valueOptions.has(arguments_[index])) { index += 1; continue; }
+    if (arguments_[index].startsWith("-")) continue;
+    return arguments_[index];
+  }
+  return null;
+}
+
 function environmentMap(buffer) {
   return new Map(buffer.toString("utf8").split("\0").filter(Boolean).map((entry) => {
     const separator = entry.indexOf("=");
@@ -70,7 +80,7 @@ export async function scanPiWorkProcesses(rawPackageRoot, options = {}) {
       const script = await workbenchScript(arguments_, cwd, packageRoot);
       if (script) {
         const tail = arguments_.slice(script.argumentIndex + 1);
-        const command = tail.find((value, index) => !value.startsWith("-") && (index === 0 || tail[index - 1] !== "--config")) ?? null;
+        const command = cliCommand(tail);
         const configurationEnvironment = Object.fromEntries([...variables].filter(([name]) => ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "PI_WORK_CONFIG", "PI_WORK_DATA_DIR", "PI_WORK_STATE_DIR", "PI_WORK_CACHE_DIR", "PI_WORK_WORKSPACE_ROOT", "PI_WORK_TOKEN_FILE", "PI_WORK_HOST", "PI_WORK_PORT", "PI_WORK_PI_EXECUTABLE"].includes(name)));
         processes.push({
           type: "cli",

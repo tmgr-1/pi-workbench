@@ -69,15 +69,17 @@ Chrome uses `--no-sandbox` only inside mandatory outer bubblewrap isolation. If 
 
 ## Authentication and API
 
-- The service host can only be `127.0.0.1` or `::1`.
-- API tokens are random 256-bit base64url strings; the file must have `0600` permissions.
+- New configurations bind to `0.0.0.0` (all IPv4 interfaces). `service.host`, `--host`, or `PI_WORK_HOST` can select another literal IPv4/IPv6 address, including local-only `127.0.0.1` / `::1`. Existing explicit bindings are preserved on upgrade.
+- Generated API tokens are random 256-bit base64url strings; `serve --set-token` can replace an existing token with a user-selected 16–4096-character bearer token. Prefer at least 32 random characters. Tokens persist in a `0600` file, never in configuration YAML.
 - Tokens are hashed and compared in constant time.
 - The internal Agent API binds a per-Run random token, the unique active lease, and role/Goal/Work Item.
-- CORS permits only the current loopback origin; CSP disallows external scripts, frames, and arbitrary connection sources.
+- The remotely served UI uses same-origin API calls; CORS adds no wildcard or arbitrary cross-origin access. The existing loopback-origin exceptions remain. CSP disallows external scripts, frames, and arbitrary connection sources.
 - All mutation endpoints require Idempotency-Key; critical state uses revision/ETag.
-- Request bodies, Context, logs, and tool outputs have hard limits.
+- Request bodies, Context, tool outputs, and Managed Process logs have hard limits. Background console reads are bounded; the appended console log itself requires operator-managed retention.
 
-Loopback does not make the service safe for untrusted local users. Do not expose the Controller through reverse proxies, port forwarding, or published container ports.
+The Token grants control of the single-user workbench; it is not a multi-user access-control system. Static UI assets, health, and OpenAPI remain anonymous; project/control APIs require authentication and internal Agent endpoints still require their separate per-Run token. Non-loopback listening does not weaken these checks, but increases exposure. HTTP does not encrypt Tokens or project data: use HTTPS termination, a VPN, or an SSH tunnel on untrusted networks and restrict reachable clients with a firewall. No TLS server, login lockout, or rate limiter is bundled. Protect against both untrusted remote clients and local users.
+
+Background mode never prints Tokens; supplied Tokens travel over private startup IPC rather than the long-lived child's arguments or environment. Foreground Token display is opt-out with `--hide-token`. `--set-token` values can still enter shell history and the launcher's arguments; protect both. Background launch uses a new process session, detached stdio, ignored SIGHUP, and no persistent parent IPC after readiness; safe stopping/uninstall still verifies the original PID/start identity. This is not an operating-system service and cannot bypass OS logout policies, shutdown, reboot, or resource management.
 
 ## Approval semantics
 

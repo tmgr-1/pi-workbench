@@ -8,6 +8,7 @@ import { sha256 } from "../core/fs.js";
 import { IdempotencyStore } from "../store/idempotency.js";
 import { GoalCleanup } from "../store/goal-cleanup.js";
 import { rejectUnknownKeys, string } from "../domain/validation.js";
+import { localServiceUrl } from "../core/service-address.js";
 
 const MEDIA_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -104,7 +105,7 @@ export class HttpController {
   address() {
     const address = this.server?.address();
     const port = typeof address === "object" && address ? address.port : this.config.service.port;
-    return { host: this.config.service.host, port, url: `http://${this.config.service.host === "::1" ? "[::1]" : this.config.service.host}:${port}` };
+    return { host: this.config.service.host, port, url: localServiceUrl(this.config.service.host, port) };
   }
 
   async close(options = {}) {

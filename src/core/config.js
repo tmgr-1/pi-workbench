@@ -255,7 +255,7 @@ export function validateConfig(config) {
   const domain = (value, name) => invariant(typeof value === "string" && value.length <= 253 && (isIP(value) > 0 || /^[a-z0-9.-]+$/i.test(value) && !value.includes("..") && !value.startsWith(".") && !value.endsWith(".")), "VALIDATION_FAILED", `${name} must contain exact hostnames or IP addresses without wildcards`);
   rejectUnknownKeys(config, CONFIG_SHAPE);
   invariant(config.schemaVersion === 3, "VALIDATION_FAILED", "schemaVersion must be 3");
-  invariant(config.service.host === "127.0.0.1" || config.service.host === "::1", "VALIDATION_FAILED", "service.host must be a loopback address");
+  invariant(isIP(config.service.host) > 0, "VALIDATION_FAILED", "service.host must be an IPv4 or IPv6 address");
   integer(config.service.port, "service.port", 1, 65535);
   integer(config.service.requestBodyMaxBytes, "service.requestBodyMaxBytes", 1024, 64 * 1024 * 1024);
   boolean(config.service.userProcessStartEnabled, "service.userProcessStartEnabled");
@@ -365,6 +365,7 @@ export async function loadConfig(options = {}) {
   if (environment.PI_WORK_WORKSPACE_ROOT) config.paths.workspaceRoot = resolve(environment.PI_WORK_WORKSPACE_ROOT);
   if (environment.PI_WORK_TOKEN_FILE) config.service.tokenFile = resolve(environment.PI_WORK_TOKEN_FILE);
   if (environment.PI_WORK_PORT) config.service.port = Number(environment.PI_WORK_PORT);
+  if (environment.PI_WORK_HOST) config.service.host = environment.PI_WORK_HOST;
   if (environment.PI_WORK_PI_EXECUTABLE) config.pi.executable = environment.PI_WORK_PI_EXECUTABLE;
   // PI_WORK_DATA_DIR is a deployment override, so its owned browser profile must
   // move with it even when the installed config is a verbatim copy of defaults.

@@ -69,15 +69,17 @@ Chrome 使用 `--no-sandbox`，但只允许在外层强制 bubblewrap 沙箱中�
 
 ## 认证与 API
 
-- 服务配置只允许 `127.0.0.1` 或 `::1`；
-- API token 为随机 256-bit base64url 字符串，文件必须是 `0600`；
+- 新配置默认监听 `0.0.0.0`（全部 IPv4 接口）；`service.host`、`--host` 或 `PI_WORK_HOST` 可指定其他 IPv4/IPv6 字面地址，包括仅本机的 `127.0.0.1` / `::1`。升级保留已有的显式监听配置；
+- 自动生成的 API Token 为随机 256-bit base64url 字符串；`serve --set-token` 可覆盖已有 Token，支持 16–4096 个 bearer-token 字符，建议至少 32 位随机字符。Token 只持久存放在 `0600` 文件，不写入配置 YAML；
 - token 使用 hash 后再 constant-time 比较；
 - Agent internal API 使用每 Run 随机 token、唯一 active lease 与角色/Goal/Work Item 绑定；
-- CORS 只允许当前 loopback origin；CSP 禁止外部脚本、frame 与任意 connect source；
+- 远程 UI 使用同源 API，不增加通配或任意跨域 CORS 授权，保留已有回环 origin 例外；CSP 禁止外部脚本、frame 与任意 connect source；
 - 所有修改接口要求 Idempotency-Key；关键状态使用 revision/ETag；
-- 请求体、Context、日志与工具输出都有硬上限。
+- 请求体、Context、工具输出与 Managed Process 日志有硬上限；后台控制台日志读取有界，日志文件本身跨次追加，需要运维管理保留策略。
 
-loopback 不代表可暴露给不受信任的本机用户。不要通过反向代理、端口转发或容器端口把 Controller 发布到网络。
+Token 拥有单用户工作台的控制权限，并不是多用户权限系统。静态 UI、health 和 OpenAPI 仍允许匿名访问；项目和控制 API 必须认证，Agent internal API 仍使用独立的每 Run Token。对外监听不放宽认证，但会扩大暴露面。HTTP 不加密 Token 和项目数据，在不可信网络中应通过 HTTPS 反向代理、VPN 或 SSH 隧道访问，并用防火墙限制来源。项目不内置 TLS 服务、登录锁定或限速器；不要忽略不可信本机用户的风险。
+
+后台模式不打印 Token，指定 Token 通过私有启动 IPC 传递，不进入长期运行子进程的参数或环境。前台默认打印 Token，可用 `--hide-token` 关闭；`--set-token` 仍可能出现在 shell 历史和启动 CLI 的命令参数中，应妥善保护。后台启动使用独立进程会话、脱离终端的输入输出，忽略 SIGHUP，就绪后不保留父进程 IPC；停止和卸载仍核验 PID/启动身份。它不是操作系统服务，不能绕过系统注销策略、关机、重启或资源管理。
 
 ## Approval 语义
 
