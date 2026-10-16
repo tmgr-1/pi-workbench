@@ -4,20 +4,24 @@ English | [简体中文](README.zh-CN.md)
 
 [English documentation](docs/README.md) · [中文文档](docs/README.zh-CN.md)
 
-A local AI workbench built on [Pi Coding Agent](https://github.com/badlogic/pi-mono) for projects that need repeated planning, execution, and review.
+A local AI workbench for **unattended, long-running tasks and open-ended research**, built on [Pi Coding Agent](https://github.com/badlogic/pi-mono).
 
-Work with AI to define a goal, then let a Supervisor plan bounded tasks and Workers carry them out. Use the Web UI to follow progress, refine the goal, and handle approvals, or manage the workbench with the `pi-work` CLI.
+Define the goal with AI, then let the workbench repeatedly plan, execute, review findings, and choose the next step without supervising every model turn. The research path can evolve as evidence emerges; you do not need to prescribe every step in advance. Return to inspect results, refine the direction, or make decisions that need your input.
 
 Pi Workbench adds project scheduling, persistent state, and controlled execution for a single local Linux user. Your existing `pi` workflow remains available.
 
-## Features
+## Key features
 
-- **Collaborative goal design** — Discuss and edit a Core Goal with AI. Execution starts only after you confirm and activate it.
-- **Execution and review** — The Supervisor and Workers run serially. Each Work Item gets a separate Worker Session and returns a Handoff for review.
-- **Persistent project records** — Inspect goal revisions, plans, runs, context references, and approvals; pause, resume, and investigate failures.
-- **Controlled tools** — File, Shell, network, and browser access follow explicit permissions and approval policies.
+- **Goal-driven research** — Discuss the Core Goal, scope, deliverables, and acceptance criteria with AI. Execution starts only after you confirm and activate the goal.
+- **Continuous planning and review** — The Supervisor plans tasks, reviews Worker findings, and adjusts the next step. Supervisor and Worker runs are serial, forming an iterative research loop rather than a fixed script.
+- **Fresh task contexts and structured handoffs** — Each Work Item gets a separate Worker Session with task-specific context. Workers return a Handoff for review; subsequent tasks receive selected context instead of inheriting the entire previous conversation.
+- **Persistent, traceable progress** — Keep goal revisions, plans, runs, evidence references, approvals, and logs. Inspect how conclusions were reached, pause and resume work, and investigate failures.
+- **Goal-focused Web UI and CLI** — Manage Goals in separate workspaces. Navigate each Goal's design, approvals, status, directions, work history, and logs; send feedback without supervising every execution step.
+- **Controlled execution and scoped approvals** — File, Shell, Web, Git, and browser operations follow permission policies. Approve a specific action for the next Worker or its exact scope throughout the Goal, with configurable execution budgets and stopping conditions.
 - **Project cleanup** — Permanently delete an abandoned Goal and its owned files, records, and temporary data.
 - **Installation and removal** — Discover an existing Pi installation automatically, check other instances before uninstalling, and retain project data by default.
+
+Unattended operation remains bounded by configured budgets and permissions. When progress requires human input, the workbench stops automatic execution and waits for you.
 
 Shell commands and long-running processes use bubblewrap and have no direct network access. Web access goes through controlled tools. Read the [security model](docs/security.md) and [known limitations](docs/known-limitations.md) before use.
 
